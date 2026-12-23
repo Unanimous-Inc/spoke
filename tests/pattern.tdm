@@ -1,9 +1,21 @@
 // The pattern engine, first: the literal fast path and the regex path must
 // agree with each other and with GNU's meanings for the escapes.
 
-import { breToERE, buildMatcher, asciiLower } from "../src/pattern.tdm";
+import { breToERE, buildMatcher, asciiLower, Matcher } from "../src/pattern.tdm";
 
-// breToERE
+fn startOf(m: Matcher, line: string, from: number): number {
+  const r = m.find(line, from);
+  if (r === null) return -1;
+  return r[0];
+}
+
+fn endOf(m: Matcher, line: string, from: number): number {
+  const r = m.find(line, from);
+  if (r === null) return -1;
+  return r[1];
+}
+
+// breToERE keeps GNU's meanings: \| is alternation, ( is a literal
 assert(breToERE("a\\|b") === "a|b");
 assert(breToERE("\\(a\\)") === "(a)");
 assert(breToERE("a\\{2,3\\}") === "a{2,3}");
@@ -19,9 +31,9 @@ assert(breToERE("[\\^]") === "[\\\\^]");
 // literal matcher: fixed strings, several patterns, case folding
 const lit = buildMatcher(["foo"], true, false, false);
 assert(lit.literal);
-assert(lit.find("xfoo", 0)![0] === 1);
-assert(lit.find("xfoo", 0)![1] === 4);
-assert(lit.find("foobar", 1) === null);
+assert(startOf(lit, "xfoo", 0) === 1);
+assert(endOf(lit, "xfoo", 0) === 4);
+assert(startOf(lit, "foobar", 1) === -1);
 assert(lit.matchLine("a foo b", false, false));
 assert(!lit.matchLine("bar", false, false));
 
@@ -29,7 +41,7 @@ const multi = buildMatcher(["alpha", "delta"], true, false, false);
 assert(multi.matchLine("delta", false, false));
 assert(multi.matchLine("alpha", false, false));
 assert(!multi.matchLine("beta", false, false));
-assert(multi.find("xxx alpha", 0)![0] === 4);
+assert(startOf(multi, "xxx alpha", 0) === 4);
 
 const fold = buildMatcher(["FOO"], true, false, true);
 assert(fold.matchLine("a foo b", false, false));
@@ -66,12 +78,12 @@ assert(!anchored.matchLine("both x", false, false));
 // a regex with no metacharacters must take the literal path
 const plain = buildMatcher(["needle"], false, false, false);
 assert(plain.literal);
-assert(plain.find("a needle here", 0)![0] === 2);
+assert(startOf(plain, "a needle here", 0) === 2);
 
-// empty pattern selects nothing until the caller advances past it
+// empty pattern matches at the current position until the caller advances
 const empty = buildMatcher([""], false, false, false);
 assert(empty.empty);
-assert(empty.find("abc", 0)![0] === 0);
-assert(empty.find("abc", 0)![1] === 0);
+assert(startOf(empty, "abc", 0) === 0);
+assert(endOf(empty, "abc", 0) === 0);
 
 println("pattern ok");
