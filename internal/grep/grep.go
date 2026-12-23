@@ -578,8 +578,8 @@ func (f *fileSearch) scan(spans []lineSpan) []lineSpan {
 // scanBulk lets the matcher walk the buffer, which keeps the candidate loop in
 // one function instead of paying a call per candidate byte.
 func (f *fileSearch) scanBulk(sc pat.LineScanner, spans []lineSpan, wantSpan bool) []lineSpan {
-	o, work := f.r.o, f.work
-	sc.ScanLines(work, f.scanFrom, func(ls, le int) bool {
+	o := f.r.o
+	sc.ScanLines(f.mb(), f.scanFrom, func(ls, le int) bool {
 		if wantSpan {
 			spans = append(spans, lineSpan{ls, le})
 		}
