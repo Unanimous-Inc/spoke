@@ -213,4 +213,4 @@ fn main(): number {
   return failures === 0 ? 0 : 1;
 }
 
-process.exitCode = main();
+process.exit(main());

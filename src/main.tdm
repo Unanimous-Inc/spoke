@@ -91,4 +91,4 @@ fn main(argv: string[]): number {
 }
 
 const code = main(process.argv);
-process.exitCode = code;
+process.exit(code);
