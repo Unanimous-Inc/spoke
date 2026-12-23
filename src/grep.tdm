@@ -1,0 +1,652 @@
+// grep: a line-oriented searcher with GNU's option surface, GNU's exit codes,
+// GNU's colour sequences and GNU's diagnostics.
+//
+// The engine is deliberately the same shape as the reference implementation
+// (ref/go-reference): options are parsed the way GNU's getopt does, the file is
+// walked line by line, and selection, context, colour and the exit status are
+// decided in that order. What differs is the data type: tandem strings carry
+// the bytes, and String#indexOf is the C search the literal fast path runs on.
+
+import { buildMatcher, Matcher, asciiLower } from "./pattern.tdm";
+
+export class Result {
+  out: string = "";
+  err: string = "";
+  code: number = 0;
+}
+
+export class Opts {
+  patterns: string[] = [];
+  files: string[] = [];
+  fixed: boolean = false;
+  extended: boolean = false;
+  perl: boolean = false;
+  fold: boolean = false;
+  invert: boolean = false;
+  lineNumber: boolean = false;
+  count: boolean = false;
+  withMatch: boolean = false;
+  without: boolean = false;
+  onlyMatch: boolean = false;
+  word: boolean = false;
+  wholeLine: boolean = false;
+  after: number = 0;
+  before: number = 0;
+  maxCount: number = -1;
+  recursive: boolean = false;
+  deref: boolean = false;
+  withName: number = -1;
+  noMessages: boolean = false;
+  quiet: boolean = false;
+  text: boolean = false;
+  binaryMode: string = "b";
+  color: string = "auto";
+  colorSet: boolean = false;
+  noIgnore: boolean = false;
+  include: string[] = [];
+  exclude: string[] = [];
+  excludeDir: string[] = [];
+  help: boolean = false;
+  version: boolean = false;
+  hadE: boolean = false;
+}
+
+// parseArgs reads GNU's option grammar: clustered short options, long options
+// with = or a following word, options after operands, and --.
+export fn parseArgs(argv: string[]): Opts {
+  const o = new Opts();
+  const operands: string[] = [];
+  let i = 0;
+  const nextArg = (name: string): string => {
+    if (i + 1 >= argv.length) throw new Error("option requires an argument -- '" + name + "'");
+    i += 1;
+    return argv[i];
+  };
+  while (i < argv.length) {
+    const a = argv[i];
+    if (a === "--") {
+      for (let k = i + 1; k < argv.length; k++) operands.push(argv[k]);
+      break;
+    }
+    if (a.length > 2 && a.substring(0, 2) === "--") {
+      let name = a.substring(2);
+      let val = "";
+      let hasVal = false;
+      const eq = name.indexOf("=");
+      if (eq >= 0) {
+        val = name.substring(eq + 1);
+        hasVal = true;
+        name = name.substring(0, eq);
+      }
+      const value = (): string => {
+        if (hasVal) return val;
+        return nextArg(name);
+      };
+      const num = (): number => {
+        const v = value();
+        const n = Number(v);
+        if (!Number.isInteger(n) || n < 0) throw new Error("invalid context length argument");
+        return n;
+      };
+      if (name === "regexp") {
+        o.patterns.push(value());
+        o.hadE = true;
+      } else if (name === "ignore-case") {
+        o.fold = true;
+      } else if (name === "invert-match") {
+        o.invert = true;
+      } else if (name === "line-number") {
+        o.lineNumber = true;
+      } else if (name === "count") {
+        o.count = true;
+      } else if (name === "files-with-matches") {
+        o.withMatch = true;
+      } else if (name === "files-without-match") {
+        o.without = true;
+      } else if (name === "only-matching") {
+        o.onlyMatch = true;
+      } else if (name === "word-regexp") {
+        o.word = true;
+      } else if (name === "line-regexp") {
+        o.wholeLine = true;
+      } else if (name === "fixed-strings") {
+        o.fixed = true;
+      } else if (name === "extended-regexp") {
+        o.extended = true;
+      } else if (name === "basic-regexp") {
+        o.extended = false;
+        o.perl = false;
+      } else if (name === "perl-regexp") {
+        o.perl = true;
+      } else if (name === "recursive") {
+        o.recursive = true;
+      } else if (name === "dereference-recursive") {
+        o.recursive = true;
+        o.deref = true;
+      } else if (name === "after-context") {
+        o.after = num();
+      } else if (name === "before-context") {
+        o.before = num();
+      } else if (name === "context") {
+        const n = num();
+        o.after = n;
+        o.before = n;
+      } else if (name === "max-count") {
+        const v = value();
+        const n = Number(v);
+        if (!Number.isInteger(n) || n < 0) throw new Error("invalid max count");
+        o.maxCount = n;
+      } else if (name === "with-filename") {
+        o.withName = 1;
+      } else if (name === "no-filename") {
+        o.withName = 0;
+      } else if (name === "no-messages") {
+        o.noMessages = true;
+      } else if (name === "quiet" || name === "silent") {
+        o.quiet = true;
+      } else if (name === "text") {
+        o.text = true;
+        o.binaryMode = "t";
+      } else if (name === "binary-files") {
+        const v = value();
+        if (v === "binary") o.binaryMode = "b";
+        else if (v === "text") { o.text = true; o.binaryMode = "t"; }
+        else if (v === "without-match") o.binaryMode = "w";
+        else throw new Error("unknown binary-files type");
+      } else if (name === "color" || name === "colour") {
+        o.colorSet = true;
+        o.color = "auto";
+        if (hasVal) o.color = val;
+        if (o.color === "always" || o.color === "yes" || o.color === "force") o.color = "always";
+        else if (o.color === "never" || o.color === "no" || o.color === "none") o.color = "never";
+        else if (o.color === "auto" || o.color === "tty" || o.color === "if-tty") o.color = "auto";
+        else throw new Error("invalid argument for --color");
+      } else if (name === "include") {
+        o.include.push(value());
+      } else if (name === "exclude") {
+        o.exclude.push(value());
+      } else if (name === "exclude-dir") {
+        o.excludeDir.push(value());
+      } else if (name === "no-ignore") {
+        o.noIgnore = true;
+      } else if (name === "help") {
+        o.help = true;
+      } else if (name === "version") {
+        o.version = true;
+      } else {
+        throw new Error("unrecognized option '--" + name + "'");
+      }
+      i += 1;
+      continue;
+    }
+    if (a.length > 1 && a.substring(0, 1) === "-") {
+      let j = 1;
+      while (j < a.length) {
+        const c = a.substring(j, j + 1);
+        const arg = (): string => {
+          if (j + 1 < a.length) {
+            const v = a.substring(j + 1);
+            j = a.length;
+            return v;
+          }
+          return nextArg(c);
+        };
+        if (c === "e") {
+          o.patterns.push(arg());
+          o.hadE = true;
+        } else if (c === "i") o.fold = true;
+        else if (c === "v") o.invert = true;
+        else if (c === "n") o.lineNumber = true;
+        else if (c === "c") o.count = true;
+        else if (c === "l") o.withMatch = true;
+        else if (c === "L") o.without = true;
+        else if (c === "o") o.onlyMatch = true;
+        else if (c === "w") o.word = true;
+        else if (c === "x") o.wholeLine = true;
+        else if (c === "F") o.fixed = true;
+        else if (c === "E") o.extended = true;
+        else if (c === "G") { o.extended = false; o.perl = false; }
+        else if (c === "P") o.perl = true;
+        else if (c === "r") o.recursive = true;
+        else if (c === "R") { o.recursive = true; o.deref = true; }
+        else if (c === "H") o.withName = 1;
+        else if (c === "h") o.withName = 0;
+        else if (c === "s") o.noMessages = true;
+        else if (c === "q") o.quiet = true;
+        else if (c === "a") { o.text = true; o.binaryMode = "t"; }
+        else if (c === "I") o.binaryMode = "w";
+        else if (c === "A" || c === "B" || c === "C" || c === "m") {
+          const v = arg();
+          const n = Number(v);
+          if (!Number.isInteger(n) || n < 0) throw new Error("invalid context length argument");
+          if (c === "A") o.after = n;
+          else if (c === "B") o.before = n;
+          else if (c === "C") { o.after = n; o.before = n; }
+          else o.maxCount = n;
+        } else if (c === "d" || c === "D") {
+          arg();
+        } else {
+          throw new Error("invalid option -- '" + c + "'");
+        }
+        j += 1;
+      }
+      i += 1;
+      continue;
+    }
+    operands.push(a);
+    i += 1;
+  }
+  if (!o.hadE) {
+    if (operands.length === 0) throw new Error("no pattern given");
+    const first = operands.shift();
+    if (first !== undefined) o.patterns.push(first);
+  }
+  o.files = operands;
+  return o;
+}
+
+class Colours {
+  enabled: boolean = false;
+  erase: boolean = true;
+  ms: string = "01;31";
+  mc: string = "01;31";
+  fn: string = "35";
+  ln: string = "32";
+  bn: string = "32";
+  se: string = "36";
+
+  wrap(code: string, text: string): string {
+    if (!this.enabled || code === "") return text;
+    let start = "\x1b[" + code + "m";
+    let end = "\x1b[m";
+    if (this.erase) {
+      start += "\x1b[K";
+      end += "\x1b[K";
+    }
+    return start + text + end;
+  }
+}
+
+fn newColours(o: Opts): Colours {
+  const c = new Colours();
+  const env = process.env["GREP_COLORS"];
+  if (env !== undefined && env !== "") {
+    for (const item of env.split(":")) {
+      const eq = item.indexOf("=");
+      const key = eq >= 0 ? item.substring(0, eq) : item;
+      const val = eq >= 0 ? item.substring(eq + 1) : "";
+      if (key === "ms") c.ms = val;
+      else if (key === "mc") c.mc = val;
+      else if (key === "fn") c.fn = val;
+      else if (key === "ln") c.ln = val;
+      else if (key === "bn") c.bn = val;
+      else if (key === "se") c.se = val;
+      else if (key === "ne") c.erase = false;
+    }
+  } else {
+    const legacy = process.env["GREP_COLOR"];
+    if (legacy !== undefined && legacy !== "") {
+      c.ms = legacy;
+      c.mc = legacy;
+    }
+  }
+  if (o.color === "always") c.enabled = true;
+  else if (o.color === "never") c.enabled = false;
+  else c.enabled = process.stdout.isTTY === true;
+  return c;
+}
+
+fn ignoredDir(name: string): boolean {
+  return name === ".git" || name === ".hg" || name === ".svn" || name === ".jj" || name === "node_modules" || name === "__pycache__" || name === ".venv" || name === "venv" || name === ".tox" || name === ".mypy_cache" || name === ".pytest_cache";
+}
+
+fn globMatch(glob: string, name: string): boolean {
+  const re = new RegExp("^" + glob.replaceAll(".", "\\.").replaceAll("*", ".*").replaceAll("?", ".") + "$");
+  return re.test(name);
+}
+
+fn pathErrText(e: any): string {
+  const msg = String(e.message !== undefined ? e.message : e);
+  if (msg.indexOf("ENOENT") >= 0) return "No such file or directory";
+  if (msg.indexOf("EACCES") >= 0) return "Permission denied";
+  if (msg.indexOf("ENOTDIR") >= 0) return "Not a directory";
+  if (msg.indexOf("ELOOP") >= 0) return "Too many levels of symbolic links";
+  if (msg.indexOf("EISDIR") >= 0) return "Is a directory";
+  return msg;
+}
+
+class FileState {
+  name: string;
+  showName: boolean;
+  count: number = 0;
+  lastPrinted: number = 0;
+  lastPrintedExit: boolean = false;
+  gapDone: boolean = false;
+
+  constructor(name: string, showName: boolean) {
+    this.name = name;
+    this.showName = showName;
+  }
+}
+
+class Run {
+  o: Opts;
+  m: Matcher;
+  col: Colours;
+  prog: string;
+  out: string = "";
+  err: string = "";
+  any: boolean = false;
+  anyErr: boolean = false;
+  wrote: boolean = false;
+  multi: boolean = false;
+
+  constructor(o: Opts, m: Matcher, col: Colours, prog: string) {
+    this.o = o;
+    this.m = m;
+    this.col = col;
+    this.prog = prog;
+  }
+
+  errorf(msg: string): void {
+    if (this.o.noMessages) return;
+    this.err += this.prog + ": " + msg + "\n";
+  }
+
+  // prefix writes the file name and line number a line carries, with GNU's
+  // separators: ':' on a selected line, '-' on a context line.
+  prefix(st: FileState, lineNo: number, sep: string): string {
+    let s = "";
+    if (st.showName) {
+      s += this.col.wrap(this.col.fn, st.name) + this.col.wrap(this.col.se, sep);
+    }
+    if (this.o.lineNumber) {
+      s += this.col.wrap(this.col.ln, String(lineNo)) + this.col.wrap(this.col.se, sep);
+    }
+    return s;
+  }
+
+  // body renders a line's bytes with each match wrapped in the match colour.
+  body(line: string, selected: boolean): string {
+    if (!this.col.enabled || !selected) return line + "\n";
+    let s = "";
+    let pos = 0;
+    while (pos <= line.length) {
+      const m = this.m.find(line, pos);
+      if (m === null) break;
+      if (this.m.accepts(line, m[0], m[1], this.o.word, this.o.wholeLine) && m[1] > m[0]) {
+        s += line.substring(pos, m[0]) + this.col.wrap(this.col.ms, line.substring(m[0], m[1]));
+        pos = m[1];
+        continue;
+      }
+      pos = m[0] + 1;
+    }
+    s += line.substring(pos);
+    return s + "\n";
+  }
+
+  separator(): void {
+    this.out += this.col.wrap(this.col.se, "--") + "\n";
+    this.wrote = true;
+  }
+
+  searchStdin(read: () => string): void {
+    const st = new FileState("(standard input)", this.o.withName > 0);
+    this.searchText(read(), st);
+  }
+
+  searchPath(name: string): void {
+    let fi: any = null;
+    try {
+      fi = fs.lstat(name);
+    } catch (e) {
+      this.anyErr = true;
+      this.errorf(name + ": " + pathErrText(e));
+      return;
+    }
+    if (fi.isDirectory) {
+      if (!this.o.recursive) {
+        this.anyErr = true;
+        this.errorf(name + ": Is a directory");
+        return;
+      }
+      this.walkDir(name);
+      return;
+    }
+    let show = this.multi;
+    if (this.o.recursive) show = this.o.withName > 0;
+    this.searchFile(name, show);
+  }
+
+  walkDir(dir: string): void {
+    let names: string[] = fs.readdir(dir);
+    for (const n of names) {
+      let name = dir + "/" + n;
+      if (dir === "/") {
+        name = "/" + n;
+      }
+      const fi: any = fs.lstat(name);
+      if (fi.isDirectory) {
+        if (!this.o.noIgnore && ignoredDir(n)) {
+          continue;
+        }
+        if (this.matchAny(this.o.excludeDir, n)) {
+          continue;
+        }
+        this.walkDir(name);
+        continue;
+      }
+      if (fi.isSymbolicLink && !this.o.deref) {
+        continue;
+      }
+      if (this.o.include.length > 0 && !this.matchAny(this.o.include, n)) {
+        continue;
+      }
+      if (this.matchAny(this.o.exclude, n)) {
+        continue;
+      }
+      this.searchFile(name, true);
+    }
+  }
+
+  matchAny(globs: string[], name: string): boolean {
+    for (const g of globs) {
+      if (globMatch(g, name)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  searchFile(name: string, showName: boolean): void {
+    let text: string = "";
+    try {
+      text = fs.readFile(name);
+    } catch (e) {
+      this.anyErr = true;
+      this.errorf(name + ": " + pathErrText(e));
+      return;
+    }
+    this.searchText(text, new FileState(name, showName));
+  }
+
+  // searchText is the engine: one pass over the lines of the text.
+  searchText(text: string, st: FileState): void {
+    const o = this.o;
+    const binary = o.binaryMode !== "t" && text.indexOf("\u0000") >= 0;
+    if (binary && o.binaryMode === "w") {
+      return;
+    }
+    const context = o.before > 0 || o.after > 0;
+    const printLines = !(o.count || o.withMatch || o.without || o.quiet || o.onlyMatch);
+    let afterRemain = 0;
+    const beforeQueue: number[] = []; // line numbers
+    const beforeText: string[] = [];
+    let lineNo = 0;
+    let pos = 0;
+    let stopped = false;
+    while (pos <= text.length && !stopped) {
+      const nl = text.indexOf("\n", pos);
+      let end = nl;
+      if (nl < 0) end = text.length;
+      const line = text.substring(pos, end);
+      lineNo += 1;
+      let selected = this.m.matchLine(line, o.word, o.wholeLine);
+      if (o.invert) selected = !selected;
+      if (selected) {
+        st.count += 1;
+        this.any = true;
+        if (!printLines) {
+          // count, -l, -L and -q need nothing but the decision
+          if (o.withMatch || o.without || o.quiet) {
+            stopped = true;
+          } else if (binary && o.binaryMode === "b" && !o.count) {
+            stopped = true;
+          } else if (o.maxCount >= 0 && st.count >= o.maxCount) {
+            stopped = true;
+          }
+        } else if (o.onlyMatch) {
+          if (!(binary && o.binaryMode === "b")) {
+            let from = 0;
+            while (from <= line.length) {
+              const m = this.m.find(line, from);
+              if (m === null) break;
+              if (this.m.accepts(line, m[0], m[1], o.word, o.wholeLine) && m[1] > m[0]) {
+                this.out += this.prefix(st, lineNo, ":") + this.col.wrap(this.col.ms, line.substring(m[0], m[1])) + "\n";
+                this.wrote = true;
+              }
+              from = m[1];
+              if (m[1] === m[0]) from = m[0] + 1;
+            }
+          } else {
+            stopped = true;
+          }
+          if (o.maxCount >= 0 && st.count >= o.maxCount) stopped = true;
+        } else {
+          if (binary && o.binaryMode === "b") {
+            stopped = true;
+          } else {
+            if (context) {
+              // Print the before-context lines not already printed.
+              for (let k = 0; k < beforeQueue.length; k++) {
+                if (beforeQueue[k] > st.lastPrinted) {
+                  if (st.lastPrinted > 0 && st.lastPrintedExit && beforeQueue[k] > st.lastPrinted + 1) {
+                    this.separator();
+                  }
+                  this.out += this.prefix(st, beforeQueue[k], "-") + this.body(beforeText[k], false);
+                  st.lastPrinted = beforeQueue[k];
+                  st.lastPrintedExit = true;
+                }
+              }
+              if (st.lastPrinted > 0 && lineNo > st.lastPrinted + 1 && !st.gapDone) {
+                this.separator();
+              }
+              st.gapDone = true;
+              st.lastPrinted = lineNo;
+              st.lastPrintedExit = true;
+            }
+            this.out += this.prefix(st, lineNo, ":") + this.body(line, true);
+            st.lastPrinted = lineNo;
+            st.lastPrintedExit = true;
+            afterRemain = o.after;
+            if (o.maxCount >= 0 && st.count >= o.maxCount) stopped = true;
+          }
+        }
+      } else if (printLines && afterRemain > 0 && !(binary && o.binaryMode === "b")) {
+        this.out += this.prefix(st, lineNo, "-") + this.body(line, false);
+        st.lastPrinted = lineNo;
+        st.lastPrintedExit = true;
+        afterRemain -= 1;
+      }
+      if (nl < 0) break;
+      if (o.before > 0) {
+        beforeQueue.push(lineNo);
+        beforeText.push(line);
+        if (beforeQueue.length > o.before) {
+          beforeQueue.shift();
+          beforeText.shift();
+        }
+      }
+      pos = nl + 1;
+    }
+    if (st.count > 0 && o.quiet) this.any = true;
+    this.finish(st, binary);
+  }
+
+  finish(st: FileState, binary: boolean): void {
+    const o = this.o;
+    if (o.quiet) return;
+    if (o.count) {
+      if (st.showName) {
+        this.out += this.col.wrap(this.col.fn, st.name) + this.col.wrap(this.col.se, ":");
+      }
+      this.out += String(st.count) + "\n";
+    } else if (o.withMatch) {
+      if (st.count > 0) {
+        this.out += this.col.wrap(this.col.fn, st.name) + "\n";
+      }
+    } else if (o.without) {
+      if (st.count === 0) {
+        this.out += this.col.wrap(this.col.fn, st.name) + "\n";
+      }
+    } else if (binary && o.binaryMode === "b" && st.count > 0) {
+      this.err += this.prog + ": " + st.name + ": binary file matches\n";
+    }
+  }
+}
+
+
+// runGrep is the whole tool: it returns what golang's Main would have written
+// and the exit status it would have returned.
+export fn runGrep(argv: string[], read: () => string, prog: string): Result {
+  const res = new Result();
+  let o: Opts = new Opts();
+  try {
+    o = parseArgs(argv);
+  } catch (e) {
+    res.err = prog + ": " + e.message + "\n";
+    res.code = 2;
+    return res;
+  }
+  if (o.help) {
+    res.out = usageText();
+    return res;
+  }
+  if (o.version) {
+    res.out = prog + " (spoke) 0.1.0\n";
+    return res;
+  }
+  let m: Matcher = new Matcher();
+  try {
+    m = buildMatcher(o.patterns, o.fixed, o.extended || o.perl, o.fold);
+  } catch (e) {
+    res.err = prog + ": " + e.message + "\n";
+    res.code = 2;
+    return res;
+  }
+  const r = new Run(o, m, newColours(o), prog);
+  if (o.files.length === 0) {
+    r.multi = o.withName > 0;
+    r.searchStdin(read);
+  } else {
+    let multi = o.files.length > 1 || o.recursive;
+    if (o.withName >= 0) multi = o.withName > 0;
+    r.multi = multi;
+    for (const f of o.files) {
+      if (f === "-") r.searchStdin(read);
+      else r.searchPath(f);
+      if (o.quiet && r.any) break;
+    }
+  }
+  res.out = r.out;
+  res.err = r.err;
+  if (o.quiet && r.any) res.code = 0;
+  else if (r.anyErr) res.code = 2;
+  else if (r.any) res.code = 0;
+  else res.code = 1;
+  return res;
+}
+
+export fn usageText(): string {
+  return "Usage: grep [OPTION]... PATTERNS [FILE]...\n" + "Search for PATTERNS in each FILE.\n" + "\n" + "  -e, --regexp=PATTERNS     use PATTERNS for matching\n" + "  -i, --ignore-case         ignore case distinctions\n" + "  -v, --invert-match        select non-matching lines\n" + "  -w, --word-regexp         match only whole words\n" + "  -x, --line-regexp         match only whole lines\n" + "  -c, --count               print only a count of selected lines per FILE\n" + "  -l, --files-with-matches  print only names of FILEs with selected lines\n" + "  -L, --files-without-match print only names of FILEs with no selected lines\n" + "  -o, --only-matching       print only the matched parts of a line\n" + "  -n, --line-number         print line number with output lines\n" + "  -H, --with-filename       print file name with output lines\n" + "  -h, --no-filename         suppress the file name prefix on output\n" + "  -r, --recursive           search directories recursively\n" + "  -A/-B/-C NUM              print NUM lines of trailing/leading context\n" + "  -m, --max-count=NUM       stop after NUM selected lines per FILE\n" + "  -F, --fixed-strings       PATTERNS are strings\n" + "  -E, --extended-regexp     PATTERNS are extended regular expressions\n" + "  -G, --basic-regexp        PATTERNS are basic regular expressions (default)\n" + "  -s, --no-messages         suppress error messages\n" + "  -q, --quiet, --silent     suppress all normal output\n" + "  -a, --text                process a binary file as if it were text\n" + "  -I                        process a binary file as if it did not match\n" + "      --color[=WHEN], --colour[=WHEN]  WHEN is always, never or auto\n" + "      --no-ignore           do not skip .git, node_modules and similar\n" + "      --help                display this help and exit\n";
+}
