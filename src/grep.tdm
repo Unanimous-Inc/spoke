@@ -554,15 +554,15 @@ class Run {
           }
           st.started = true;
           this.lineOutput = true;
-          if (context) {
-            let firstToPrint = lineNo;
-            for (let k = 0; k < beforeQueue.length; k++) {
-              if (beforeQueue[k] > st.lastPrinted) {
-                firstToPrint = beforeQueue[k];
-                break;
-              }
+          let firstToPrint = lineNo;
+          for (let k = 0; k < beforeQueue.length; k++) {
+            if (beforeQueue[k] > st.lastPrinted) {
+              firstToPrint = beforeQueue[k];
+              break;
             }
-            if (st.lastPrinted > 0 && firstToPrint > st.lastPrinted + 1 && ctxRequested) this.separator();
+          }
+          if (ctxRequested && st.lastPrinted > 0 && firstToPrint > st.lastPrinted + 1) this.separator();
+          if (context) {
             for (let k = 0; k < beforeQueue.length; k++) {
               if (beforeQueue[k] > st.lastPrinted) {
                 this.out += this.prefix(st, beforeQueue[k], "-") + this.body(beforeText[k], false);

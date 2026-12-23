@@ -42,7 +42,11 @@ fn corpus(): Fixture[] {
 
 fn cases(): Case[] {
   const cs: Case[] = [];
-  const add = (name: string, args: string[]) => { cs.push(new Case(name, args)); };
+  const add = (name: string, args: string[]): Case => {
+    const c = new Case(name, args);
+    cs.push(c);
+    return c;
+  };
 
   add("basic match", ["foo", "a.txt"]);
   add("no match", ["zzz", "a.txt"]);
