@@ -321,7 +321,6 @@ class FileState {
   count: number = 0;
   lastPrinted: number = 0;
   lastPrintedExit: boolean = false;
-  gapDone: boolean = false;
 
   constructor(name: string, showName: boolean) {
     this.name = name;
@@ -485,7 +484,9 @@ class Run {
     let lineNo = 0;
     let pos = 0;
     let stopped = false;
-    while (pos <= text.length && !stopped) {
+    let draining = false;
+    let tailRemain = 0;
+    while (pos < text.length) {
       const nl = text.indexOf("\n", pos);
       let end = nl;
       if (nl < 0) end = text.length;
@@ -493,11 +494,18 @@ class Run {
       lineNo += 1;
       let selected = this.m.matchLine(line, o.word, o.wholeLine);
       if (o.invert) selected = !selected;
-      if (selected) {
+      if (draining) {
+        if (tailRemain > 0) {
+          this.out += this.prefix(st, lineNo, "-") + this.body(line, false);
+          st.lastPrinted = lineNo;
+          tailRemain -= 1;
+        } else {
+          stopped = true;
+        }
+      } else if (selected) {
         st.count += 1;
         this.any = true;
         if (!printLines) {
-          // count, -l, -L and -q need nothing but the decision
           if (o.withMatch || o.without || o.quiet) {
             stopped = true;
           } else if (binary && o.binaryMode === "b" && !o.count) {
@@ -522,40 +530,40 @@ class Run {
             stopped = true;
           }
           if (o.maxCount >= 0 && st.count >= o.maxCount) stopped = true;
+        } else if (binary && o.binaryMode === "b") {
+          stopped = true;
         } else {
-          if (binary && o.binaryMode === "b") {
-            stopped = true;
-          } else {
-            if (context) {
-              // Print the before-context lines not already printed.
-              for (let k = 0; k < beforeQueue.length; k++) {
-                if (beforeQueue[k] > st.lastPrinted) {
-                  if (st.lastPrinted > 0 && st.lastPrintedExit && beforeQueue[k] > st.lastPrinted + 1) {
-                    this.separator();
-                  }
-                  this.out += this.prefix(st, beforeQueue[k], "-") + this.body(beforeText[k], false);
-                  st.lastPrinted = beforeQueue[k];
-                  st.lastPrintedExit = true;
-                }
+          if (context) {
+            let firstToPrint = lineNo;
+            for (let k = 0; k < beforeQueue.length; k++) {
+              if (beforeQueue[k] > st.lastPrinted) {
+                firstToPrint = beforeQueue[k];
+                break;
               }
-              if (st.lastPrinted > 0 && lineNo > st.lastPrinted + 1 && !st.gapDone) {
-                this.separator();
-              }
-              st.gapDone = true;
-              st.lastPrinted = lineNo;
-              st.lastPrintedExit = true;
             }
-            this.out += this.prefix(st, lineNo, ":") + this.body(line, true);
-            st.lastPrinted = lineNo;
-            st.lastPrintedExit = true;
-            afterRemain = o.after;
-            if (o.maxCount >= 0 && st.count >= o.maxCount) stopped = true;
+            if (st.lastPrinted > 0 && firstToPrint > st.lastPrinted + 1) this.separator();
+            for (let k = 0; k < beforeQueue.length; k++) {
+              if (beforeQueue[k] > st.lastPrinted) {
+                this.out += this.prefix(st, beforeQueue[k], "-") + this.body(beforeText[k], false);
+                st.lastPrinted = beforeQueue[k];
+              }
+            }
+          }
+          this.out += this.prefix(st, lineNo, ":") + this.body(line, true);
+          st.lastPrinted = lineNo;
+          afterRemain = o.after;
+          if (o.maxCount >= 0 && st.count >= o.maxCount) {
+            if (o.after > 0) {
+              draining = true;
+              tailRemain = o.after;
+            } else {
+              stopped = true;
+            }
           }
         }
       } else if (printLines && afterRemain > 0 && !(binary && o.binaryMode === "b")) {
         this.out += this.prefix(st, lineNo, "-") + this.body(line, false);
         st.lastPrinted = lineNo;
-        st.lastPrintedExit = true;
         afterRemain -= 1;
       }
       if (nl < 0) break;
