@@ -32,6 +32,7 @@ export class Opts {
   wholeLine: boolean = false;
   after: number = 0;
   before: number = 0;
+  contextSet: boolean = false;
   maxCount: number = -1;
   recursive: boolean = false;
   deref: boolean = false;
@@ -125,12 +126,15 @@ export fn parseArgs(argv: string[]): Opts {
         o.deref = true;
       } else if (name === "after-context") {
         o.after = num();
+        o.contextSet = true;
       } else if (name === "before-context") {
         o.before = num();
+        o.contextSet = true;
       } else if (name === "context") {
         const n = num();
         o.after = n;
         o.before = n;
+        o.contextSet = true;
       } else if (name === "max-count") {
         const v = value();
         const n = Number(v);
@@ -219,9 +223,9 @@ export fn parseArgs(argv: string[]): Opts {
           const v = arg();
           const n = Number(v);
           if (!Number.isInteger(n) || n < 0) throw new Error("invalid context length argument");
-          if (c === "A") o.after = n;
-          else if (c === "B") o.before = n;
-          else if (c === "C") { o.after = n; o.before = n; }
+          if (c === "A") { o.after = n; o.contextSet = true; }
+          else if (c === "B") { o.before = n; o.contextSet = true; }
+          else if (c === "C") { o.after = n; o.before = n; o.contextSet = true; }
           else o.maxCount = n;
         } else if (c === "d" || c === "D") {
           arg();
@@ -306,7 +310,12 @@ fn globMatch(glob: string, name: string): boolean {
 }
 
 fn pathErrText(e: any): string {
-  const msg = String(e.message !== undefined ? e.message : e);
+  let msg = "";
+  try {
+    msg = String(e);
+  } catch (e2) {
+    msg = "I/O error";
+  }
   if (msg.indexOf("ENOENT") >= 0) return "No such file or directory";
   if (msg.indexOf("EACCES") >= 0) return "Permission denied";
   if (msg.indexOf("ENOTDIR") >= 0) return "Not a directory";
@@ -321,6 +330,7 @@ class FileState {
   count: number = 0;
   lastPrinted: number = 0;
   lastPrintedExit: boolean = false;
+  started: boolean = false;
 
   constructor(name: string, showName: boolean) {
     this.name = name;
@@ -338,6 +348,7 @@ class Run {
   any: boolean = false;
   anyErr: boolean = false;
   wrote: boolean = false;
+  lineOutput: boolean = false;
   multi: boolean = false;
 
   constructor(o: Opts, m: Matcher, col: Colours, prog: string) {
@@ -477,7 +488,12 @@ class Run {
       return;
     }
     const context = o.before > 0 || o.after > 0;
-    const printLines = !(o.count || o.withMatch || o.without || o.quiet || o.onlyMatch);
+    const ctxRequested = context || o.contextSet;
+    const printLines = !(o.count || o.withMatch || o.without || o.quiet);
+    if (o.maxCount === 0) {
+      this.finish(st, binary);
+      return;
+    }
     let afterRemain = 0;
     const beforeQueue: number[] = []; // line numbers
     const beforeText: string[] = [];
@@ -533,6 +549,11 @@ class Run {
         } else if (binary && o.binaryMode === "b") {
           stopped = true;
         } else {
+          if (this.o.contextSet && this.lineOutput && !st.started) {
+            this.separator();
+          }
+          st.started = true;
+          this.lineOutput = true;
           if (context) {
             let firstToPrint = lineNo;
             for (let k = 0; k < beforeQueue.length; k++) {
@@ -541,7 +562,7 @@ class Run {
                 break;
               }
             }
-            if (st.lastPrinted > 0 && firstToPrint > st.lastPrinted + 1) this.separator();
+            if (st.lastPrinted > 0 && firstToPrint > st.lastPrinted + 1 && ctxRequested) this.separator();
             for (let k = 0; k < beforeQueue.length; k++) {
               if (beforeQueue[k] > st.lastPrinted) {
                 this.out += this.prefix(st, beforeQueue[k], "-") + this.body(beforeText[k], false);
@@ -576,6 +597,7 @@ class Run {
         }
       }
       pos = nl + 1;
+      if (stopped) break;
     }
     if (st.count > 0 && o.quiet) this.any = true;
     this.finish(st, binary);
