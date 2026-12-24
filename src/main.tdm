@@ -5,6 +5,7 @@
 import { runGrep, Result } from "./grep.tdm";
 import { runWc } from "./wc.tdm";
 import { runHead, runTail } from "./headtail.tdm";
+import { runCut } from "./cut.tdm";
 
 fn basename(p: string): string {
   const i = p.lastIndexOf("/");
@@ -35,7 +36,8 @@ const applets: Applet[] = [
   new Applet("grep", "print lines matching a pattern"),
   new Applet("wc", "print newline, word, and byte counts for each file"),
   new Applet("head", "output the first part of files"),
-  new Applet("tail", "output the last part of files"), ];
+  new Applet("tail", "output the last part of files"),
+  new Applet("cut", "remove sections from each line of files"), ];
 
 fn findApplet(name: string): Applet | null {
   for (const a of applets) if (a.name === name) return a;
@@ -47,6 +49,7 @@ fn runApplet(name: string, args: string[], stdin: () => string): Result {
   if (name === "wc") return runWc(args, stdin, name);
   if (name === "head") return runHead(args, stdin, name);
   if (name === "tail") return runTail(args, stdin, name);
+  if (name === "cut") return runCut(args, stdin, name);
   const r = new Result();
   r.err = name + ": no such applet\n";
   r.code = 127;
