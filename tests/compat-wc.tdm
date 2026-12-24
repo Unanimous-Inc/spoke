@@ -1,0 +1,154 @@
+// The differential suite for wc: every case runs the real GNU wc and spoke's
+// wc on the same bytes and requires identical stdout and exit status.
+//
+//   tandem run tests/compat-wc.tdm
+
+import { runWc } from "../src/wc.tdm";
+
+class Fixture {
+  name: string;
+  content: string;
+  isDir: boolean = false;
+  constructor(name: string, content: string) {
+    this.name = name;
+    this.content = content;
+  }
+}
+
+class Case {
+  name: string;
+  args: string[];
+  stdin: string = "";
+  note: string = "";
+  constructor(name: string, args: string[]) {
+    this.name = name;
+    this.args = args;
+  }
+  withStdin(s: string): Case { this.stdin = s; return this; }
+  withNote(s: string): Case { this.note = s; return this; }
+}
+
+fn corpus(): Fixture[] {
+  let big = "";
+  for (let i = 0; i < 1234; i++) big += "a";
+  big += "\n";
+  let lines = "";
+  for (let i = 0; i < 120; i++) lines += "line " + String(i) + " with a few words\n";
+  return [
+    new Fixture("a.txt", "a b\ncc\n"),
+    new Fixture("b.txt", "x\n"),
+    new Fixture("c.txt", "nonewline"),
+    new Fixture("empty.txt", ""),
+    new Fixture("blank.txt", "\n\n\n"),
+    new Fixture("tabs.txt", "a\tb\n\t\tx\n"),
+    new Fixture("crlf.txt", "foo\r\nbar\r\n"),
+    new Fixture("spaces.txt", "  one   two\tthree\n\nfour\n"),
+    new Fixture("big.txt", big),
+    new Fixture("lines.txt", lines),
+    new Fixture("punct.txt", "hello, world! don't stop.\n"),
+    new Fixture("dir", ""),
+  ];
+}
+
+fn cases(): Case[] {
+  const cs: Case[] = [];
+  const add = (name: string, args: string[]): Case => {
+    const c = new Case(name, args);
+    cs.push(c);
+    return c;
+  };
+
+  const noArgs: string[] = [];
+  add("stdin default", noArgs).withStdin("a b\ncc\n");
+  add("stdin empty", noArgs).withStdin("");
+  add("stdin no newline", noArgs).withStdin("nonewline");
+  add("file default", ["a.txt"]);
+  add("two files", ["a.txt", "b.txt"]);
+  add("three files", ["a.txt", "b.txt", "c.txt"]);
+  add("lines only", ["-l", "a.txt"]);
+  add("words only", ["-w", "a.txt"]);
+  add("bytes only", ["-c", "a.txt"]);
+  add("chars only", ["-m", "a.txt"]);
+  add("max line only", ["-L", "a.txt"]);
+  add("lines words", ["-lw", "a.txt", "b.txt"]);
+  add("all five", ["-lwmcL", "a.txt", "b.txt"]);
+  add("flag order", ["-Lc", "a.txt"]);
+  add("repeated flags", ["-ll", "a.txt"]);
+  add("long option lines", ["--lines", "a.txt"]);
+  add("long option bytes", ["--bytes", "a.txt"]);
+  add("long option words", ["--words", "a.txt"]);
+  add("long option chars", ["--chars", "a.txt"]);
+  add("long option max", ["--max-line-length", "a.txt"]);
+  add("empty file", ["empty.txt"]);
+  add("empty file lines", ["-l", "empty.txt"]);
+  add("blank lines", ["blank.txt"]);
+  add("blank lines count", ["-lw", "blank.txt"]);
+  add("tabs max line", ["-L", "tabs.txt"]);
+  add("crlf", ["-lwmcL", "crlf.txt"]);
+  add("spaces", ["-lwmc", "spaces.txt"]);
+  add("big file width", ["big.txt", "a.txt"]);
+  add("big file lines", ["-l", "big.txt", "a.txt"]);
+  add("many lines", ["-lwc", "lines.txt"]);
+  add("many lines bytes width", ["-c", "lines.txt", "big.txt"]);
+  add("punctuation words", ["-w", "punct.txt"]);
+  add("missing file", ["nope.txt"]);
+  add("missing and present", ["a.txt", "nope.txt"]);
+  add("missing first", ["nope.txt", "a.txt"]);
+  add("directory", ["-l", "dir"]);
+  add("directory with file", ["-l", "dir", "a.txt"]);
+  add("stdin dash", ["-"]).withStdin("hi there\n");
+  add("stdin dash two counts", ["-lw", "-"]).withStdin("hi there\n");
+  add("stdin plus file", ["-", "a.txt"]).withStdin("hi there\n");
+  add("stdin plus file single", ["-l", "-", "a.txt"]).withStdin("hi there\n");
+  add("no such option", ["-z", "a.txt"]);
+  add("dash dash operand", ["--", "a.txt"]);
+  add("dash dash dash name", ["-l", "--", "-"]).withStdin("x\n");
+  add("unicode bytes", ["-lwmc", "punct.txt"]);
+  return cs;
+}
+
+fn baseEnv(): Record<string, string> {
+  return { LC_ALL: "C", LANG: "C", PATH: "/usr/bin:/bin" };
+}
+
+let failures = 0;
+let passed = 0;
+
+fn main(): number {
+  const dir = fs.mkdtemp("/tmp/spoke-wc-");
+  for (const f of corpus()) {
+    const full = dir + "/" + f.name;
+    if (f.name === "dir") {
+      fs.mkdir(full, { recursive: true });
+    } else {
+      fs.mkdir(full.substring(0, full.lastIndexOf("/")), { recursive: true });
+      fs.writeFile(full, f.content);
+    }
+  }
+  os.chdir(dir);
+  for (const c of cases()) {
+    const env = baseEnv();
+    const gnu = os.spawnSync("/usr/bin/wc", c.args, { cwd: dir, env: env, input: c.stdin, maxBuffer: 0 });
+    const ours = runWc(c.args, () => c.stdin, "wc");
+    const gnuOut: string = gnu.stdout;
+    const gnuCode: number = gnu.status === null ? 99 : gnu.status;
+    if (c.note !== "") {
+      println("known difference: " + c.name + " — " + c.note);
+      continue;
+    }
+    if (gnuOut === ours.out && gnuCode === ours.code) {
+      passed += 1;
+    } else {
+      failures += 1;
+      println("FAIL " + c.name);
+      println("  args: " + c.args.join(" "));
+      println("  gnu  (" + gnuCode + "): " + JSON.stringify(gnuOut.substring(0, 400)));
+      println("  spoke(" + ours.code + "): " + JSON.stringify(ours.out.substring(0, 400)));
+    }
+  }
+  fs.rm(dir, { recursive: true, force: true });
+  println("compat-wc: " + passed + " passed, " + failures + " failed");
+  return failures === 0 ? 0 : 1;
+}
+
+process.exit(main());

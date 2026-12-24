@@ -21,8 +21,12 @@ awkward ones (`-c` on a file with no trailing newline, context across files and
 at `-C0`, binary detection, `-o` on overlapping matches, BRE `\|` and
 `\{n,m\}`, `POSIX` character classes, `--color=always` byte-for-byte).
 
-The next tiers (`sort`, `wc`, `head`/`tail`, `cut`, `tr`, `uniq`, `find`,
-`xargs`, `tee`) follow the same shape.
+`wc` has landed: `-l -w -c -m -L`, GNU's column order and width rule
+(including the 7-column minimum for standard input), the total line, and GNU's
+exit status. `tests/compat-wc.tdm` holds 45 differential cases.
+
+The next tiers (`sort`, `head`/`tail`, `cut`, `tr`, `uniq`, `find`, `xargs`,
+`tee`) follow the same shape.
 
 ## Layout
 
@@ -31,7 +35,9 @@ package.tdm        manifest, the shape loki reads
 src/main.tdm       multicall dispatch
 src/grep.tdm       the searcher
 src/pattern.tdm    BRE -> ERE translation, POSIX classes, literal and regex engines
-tests/compat.tdm   the GNU differential suite (stdout bytes + exit status)
+src/wc.tdm         the counter
+tests/compat.tdm   the GNU differential suite for grep (stdout bytes + exit status)
+tests/compat-wc.tdm the GNU differential suite for wc
 tests/pattern.tdm  the pattern engine on its own
 bench/bench.sh     grep against GNU grep on the same bytes, load-gated, ABBA medians
 bench/mkcorpus.py  the deterministic corpus the bench reads

@@ -1,0 +1,265 @@
+// wc: count lines, words, characters, bytes and the longest line, with GNU's
+// column order, column widths, file naming and exit status.
+//
+// Width follows GNU's rule: the width is the digits of the total size of the
+// regular files named, never less than 7 when any input is not a regular file
+// (standard input included), and collapses to no padding when exactly one
+// count is printed.
+
+import { Result } from "./grep.tdm";
+
+class Opts {
+  lines: boolean = false;
+  words: boolean = false;
+  chars: boolean = false;
+  bytes: boolean = false;
+  maxLine: boolean = false;
+  files: string[] = [];
+  help: boolean = false;
+  version: boolean = false;
+  any: boolean = false;
+}
+
+export fn parseArgs(argv: string[]): Opts {
+  const o = new Opts();
+  let i = 0;
+  while (i < argv.length) {
+    const a = argv[i];
+    if (a === "--") {
+      for (let k = i + 1; k < argv.length; k++) o.files.push(argv[k]);
+      break;
+    }
+    if (a.length > 2 && a.substring(0, 2) === "--") {
+      const name = a.substring(2);
+      if (name === "lines") { o.lines = true; o.any = true; }
+      else if (name === "words") { o.words = true; o.any = true; }
+      else if (name === "chars") { o.chars = true; o.any = true; }
+      else if (name === "bytes") { o.bytes = true; o.any = true; }
+      else if (name === "max-line-length") { o.maxLine = true; o.any = true; }
+      else if (name === "help") o.help = true;
+      else if (name === "version") o.version = true;
+      else throw new Error("unrecognized option '--" + name + "'");
+      i += 1;
+      continue;
+    }
+    if (a.length > 1 && a.substring(0, 1) === "-") {
+      for (let j = 1; j < a.length; j++) {
+        const c = a.substring(j, j + 1);
+        if (c === "l") { o.lines = true; o.any = true; }
+        else if (c === "w") { o.words = true; o.any = true; }
+        else if (c === "m") { o.chars = true; o.any = true; }
+        else if (c === "c") { o.bytes = true; o.any = true; }
+        else if (c === "L") { o.maxLine = true; o.any = true; }
+        else throw new Error("invalid option -- '" + c + "'");
+      }
+      i += 1;
+      continue;
+    }
+    o.files.push(a);
+    i += 1;
+  }
+  if (!o.any) {
+    o.lines = true;
+    o.words = true;
+    o.bytes = true;
+  }
+  return o;
+}
+
+class Counts {
+  lines: number = 0;
+  words: number = 0;
+  chars: number = 0;
+  bytes: number = 0;
+  maxLine: number = 0;
+}
+
+fn isSpace(b: number): boolean {
+  return b === 32 || (b >= 9 && b <= 13);
+}
+
+fn measure(text: string): Counts {
+  const c = new Counts();
+  c.bytes = text.length;
+  c.chars = text.length;
+  let inWord = false;
+  let col = 0;
+  let lineStart = true;
+  for (let i = 0; i < text.length; i++) {
+    const b = text.charCodeAt(i);
+    if (b === 10) {
+      c.lines += 1;
+      if (col > c.maxLine) c.maxLine = col;
+      col = 0;
+      inWord = false;
+      continue;
+    }
+    if (isSpace(b)) {
+      inWord = false;
+    } else if (!inWord) {
+      c.words += 1;
+      inWord = true;
+    }
+    if (b === 9) {
+      col += 8 - (col % 8);
+    } else if (b === 13) {
+      // carriage return carries no width
+    } else if (b >= 32 && b !== 127) {
+      col += 1;
+    }
+  }
+  if (col > c.maxLine) c.maxLine = col;
+  return c;
+}
+
+fn addTo(a: Counts, b: Counts): void {
+  a.lines += b.lines;
+  a.words += b.words;
+  a.chars += b.chars;
+  a.bytes += b.bytes;
+  if (b.maxLine > a.maxLine) a.maxLine = b.maxLine;
+}
+
+fn pad(n: number, width: number): string {
+  let s = String(n);
+  while (s.length < width) s = " " + s;
+  return s;
+}
+
+fn pathErrText(e: any): string {
+  let msg = "";
+  try {
+    msg = String(e);
+  } catch (e2) {
+    msg = "I/O error";
+  }
+  if (msg.indexOf("ENOENT") >= 0) return "No such file or directory";
+  if (msg.indexOf("EACCES") >= 0) return "Permission denied";
+  if (msg.indexOf("ENOTDIR") >= 0) return "Not a directory";
+  if (msg.indexOf("ELOOP") >= 0) return "Too many levels of symbolic links";
+  if (msg.indexOf("EISDIR") >= 0) return "Is a directory";
+  return msg;
+}
+
+export fn runWc(argv: string[], read: () => string, prog: string): Result {
+  const res = new Result();
+  let o = new Opts();
+  try {
+    o = parseArgs(argv);
+  } catch (e) {
+    res.err = prog + ": " + e.message + "\n";
+    res.code = 1;
+    return res;
+  }
+  if (o.help) {
+    res.out = usageText();
+    return res;
+  }
+  if (o.version) {
+    res.out = prog + " (spoke) 0.1.0\n";
+    return res;
+  }
+  const names: string[] = [];
+  const explicit = o.files.length > 0;
+  if (!explicit) names.push("-");
+  else for (const f of o.files) names.push(f);
+  let totalRegular = 0;
+  let minWidth = 1;
+  for (const f of names) {
+    if (f === "-") {
+      minWidth = 7;
+      continue;
+    }
+    try {
+      const fi = fs.stat(f);
+      if (fi.isFile) totalRegular += fi.size;
+      else minWidth = 7;
+    } catch (e) {
+      // an unreadable name contributes no size
+    }
+  }
+  let countCols = 0;
+  if (o.lines) countCols += 1;
+  if (o.words) countCols += 1;
+  if (o.chars) countCols += 1;
+  if (o.bytes) countCols += 1;
+  if (o.maxLine) countCols += 1;
+  let width = 1;
+  if (countCols > 1 || names.length > 1) {
+    let t = totalRegular;
+    width = 1;
+    while (t >= 10) {
+      width += 1;
+      t = t / 10;
+    }
+    if (width < minWidth) width = minWidth;
+  }
+  const total = new Counts();
+  let anyErr = false;
+  const rows: string[] = [];
+  const rowNames: string[] = [];
+  const rowCounts: Counts[] = [];
+  let printed = 0;
+  for (const f of names) {
+    let text = "";
+    let ok = true;
+    let dir = false;
+    if (f === "-") {
+      try {
+        text = read();
+      } catch (e) {
+        ok = false;
+        anyErr = true;
+        res.err += prog + ": -: " + pathErrText(e) + "\n";
+      }
+    } else {
+      try {
+        text = fs.readFile(f);
+      } catch (e) {
+        const msg = pathErrText(e);
+        if (msg === "Is a directory") {
+          dir = true;
+        } else {
+          ok = false;
+        }
+        anyErr = true;
+        res.err += prog + ": " + f + ": " + msg + "\n";
+      }
+    }
+    if (!ok) continue;
+    const c = measure(text);
+    if (dir) {
+      c.lines = 0;
+      c.words = 0;
+      c.chars = 0;
+      c.bytes = 0;
+      c.maxLine = 0;
+    }
+    addTo(total, c);
+    rowNames.push(f);
+    rowCounts.push(c);
+  }
+  const fmt = (c: Counts): string => {
+    const parts: string[] = [];
+    if (o.lines) parts.push(pad(c.lines, width));
+    if (o.words) parts.push(pad(c.words, width));
+    if (o.chars) parts.push(pad(c.chars, width));
+    if (o.bytes) parts.push(pad(c.bytes, width));
+    if (o.maxLine) parts.push(pad(c.maxLine, width));
+    return parts.join(" ");
+  };
+  for (let k = 0; k < rowNames.length; k++) {
+    const line = fmt(rowCounts[k]) + (explicit ? " " + rowNames[k] : "") + "\n";
+    res.out += line;
+    printed += 1;
+  }
+  if (names.length > 1) {
+    res.out += fmt(total) + " total\n";
+  }
+  res.code = anyErr ? 1 : 0;
+  return res;
+}
+
+export fn usageText(): string {
+  return "Usage: wc [OPTION]... [FILE]...\n  or:  wc [OPTION]... --files0-from=F\nPrint newline, word, and byte counts for each FILE, and a total line if\nmore than one FILE is specified.\n  -c, --bytes            print the byte counts\n  -m, --chars            print the character counts\n  -l, --lines            print the newline counts\n  -L, --max-line-length  print the maximum display width\n  -w, --words            print the word counts\n      --help             display this help and exit\n      --version          output version information and exit\n";
+}
