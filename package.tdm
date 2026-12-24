@@ -1,0 +1,12 @@
+# The shape loki v1 reads: name, entry, deps, compiler, catalog, require.
+# `bin` and `links` are the binary-package extension loki v1 does not read yet
+# (spec decision 8 puts binary packages out of v1): this package installs one
+# binary and asks for the tool names as symlinks beside it.
+name     = "spoke"
+entry    = "src/main.tdm"
+compiler = "4.12.0"
+catalog  = "https://raw.githubusercontent.com/Unanimous-Inc/packages/main/index.tdm"
+deps     = []
+require  = []
+bin      = "bin/spoke"
+links    = ["grep"]

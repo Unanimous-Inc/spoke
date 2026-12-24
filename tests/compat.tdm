@@ -1,0 +1,220 @@
+// The differential suite: every case runs the real GNU grep and spoke's grep
+// on the same bytes and requires identical stdout and identical exit status.
+//
+//   tandem run tests/compat.tdm
+//
+// A case that needs a documented difference says so in its note and is printed
+// as a known difference rather than failed.
+
+import { runGrep, Result } from "../src/grep.tdm";
+
+class Fixture {
+  name: string;
+  content: string;
+  constructor(name: string, content: string) {
+    this.name = name;
+    this.content = content;
+  }
+}
+
+class Case {
+  name: string;
+  args: string[];
+  stdin: string = "";
+  note: string = "";
+  env: string = ""; // "KEY=VALUE" or ""
+  constructor(name: string, args: string[]) {
+    this.name = name;
+    this.args = args;
+  }
+  withStdin(s: string): Case { this.stdin = s; return this; }
+  withNote(s: string): Case { this.note = s; return this; }
+  withEnv(s: string): Case { this.env = s; return this; }
+}
+
+fn corpus(): Fixture[] {
+  let long = "";
+  for (let i = 0; i < 70; i++) long += "x";
+  long += " needle\n" + "yyy needle\n";
+  return [
+    new Fixture("a.txt", "hello world\nfoo bar\nHELLO\n\nnothing here\nfoo foo foo\nlast line no newline"), new Fixture("b.txt", "second file\nfoo\nHELLO WORLD\n"), new Fixture("empty.txt", ""), new Fixture("bin.dat", "text\u0000binary foo\nmore\u0000foo\n"), new Fixture("anchors.txt", "^caret\ndollar$\nboth\n"), new Fixture("words.txt", "foobar\nfoo bar\nfoo_bar\nfoo-bar\nxfoo\nfoo\n"), new Fixture("multi.txt", "alpha\nbeta\ngamma\ndelta\nepsilon\n"), new Fixture("spaces.txt", "a  b\na\tb\n"), new Fixture("case.txt", "Foo\nfoo\nFOO\nfOo\n"), new Fixture("long.txt", long), new Fixture("crlf.txt", "foo\r\nbar\r\nfoo bar\r\n"), new Fixture("blank.txt", "\n\n\n"), new Fixture("trail.txt", "foo\n\n\n"), new Fixture("one.txt", "only\n"), new Fixture("foo", "foo\n"), new Fixture("sub/x.txt", "foo in sub\nbar\n"), new Fixture("sub/deep/y.txt", "deep foo\nfoo\n"), new Fixture("sub/.git/config", "foo in git\n"), new Fixture("sub/node_modules/m.js", "foo in modules\n"), ];
+}
+
+fn cases(): Case[] {
+  const cs: Case[] = [];
+  const add = (name: string, args: string[]): Case => {
+    const c = new Case(name, args);
+    cs.push(c);
+    return c;
+  };
+
+  add("basic match", ["foo", "a.txt"]);
+  add("no match", ["zzz", "a.txt"]);
+  add("two files", ["foo", "a.txt", "b.txt"]);
+  add("line numbers", ["-n", "foo", "a.txt"]);
+  add("ignore case", ["-i", "hello", "a.txt"]);
+  add("invert", ["-v", "foo", "a.txt"]);
+  add("invert numbers", ["-nv", "foo", "a.txt"]);
+  add("count", ["-c", "foo", "a.txt"]);
+  add("count two files", ["-c", "foo", "a.txt", "b.txt"]);
+  add("count no trailing newline", ["-c", "no newline", "a.txt"]);
+  add("count binary", ["-c", "foo", "bin.dat"]);
+  add("files with matches", ["-l", "foo", "a.txt", "b.txt", "empty.txt"]);
+  add("files without match", ["-L", "foo", "a.txt", "b.txt", "empty.txt"]);
+  add("only matching", ["-o", "foo", "a.txt"]);
+  add("only matching numbers", ["-on", "foo", "a.txt"]);
+  add("word", ["-w", "foo", "words.txt"]);
+  add("word numbers", ["-wn", "foo", "words.txt"]);
+  add("whitespace word", ["-w", "foo", "words.txt"]);
+  add("line regexp", ["-x", "foo", "words.txt"]);
+  add("fixed string", ["-F", "foo.", "a.txt"]);
+  add("extended", ["-E", "fo+", "a.txt"]);
+  add("bre alternation", ["foo\\|second", "a.txt", "b.txt"]);
+  add("bre group", ["\\(foo\\) \\(foo\\)", "a.txt"]);
+  add("ere group", ["-E", "(foo) (foo)", "a.txt"]);
+  add("bracket class", ["[Hh]ELLO", "a.txt"]);
+  add("posix class", ["[[:upper:]]\\{5\\}", "a.txt"]);
+  add("anchored start", ["^caret", "anchors.txt"]);
+  add("anchored end", ["dollar$", "anchors.txt"]);
+  add("both anchors", ["^both$", "anchors.txt"]);
+  add("alternation ere", ["-E", "alpha|gamma", "multi.txt"]);
+  add("empty pattern", ["", "multi.txt"]);
+  add("empty pattern count", ["-c", "", "multi.txt"]);
+  add("context after", ["-A1", "beta", "multi.txt"]);
+  add("context before", ["-B1", "gamma", "multi.txt"]);
+  add("context both", ["-C1", "gamma", "multi.txt"]);
+  add("context two groups", ["-A1", "-e", "alpha", "-e", "delta", "multi.txt"]);
+  add("context across files", ["-A1", "foo", "a.txt", "b.txt"]);
+  add("context numbers", ["-nA1", "beta", "multi.txt"]);
+  add("context overlapping", ["-C2", "-e", "alpha", "-e", "delta", "multi.txt"]);
+  add("max count", ["-m1", "foo", "a.txt"]);
+  add("max count with count", ["-c", "-m1", "foo", "a.txt"]);
+  add("max count zero", ["-m0", "foo", "a.txt"]);
+  add("max count context", ["-m1", "-A2", "alpha", "multi.txt"]);
+  add("multiple patterns", ["-e", "alpha", "-e", "epsilon", "multi.txt"]);
+  add("multiple patterns fixed", ["-F", "-e", "alpha", "-e", "delta", "multi.txt"]);
+  add("pattern with newline", ["alpha\ndelta", "multi.txt"]);
+  add("quiet match", ["-q", "foo", "a.txt"]);
+  add("quiet no match", ["-q", "zzz", "a.txt"]);
+  add("color always", ["--color=always", "-n", "foo", "a.txt"]);
+  add("color two files", ["--color=always", "-n", "foo", "a.txt", "b.txt"]);
+  add("color context", ["--color=always", "-nA1", "beta", "multi.txt"]);
+  add("color only matching", ["--color=always", "-on", "foo", "a.txt"]);
+  add("color never", ["--color=never", "foo", "a.txt"]);
+  add("color auto piped", ["--color=auto", "foo", "a.txt"]);
+  add("colour spelling", ["--colour=always", "-n", "foo", "a.txt"]);
+  add("custom colors", ["--color=always", "-n", "foo", "a.txt"]).withEnv("GREP_COLORS=ms=01;32:fn=33:ln=34:se=35");
+  add("no erase colors", ["--color=always", "-n", "foo", "a.txt"]).withEnv("GREP_COLORS=ne");
+  add("grep color env", ["foo", "a.txt"]).withEnv("GREP_COLOR=01;35");
+  add("binary message", ["foo", "bin.dat"]);
+  add("binary as text", ["-a", "foo", "bin.dat"]);
+  add("binary without match", ["-I", "foo", "bin.dat"]);
+  add("binary files with matches", ["-l", "foo", "bin.dat"]);
+  add("empty file", ["foo", "empty.txt"]);
+  add("missing file", ["foo", "nope.txt"]);
+  add("missing and present", ["foo", "a.txt", "nope.txt"]);
+  add("missing suppressed", ["-s", "foo", "nope.txt"]);
+  add("directory without recursive", ["foo", "sub"]);
+  add("stdin", ["foo"]).withStdin("foo\nbar\n");
+  add("stdin count", ["-c", "foo"]).withStdin("foo\nbar\nfoo\n");
+  add("stdin filename", ["-H", "foo"]).withStdin("foo\n");
+  add("stdin empty", ["foo"]).withStdin("");
+  add("stdin no trailing newline", ["-c", "foo"]).withStdin("foo");
+  add("dash file", ["foo", "-"]).withStdin("foo\n");
+  add("recursive", ["-r", "--no-ignore", "foo", "sub"]);
+  add("recursive numbers", ["-rn", "--no-ignore", "foo", "sub"]);
+  add("recursive files with matches", ["-rl", "--no-ignore", "foo", "sub"]);
+  add("recursive count", ["-rc", "--no-ignore", "foo", "sub"]);
+  add("recursive include", ["-r", "--no-ignore", "--include=*.txt", "foo", "sub"]);
+  add("recursive exclude dir", ["-r", "--no-ignore", "--exclude-dir=deep", "foo", "sub"]);
+  add("recursive exclude file", ["-r", "--no-ignore", "--exclude=*.js", "foo", "sub"]);
+  add("recursive on file argument", ["-r", "foo", "foo"]);
+  add("default ignore set", ["-r", "foo", "sub"]).withNote("spoke skips .git and node_modules by default; GNU does not");
+  add("long line", ["-n", "needle", "long.txt"]);
+  add("long line count", ["-c", "needle", "long.txt"]);
+  add("long line only matching", ["-o", "needle", "long.txt"]);
+  add("case insensitive fixed", ["-iF", "FOO", "case.txt"]);
+  add("case insensitive regex", ["-i", "f.o", "case.txt"]);
+  add("clustered flags", ["-inv", "foo", "a.txt"]);
+  add("attached context", ["-A2fn", "-e", "zzz", "a.txt"]);
+  add("count invert", ["-cv", "foo", "a.txt"]);
+  add("files without match invert", ["-Lv", "foo", "a.txt", "b.txt"]);
+  add("count with context", ["-c", "-A1", "foo", "a.txt"]);
+  add("files with matches context", ["-l", "-A1", "foo", "a.txt", "b.txt"]);
+  add("context zero", ["-C0", "foo", "a.txt"]);
+  add("ignore case only matching", ["-io", "foo", "case.txt"]);
+  add("ignore case word", ["-iw", "foo", "case.txt"]);
+  add("no filename", ["-h", "foo", "a.txt", "b.txt"]);
+  add("always filename", ["-H", "foo", "a.txt"]);
+  add("whole line multiple patterns", ["-x", "-e", "Foo bar", "-e", "zzz", "case.txt"]);
+  add("crlf", ["-n", "foo", "crlf.txt"]);
+  add("crlf anchored", ["-n", "^foo$", "crlf.txt"]);
+  add("blank lines invert", ["-vn", "^$", "blank.txt"]);
+  add("blank lines count", ["-c", "^$", "blank.txt"]);
+  add("trailing blank", ["-n", "foo", "trail.txt"]);
+  add("trailing blank invert", ["-vn", "foo", "trail.txt"]);
+  add("one line file", ["-n", "only", "one.txt"]);
+  add("basic interval", ["o\\{2\\}", "a.txt"]);
+  add("extended interval", ["-E", "o{2}", "a.txt"]);
+  add("bre plus", ["a\\+", "multi.txt"]);
+  add("bre question", ["a\\?bc", "a.txt"]);
+  add("only matching alternation", ["-oE", "aaa|bbb", "multi.txt"]);
+  add("empty match with o", ["-o", "z*", "multi.txt"]);
+  add("extended class", ["[0-9]\\{1\\}", "multi.txt"]);
+  add("dash leading option", ["-e", "-foo", "foo"]);
+  add("flags after operands", ["foo", "a.txt", "-n"]);
+  return cs;
+}
+
+fn baseEnv(): Record<string, string> {
+  return { LC_ALL: "C", LANG: "C", PATH: "/usr/bin:/bin" };
+}
+
+let failures = 0;
+let passed = 0;
+
+fn main(): number {
+  const dir = fs.mkdtemp("/tmp/spoke-compat-");
+  for (const f of corpus()) {
+    const full = dir + "/" + f.name;
+    const slash = full.lastIndexOf("/");
+    const parent = full.substring(0, slash);
+    fs.mkdir(parent, { recursive: true });
+    fs.writeFile(full, f.content);
+  }
+  os.chdir(dir);
+  for (const c of cases()) {
+    let env = baseEnv();
+    if (c.env !== "") {
+      const eq = c.env.indexOf("=");
+      env[c.env.substring(0, eq)] = c.env.substring(eq + 1);
+      os.setenv(c.env.substring(0, eq), c.env.substring(eq + 1));
+    } else {
+      os.unsetenv("GREP_COLORS");
+      os.unsetenv("GREP_COLOR");
+    }
+    const gnu = os.spawnSync("/usr/bin/grep", c.args, { cwd: dir, env: env, input: c.stdin, maxBuffer: 0 });
+    const ours: Result = runGrep(c.args, () => c.stdin, "grep");
+    if (c.env !== "") os.unsetenv(c.env.substring(0, c.env.indexOf("=")));
+    const gnuOut: string = gnu.stdout;
+    const gnuCode: number = gnu.status === null ? 99 : gnu.status;
+    if (c.note !== "") {
+      println("known difference: " + c.name + " — " + c.note);
+      continue;
+    }
+    if (gnuOut === ours.out && gnuCode === ours.code) {
+      passed += 1;
+    } else {
+      failures += 1;
+      println("FAIL " + c.name);
+      println("  args: " + c.args.join(" "));
+      println("  gnu  (" + gnuCode + "): " + JSON.stringify(gnuOut.substring(0, 400)));
+      println("  spoke(" + ours.code + "): " + JSON.stringify(ours.out.substring(0, 400)));
+    }
+  }
+  fs.rm(dir, { recursive: true, force: true });
+  println("compat: " + passed + " passed, " + failures + " failed");
+  return failures === 0 ? 0 : 1;
+}
+
+process.exit(main());

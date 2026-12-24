@@ -1,0 +1,94 @@
+// spoke: one binary, many names. It dispatches on the name it was invoked
+// under, busybox style, so loki can install grep, sort, wc and the rest as
+// symlinks to this one file.
+
+import { runGrep, Result } from "./grep.tdm";
+
+fn basename(p: string): string {
+  const i = p.lastIndexOf("/");
+  return i >= 0 ? p.substring(i + 1) : p;
+}
+
+fn readStdin(): string {
+  let s = "";
+  while (true) {
+    const chunk = fs.read(0, 65536);
+    if (chunk === "") break;
+    s += chunk;
+  }
+  return s;
+}
+
+class Applet {
+  name: string;
+  summary: string;
+
+  constructor(name: string, summary: string) {
+    this.name = name;
+    this.summary = summary;
+  }
+}
+
+const applets: Applet[] = [
+  new Applet("grep", "print lines matching a pattern"), ];
+
+fn findApplet(name: string): Applet | null {
+  for (const a of applets) if (a.name === name) return a;
+  return null;
+}
+
+fn runApplet(name: string, args: string[], stdin: () => string): Result {
+  if (name === "grep") return runGrep(args, stdin, name);
+  const r = new Result();
+  r.err = name + ": no such applet\n";
+  r.code = 127;
+  return r;
+}
+
+fn usage(): string {
+  let s = "Usage: spoke APPLET [ARG]...\n\nOne binary, many names. Invoke it as the\n" + "tool's own name (a symlink) or pass the name first.\n\nApplets:\n";
+  for (const a of applets) {
+    s += "  " + a.name + "  " + a.summary + "\n";
+  }
+  return s;
+}
+
+fn main(argv: string[]): number {
+  const prog = basename(argv[0]);
+  const rest = argv.slice(1);
+  if (findApplet(prog) !== null) {
+    const r = runApplet(prog, rest, readStdin);
+    process.stdout.write(r.out);
+    process.stderr.write(r.err);
+    return r.code;
+  }
+  if (rest.length === 0) {
+    process.stderr.write(prog + ": which applet?\n" + usage());
+    return 2;
+  }
+  if (rest[0] === "--list") {
+    let s = "";
+    for (const a of applets) s += a.name + "\n";
+    process.stdout.write(s);
+    return 0;
+  }
+  if (rest[0] === "--help" || rest[0] === "-h" || rest[0] === "help") {
+    process.stdout.write(usage());
+    return 0;
+  }
+  if (rest[0] === "--version") {
+    process.stdout.write("spoke 0.1.0\n");
+    return 0;
+  }
+  if (findApplet(rest[0]) === null) {
+    process.stderr.write(prog + ": " + rest[0] + ": no such applet\n");
+    return 127;
+  }
+  const r = runApplet(rest[0], rest.slice(1), readStdin);
+  process.stdout.write(r.out);
+  process.stderr.write(r.err);
+  return r.code;
+}
+
+const code = main(process.argv);
+process.exit(code);

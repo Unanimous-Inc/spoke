@@ -1,0 +1,194 @@
+// The pattern engines grep is built on.
+//
+// Two paths, kept apart on purpose: fixed strings go through String#indexOf,
+// which is a C search over the string's bytes, and regular expressions go
+// through a compiled RegExp. A pattern with no metacharacters is routed to the
+// literal path even when -F was not given, which is the "literal fast path"
+// the speed story rests on.
+
+// posixClass rewrites the POSIX bracket classes into ranges a JS-style engine
+// reads: [[:digit:]] -> [0-9], inside the surrounding bracket expression.
+fn posixClasses(src: string): string {
+  return src
+    .replaceAll("[[:digit:]]", "[0-9]")
+    .replaceAll("[[:alpha:]]", "[A-Za-z]")
+    .replaceAll("[[:alnum:]]", "[0-9A-Za-z]")
+    .replaceAll("[[:upper:]]", "[A-Z]")
+    .replaceAll("[[:lower:]]", "[a-z]")
+    .replaceAll("[[:space:]]", "[ \\t\\r\\n\\f\\v]")
+    .replaceAll("[[:blank:]]", "[ \\t]")
+    .replaceAll("[[:xdigit:]]", "[0-9A-Fa-f]")
+    .replaceAll("[[:punct:]]", "[!-/:-@\\[-`{-~]")
+    .replaceAll("[[:cntrl:]]", "[\\x00-\\x1f\\x7f]")
+    .replaceAll("[[:print:]]", "[ -~]")
+    .replaceAll("[[:graph:]]", "[!-~]");
+}
+
+// breToERE rewrites a POSIX basic regular expression into the extended syntax
+// the regex engine reads, keeping GNU's meanings for the escapes grep accepts.
+export fn breToERE(src: string): string {
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const c = src.substring(i, i + 1);
+    if (c === "\\") {
+      if (i + 1 >= src.length) throw new Error("trailing backslash");
+      const e = src.substring(i + 1, i + 2);
+      i += 2;
+      if (e === "(" || e === ")" || e === "{" || e === "}" || e === "|" || e === "+" || e === "?") {
+        out += e;
+      } else if (e === "<" || e === ">") {
+        out += "\\b";
+      } else if (e >= "1" && e <= "9") {
+        throw new Error("back-reference \\" + e + " is not supported");
+      } else {
+        out += "\\" + e;
+      }
+      continue;
+    }
+    if (c === "(" || c === ")" || c === "{" || c === "}" || c === "|" || c === "+" || c === "?") {
+      out += "\\" + c;
+      i += 1;
+      continue;
+    }
+    if (c === "[") {
+      // Copy the bracket expression through verbatim; a backslash inside is a
+      // literal backslash, which the engine needs escaped.
+      let j = i + 1;
+      if (j < src.length && src.substring(j, j + 1) === "^") j += 1;
+      if (j < src.length && src.substring(j, j + 1) === "]") j += 1;
+      while (j < src.length && src.substring(j, j + 1) !== "]") {
+        if (src.substring(j, j + 1) === "\\") j += 1;
+        j += 1;
+      }
+      if (j >= src.length) throw new Error("unmatched [");
+      let inner = src.substring(i + 1, j).replaceAll("\\", "\\\\");
+      out += "[" + inner + "]";
+      i = j + 1;
+      continue;
+    }
+    out += c;
+    i += 1;
+  }
+  return out;
+}
+
+// hasMeta reports whether an extended expression contains anything that needs
+// the engine. A string of plain characters is a literal and takes the fast path.
+fn hasMeta(expr: string): boolean {
+  for (let i = 0; i < expr.length; i++) {
+    const c = expr.substring(i, i + 1);
+    if (c === "\\" || c === "." || c === "^" || c === "$" || c === "[" || c === "]" || c === "*" || c === "+" || c === "?" || c === "(" || c === ")" || c === "{" || c === "}" || c === "|") {
+      return true;
+    }
+  }
+  return false;
+}
+
+// asciiLower folds ASCII letters only, which is what GNU grep does in a C
+// locale: a non-ASCII letter keeps its case.
+export fn asciiLower(s: string): string {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    out += (c >= 65 && c <= 90) ? String.fromCharCode(c + 32) : s.substring(i, i + 1);
+  }
+  return out;
+}
+
+fn isWordByte(c: string): boolean {
+  return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || c === "_";
+}
+
+export class Matcher {
+  literal: boolean = true;
+  pats: string[] = [];
+  fold: boolean = false;
+  re: any = null;
+  empty: boolean = false;
+
+  // find returns the [start, end) of the first match at or after `from` in the
+  // line, or null. The line is always one line: no match spans a newline.
+  find(line: string, from: number): number[] | null {
+    if (this.literal) {
+      const hay = this.fold ? asciiLower(line) : line;
+      let best = -1;
+      let bestLen = 0;
+      for (const p of this.pats) {
+        const q = this.fold ? asciiLower(p) : p;
+        const i = hay.indexOf(q, from);
+        if (i >= 0 && (best < 0 || i < best || (i === best && q.length > bestLen))) {
+          best = i;
+          bestLen = q.length;
+        }
+      }
+      if (best < 0) return null;
+      return [best, best + bestLen];
+    }
+    const rex = this.re;
+    rex.lastIndex = from;
+    const m = rex.exec(line);
+    if (m === null) return null;
+    const s = m.index;
+    return [s, s + m[0].length];
+  }
+
+  // accepts applies -w and -x to a match inside a line.
+  accepts(line: string, s: number, e: number, word: boolean, whole: boolean): boolean {
+    if (whole && (s !== 0 || e !== line.length)) return false;
+    if (word) {
+      if (s > 0 && isWordByte(line.substring(s - 1, s))) return false;
+      if (e < line.length && isWordByte(line.substring(e, e + 1))) return false;
+    }
+    return true;
+  }
+
+  // matchLine reports whether the line is selected by this matcher.
+  matchLine(line: string, word: boolean, whole: boolean): boolean {
+    let from = 0;
+    while (from <= line.length) {
+      const m = this.find(line, from);
+      if (m === null) return false;
+      if (this.accepts(line, m[0], m[1], word, whole)) return true;
+      if (m[1] === m[0]) {
+        from = m[0] + 1;
+      } else {
+        from = m[1];
+      }
+      if (from > line.length) return false;
+    }
+    return false;
+  }
+}
+
+export fn buildMatcher(pats: string[], fixed: boolean, extended: boolean, fold: boolean): Matcher {
+  const m = new Matcher();
+  m.fold = fold;
+  const all: string[] = [];
+  for (const p of pats) {
+    for (const part of p.split("\n")) all.push(part);
+  }
+  for (const p of all) {
+    if (p.length === 0) m.empty = true;
+  }
+  if (fixed) {
+    m.literal = true;
+    m.pats = all;
+    return m;
+  }
+  const exprs: string[] = [];
+  for (const p of all) {
+    const e = extended ? p : breToERE(p);
+    exprs.push(posixClasses(e));
+  }
+  let expr = exprs.join("|");
+  if (exprs.length > 1) expr = "(" + exprs.map((e) => "(" + e + ")").join("|") + ")";
+  if (!hasMeta(expr)) {
+    m.literal = true;
+    m.pats = [expr];
+    return m;
+  }
+  m.literal = false;
+  m.re = new RegExp(expr, fold ? "gi" : "g");
+  return m;
+}
