@@ -53,7 +53,12 @@ glob wildcards with classes, `-type`, `-maxdepth`, `-mindepth`, `-empty`,
 `-print`, missing-path diagnostics and exit status 1.
 `tests/compat-find.tdm` holds 48 differential cases.
 
-The next tiers (`xargs`, `tee`) follow the same shape.
+`xargs` has landed: GNU's quote and backslash itemization, `-0`, `-d`, `-n`,
+`-L`, `-I`/`-i`, `-r`, `-t`, `-E`, command options stopping at the first
+operand, and GNU's exit mapping (123/124/125/126/127). `tests/compat-xargs.tdm`
+holds 40 differential cases.
+
+The next tiers (`tee`) follow the same shape.
 
 ## Layout
 
@@ -77,6 +82,8 @@ src/sort.tdm       the line sorter
 tests/compat-sort.tdm the GNU differential suite for sort
 src/find.tdm       the directory tree walker
 tests/compat-find.tdm the GNU differential suite for find
+src/xargs.tdm      the command-line builder
+tests/compat-xargs.tdm the GNU differential suite for xargs
 tests/pattern.tdm  the pattern engine on its own
 bench/bench.sh     grep against GNU grep on the same bytes, load-gated, ABBA medians
 bench/mkcorpus.py  the deterministic corpus the bench reads

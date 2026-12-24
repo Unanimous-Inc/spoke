@@ -1,0 +1,99 @@
+// The differential suite for xargs: every case runs GNU xargs and spoke's
+// xargs on the same input and command, and requires identical stdout and exit status.
+//
+//   tandem run tests/compat-xargs.tdm
+
+import { runXargs } from "../src/xargs.tdm";
+
+class Case {
+  name: string;
+  args: string[];
+  stdin: string = "";
+  constructor(name: string, args: string[]) {
+    this.name = name;
+    this.args = args;
+  }
+  withStdin(s: string): Case { this.stdin = s; return this; }
+}
+
+fn cases(): Case[] {
+  const cs: Case[] = [];
+  const add = (name: string, args: string[]): Case => {
+    const c = new Case(name, args);
+    cs.push(c);
+    return c;
+  };
+  add("default echo", []).withStdin("a b c\n");
+  add("multi lines", []).withStdin("a\nb c\n");
+  add("single quoted", []).withStdin("'a b' \"c d\" e\n");
+  add("backslash space", []).withStdin("a\\ b c\n");
+  add("empty input default", []).withStdin("");
+  add("empty input no-run", ["-r"]).withStdin("");
+  add("empty input no-run long", ["--no-run-if-empty"]).withStdin("");
+  add("n1", ["-n1"]).withStdin("a b c\n");
+  add("n2", ["-n", "2"]).withStdin("a b c d e\n");
+  add("n3", ["-n3", "echo"]).withStdin("a b c d e f g\n");
+  add("n2 multi lines", ["-n2"]).withStdin("a\nb\nc\nd\n");
+  add("zero default", ["-0"]).withStdin("a b\u0000c\u0000");
+  add("zero printf", ["-0", "printf", "[%s]", "\\n"]).withStdin("a b\u0000c\u0000");
+  add("delimiter colon", ["-d:", "printf", "[%s]", "\\n"]).withStdin("a:b:c");
+  add("delimiter colon empty item", ["-d:", "printf", "[%s]", "\\n"]).withStdin("a::b");
+  add("delimiter trailing", ["-d:", "printf", "[%s]", "\\n"]).withStdin("a:b:");
+  add("replace single", ["-I", "%", "echo", "pre", "%", "post"]).withStdin("a\nb c\n");
+  add("replace blanks", ["-I", "%", "echo", "[%]"]).withStdin("  a b  \nc\n");
+  add("replace attached", ["-I%", "echo", "<%>"]).withStdin("x\ny\n");
+  add("replace old i", ["-i", "echo", "pre", "{}"]).withStdin("x\ny\n");
+  add("replace no match", ["-I%", "echo", "hi"]).withStdin("x\n");
+  add("lines 1", ["-L1", "printf", "[%s]", "\\n"]).withStdin("a b\nc d\n");
+  add("lines 1 echo", ["-L1"]).withStdin("a b\nc d\n");
+  add("lines 2", ["-L2", "echo"]).withStdin("a\nb\nc\nd\n");
+  add("initial args", ["echo", "prefix"]).withStdin("a b\n");
+  add("initial args with n", ["-n1", "echo", "x"]).withStdin("a b\n");
+  add("verbose", ["-t", "-n1", "echo"]).withStdin("a b\n");
+  add("printf command", ["printf", "%s|", "\\n"]).withStdin("a b\n");
+  add("eof string", ["-E", "STOP"]).withStdin("a\nSTOP\nb\n");
+  add("exit 1 maps 123", ["sh", "-c", "exit 1"]).withStdin("x\n");
+  add("exit 7 maps 123", ["sh", "-c", "exit 7"]).withStdin("x\n");
+  add("exit 255 maps 124", ["sh", "-c", "exit 255"]).withStdin("x\n");
+  add("missing command maps 127", ["definitely-not-a-command"]).withStdin("x\n");
+  add("options after command", ["echo", "-n", "hello"]).withStdin("");
+  add("double dash", ["--", "echo", "x"]).withStdin("a b\n");
+  add("bad option", ["-Q"]).withStdin("a\n");
+  add("unmatched quote", []).withStdin("'a b\n");
+  add("empty quoted item", []).withStdin("'' a\n");
+  add("tabs in input", []).withStdin("a\tb\tc\n");
+  add("crlf input", []).withStdin("a\r\nb\r\n");
+  return cs;
+}
+
+let failures = 0;
+let passed = 0;
+
+fn main(): number {
+  const dir = fs.mkdtemp("/tmp/spoke-xargs-");
+  os.chdir(dir);
+  os.setenv("LC_ALL", "C");
+  os.setenv("LANG", "C");
+  os.setenv("PATH", "/usr/bin:/bin");
+  const env: Record<string, string> = { LC_ALL: "C", LANG: "C", PATH: "/usr/bin:/bin" };
+  for (const c of cases()) {
+    const gnu = os.spawnSync("/usr/bin/xargs", c.args, { cwd: dir, env: env, input: c.stdin, maxBuffer: 0 });
+    const ours = runXargs(c.args, () => c.stdin, "xargs");
+    const gnuOut: string = gnu.stdout;
+    const gnuCode: number = gnu.status === null ? 99 : gnu.status;
+    if (gnuOut === ours.out && gnuCode === ours.code) {
+      passed += 1;
+    } else {
+      failures += 1;
+      println("FAIL " + c.name);
+      println("  args: " + c.args.join(" "));
+      println("  gnu  (" + gnuCode + "): " + JSON.stringify(gnuOut.substring(0, 400)));
+      println("  spoke(" + ours.code + "): " + JSON.stringify(ours.out.substring(0, 400)));
+    }
+  }
+  fs.rm(dir, { recursive: true, force: true });
+  println("compat-xargs: " + passed + " passed, " + failures + " failed");
+  return failures === 0 ? 0 : 1;
+}
+
+process.exit(main());
