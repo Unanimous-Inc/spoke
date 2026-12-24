@@ -1,0 +1,196 @@
+// The differential suite for head and tail: every case runs the real GNU tool
+// and spoke's on the same bytes and requires identical stdout and exit status.
+//
+//   tandem run tests/compat-headtail.tdm
+
+import { runHead, runTail } from "../src/headtail.tdm";
+
+class Fixture {
+  name: string;
+  content: string;
+  constructor(name: string, content: string) {
+    this.name = name;
+    this.content = content;
+  }
+}
+
+class Case {
+  name: string;
+  args: string[];
+  stdin: string = "";
+  note: string = "";
+  isTail: boolean = false;
+  constructor(name: string, args: string[]) {
+    this.name = name;
+    this.args = args;
+  }
+  withStdin(s: string): Case { this.stdin = s; return this; }
+  withNote(s: string): Case { this.note = s; return this; }
+  asTail(): Case { this.isTail = true; return this; }
+}
+
+fn corpus(): Fixture[] {
+  let a = "";
+  for (let i = 1; i <= 12; i++) a += "l" + String(i) + "\n";
+  return [
+    new Fixture("a.txt", a),
+    new Fixture("b.txt", "x1\nx2\nx3\n"),
+    new Fixture("c.txt", "no-newline"),
+    new Fixture("d.txt", "a\nb\nc"),
+    new Fixture("f.txt", "abcdef"),
+    new Fixture("e.txt", ""),
+    new Fixture("one.txt", "only\n"),
+    new Fixture("long.txt", "same\n"),
+  ];
+}
+
+fn headCases(): Case[] {
+  const cs: Case[] = [];
+  const add = (name: string, args: string[]): Case => {
+    const c = new Case(name, args);
+    cs.push(c);
+    return c;
+  };
+  add("default", ["a.txt"]);
+  add("default short file", ["b.txt"]);
+  add("n 3", ["-n", "3", "a.txt"]);
+  add("n 0", ["-n", "0", "a.txt"]);
+  add("n 100", ["-n", "100", "a.txt"]);
+  add("n plus", ["-n", "+4", "a.txt"]);
+  add("n minus one", ["-n", "-1", "a.txt"]);
+  add("n minus ten", ["-n", "-10", "a.txt"]);
+  add("n minus all", ["-n", "-20", "a.txt"]);
+  add("n minus zero", ["-n", "-0", "a.txt"]);
+  add("attached n", ["-n3", "a.txt"]);
+  add("long n equals", ["--lines=3", "a.txt"]);
+  add("long n word", ["--lines", "3", "a.txt"]);
+  add("old style", ["-3", "a.txt"]);
+  add("bytes 5", ["-c", "5", "a.txt"]);
+  add("bytes plus", ["-c", "+3", "a.txt"]);
+  add("bytes minus", ["-c", "-2", "f.txt"]);
+  add("bytes minus larger", ["-c", "-10", "f.txt"]);
+  add("bytes minus zero", ["-c", "-0", "f.txt"]);
+  add("bytes 0", ["-c", "0", "f.txt"]);
+  add("bytes attached", ["-c3", "a.txt"]);
+  add("long bytes", ["--bytes=4", "a.txt"]);
+  add("two files", ["-n", "2", "a.txt", "b.txt"]);
+  add("three files", ["-n", "1", "a.txt", "b.txt", "one.txt"]);
+  add("quiet two files", ["-q", "-n", "2", "a.txt", "b.txt"]);
+  add("verbose single", ["-v", "-n", "2", "b.txt"]);
+  add("verbose long", ["--verbose", "one.txt"]);
+  add("quiet long", ["--quiet", "-n", "1", "a.txt", "b.txt"]);
+  add("empty first", ["e.txt", "b.txt"]);
+  add("empty last", ["b.txt", "e.txt"]);
+  add("missing", ["nope.txt"]);
+  add("missing then present", ["nope.txt", "b.txt"]);
+  add("present then missing", ["b.txt", "nope.txt"]);
+  add("stdin", ["-n", "2"]).withStdin("s1\ns2\ns3\n");
+  add("stdin empty", []).withStdin("");
+  add("stdin no newline", ["-c", "3"]).withStdin("abc");
+  add("stdin dash explicit", ["-n", "1", "-"]).withStdin("q1\nq2\n");
+  add("stdin plus file", ["-n", "1", "-", "b.txt"]).withStdin("q1\nq2\n");
+  add("file plus stdin", ["-n", "1", "b.txt", "-"]).withStdin("q1\nq2\n");
+  add("no trailing newline", ["-n", "1", "d.txt"]);
+  add("no trailing newline minus", ["-n", "-1", "d.txt"]);
+  add("minus two no newline", ["-n", "-2", "d.txt"]);
+  add("long line", ["-n", "1", "long.txt"]);
+  add("double dash", ["--", "a.txt"]);
+  add("bad option", ["-Z", "a.txt"]);
+  add("missing n arg", ["-n"]);
+  add("bad number", ["-n", "x", "a.txt"]);
+  return cs;
+}
+
+fn tailCases(): Case[] {
+  const cs: Case[] = [];
+  const add = (name: string, args: string[]): Case => {
+    const c = new Case(name, args).asTail();
+    cs.push(c);
+    return c;
+  };
+  add("default", ["a.txt"]);
+  add("default short file", ["b.txt"]);
+  add("n 3", ["-n", "3", "a.txt"]);
+  add("n 0", ["-n", "0", "a.txt"]);
+  add("n 100", ["-n", "100", "a.txt"]);
+  add("n plus 4", ["-n", "+4", "a.txt"]);
+  add("n plus 1", ["-n", "+1", "a.txt"]);
+  add("n plus 0", ["-n", "+0", "a.txt"]);
+  add("n plus past end", ["-n", "+99", "a.txt"]);
+  add("n minus one", ["-n", "-1", "a.txt"]);
+  add("attached n", ["-n3", "a.txt"]);
+  add("long n equals", ["--lines=3", "a.txt"]);
+  add("long n word", ["--lines", "3", "a.txt"]);
+  add("old style", ["-2", "a.txt"]);
+  add("bytes 5", ["-c", "5", "a.txt"]);
+  add("bytes plus 3", ["-c", "+3", "a.txt"]);
+  add("bytes plus 0", ["-c", "+0", "f.txt"]);
+  add("bytes plus 1", ["-c", "+1", "f.txt"]);
+  add("bytes plus past end", ["-c", "+99", "f.txt"]);
+  add("bytes 0", ["-c", "0", "f.txt"]);
+  add("bytes minus", ["-c", "-2", "f.txt"]);
+  add("bytes attached", ["-c3", "a.txt"]);
+  add("long bytes", ["--bytes=4", "a.txt"]);
+  add("two files", ["-n", "2", "a.txt", "b.txt"]);
+  add("three files", ["-n", "1", "a.txt", "b.txt", "one.txt"]);
+  add("quiet two files", ["-q", "-n", "2", "a.txt", "b.txt"]);
+  add("verbose single", ["-v", "-n", "2", "b.txt"]);
+  add("verbose long", ["--verbose", "one.txt"]);
+  add("quiet long", ["--quiet", "-n", "1", "a.txt", "b.txt"]);
+  add("empty first", ["e.txt", "b.txt"]);
+  add("empty last", ["b.txt", "e.txt"]);
+  add("missing", ["nope.txt"]);
+  add("missing then present", ["nope.txt", "b.txt"]);
+  add("present then missing", ["b.txt", "nope.txt"]);
+  add("stdin", ["-n", "2"]).withStdin("s1\ns2\ns3\n");
+  add("stdin empty", []).withStdin("");
+  add("stdin no newline", ["-c", "3"]).withStdin("abc");
+  add("stdin dash explicit", ["-n", "1", "-"]).withStdin("q1\nq2\n");
+  add("stdin plus file", ["-n", "1", "-", "b.txt"]).withStdin("q1\nq2\n");
+  add("file plus stdin", ["-n", "1", "b.txt", "-"]).withStdin("q1\nq2\n");
+  add("no trailing newline", ["-n", "1", "d.txt"]);
+  add("plus two no newline", ["-n", "+2", "d.txt"]);
+  add("long line", ["-n", "1", "long.txt"]);
+  add("double dash", ["--", "a.txt"]);
+  add("bad option", ["-Z", "a.txt"]);
+  add("missing n arg", ["-n"]);
+  add("bad number", ["-n", "x", "a.txt"]);
+  return cs;
+}
+
+let failures = 0;
+let passed = 0;
+
+fn check(c: Case, program: string, dir: string): void {
+  const env: Record<string, string> = { LC_ALL: "C", LANG: "C", PATH: "/usr/bin:/bin" };
+  const gnu = os.spawnSync(program, c.args, { cwd: dir, env: env, input: c.stdin, maxBuffer: 0 });
+  const ours = c.isTail ? runTail(c.args, () => c.stdin, "tail") : runHead(c.args, () => c.stdin, "head");
+  const gnuOut: string = gnu.stdout;
+  const gnuCode: number = gnu.status === null ? 99 : gnu.status;
+  if (c.note !== "") {
+    println("known difference: " + c.name + " — " + c.note);
+    return;
+  }
+  if (gnuOut === ours.out && gnuCode === ours.code) {
+    passed += 1;
+  } else {
+    failures += 1;
+    println("FAIL " + (c.isTail ? "tail: " : "head: ") + c.name);
+    println("  args: " + c.args.join(" "));
+    println("  gnu  (" + gnuCode + "): " + JSON.stringify(gnuOut.substring(0, 400)));
+    println("  spoke(" + ours.code + "): " + JSON.stringify(ours.out.substring(0, 400)));
+  }
+}
+
+fn main(): number {
+  const dir = fs.mkdtemp("/tmp/spoke-headtail-");
+  for (const f of corpus()) fs.writeFile(dir + "/" + f.name, f.content);
+  os.chdir(dir);
+  for (const c of headCases()) check(c, "/usr/bin/head", dir);
+  for (const c of tailCases()) check(c, "/usr/bin/tail", dir);
+  fs.rm(dir, { recursive: true, force: true });
+  println("compat-headtail: " + passed + " passed, " + failures + " failed");
+  return failures === 0 ? 0 : 1;
+}
+
+process.exit(main());
