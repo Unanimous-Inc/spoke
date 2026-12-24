@@ -1,0 +1,142 @@
+// The differential suite for cut: every case runs the real GNU cut and
+// spoke's cut on the same bytes and requires identical stdout and exit status.
+//
+//   tandem run tests/compat-cut.tdm
+
+import { runCut } from "../src/cut.tdm";
+
+class Fixture {
+  name: string;
+  content: string;
+  constructor(name: string, content: string) {
+    this.name = name;
+    this.content = content;
+  }
+}
+
+class Case {
+  name: string;
+  args: string[];
+  stdin: string = "";
+  constructor(name: string, args: string[]) {
+    this.name = name;
+    this.args = args;
+  }
+  withStdin(s: string): Case { this.stdin = s; return this; }
+}
+
+fn corpus(): Fixture[] {
+  return [
+    new Fixture("f.txt", "a:b:c\na:b\nabc\na::c\n"),
+    new Fixture("t.txt", "one two\tthree\nfour\tfive\n\n"),
+    new Fixture("csv.txt", "1,2,3\n4,5,6\n7,8\n"),
+    new Fixture("short.txt", "abc"),
+    new Fixture("empty.txt", ""),
+    new Fixture("spaces.txt", "alpha beta gamma\n delta  epsilon\n"),
+    new Fixture("lines.txt", "x\ny\nz\n"),
+    new Fixture("no-nl.txt", "a:b\nc:d"),
+  ];
+}
+
+fn cases(): Case[] {
+  const cs: Case[] = [];
+  const add = (name: string, args: string[]): Case => {
+    const c = new Case(name, args);
+    cs.push(c);
+    return c;
+  };
+
+  add("fields first and third", ["-d:", "-f1,3", "f.txt"]);
+  add("fields open end", ["-d:", "-f3-", "f.txt"]);
+  add("fields open start", ["-d:", "-f-2", "f.txt"]);
+  add("fields single", ["-d:", "-f2", "f.txt"]);
+  add("fields range", ["-d:", "-f1-2", "f.txt"]);
+  add("fields separate argument", ["-d:", "-f", "1,3", "f.txt"]);
+  add("fields attached", ["-d:", "-f1,3", "f.txt"]);
+  add("fields delimiter attached", ["-d:", "-f2", "f.txt"]);
+  add("fields long options", ["--delimiter=:", "--fields=1,3", "f.txt"]);
+  add("fields long separate", ["--delimiter", ":", "--fields", "2", "f.txt"]);
+  add("fields only delimited", ["-d:", "-f2", "-s", "f.txt"]);
+  add("fields only delimited long", ["-d:", "-f2", "--only-delimited", "f.txt"]);
+  add("fields complement", ["-d:", "-f2", "--complement", "f.txt"]);
+  add("fields complement missing", ["-d:", "-f4", "--complement", "f.txt"]);
+  add("fields output delimiter", ["-d:", "-f1,3", "--output-delimiter=X", "f.txt"]);
+  add("fields output delimiter long string", ["-d:", "-f1-3", "--output-delimiter=::", "f.txt"]);
+  add("fields repeated selectors", ["-d:", "-f3,1", "f.txt"]);
+  add("fields overlapping", ["-d:", "-f1-2,2-3", "f.txt"]);
+  add("fields past end", ["-d:", "-f1,5", "f.txt"]);
+  add("fields past end alone", ["-d:", "-f4", "f.txt"]);
+  add("fields past end range", ["-d:", "-f2-3", "f.txt"]);
+  add("fields empty middle", ["-d:", "-f2-3", "f.txt"]);
+  add("fields default tab", ["-f2", "t.txt"]);
+  add("fields default tab first", ["-f1", "t.txt"]);
+  add("fields comma", ["-d,", "-f1,3", "csv.txt"]);
+  add("fields comma complement", ["-d,", "-f2", "--complement", "csv.txt"]);
+  add("fields space delimiter", ["-d ", "-f1,3", "spaces.txt"]);
+  add("fields no trailing newline", ["-d:", "-f1", "no-nl.txt"]);
+  add("fields empty file", ["-d:", "-f1", "empty.txt"]);
+  add("fields short line", ["-d:", "-f1", "short.txt"]);
+  add("fields multiple files", ["-d:", "-f1", "f.txt", "csv.txt"]);
+  add("fields minus s multiple", ["-d:", "-f1", "-s", "f.txt", "t.txt"]);
+  add("bytes single", ["-b1", "f.txt"]);
+  add("bytes range", ["-b2-4", "f.txt"]);
+  add("bytes list", ["-b1,3,5", "f.txt"]);
+  add("bytes open start", ["-b-3", "f.txt"]);
+  add("bytes open end", ["-b3-", "f.txt"]);
+  add("bytes overlapping", ["-b3-5,1-2", "short.txt"]);
+  add("bytes past end", ["-b1-10", "short.txt"]);
+  add("bytes past end alone", ["-b5", "short.txt"]);
+  add("bytes complement", ["-b1-3", "--complement", "f.txt"]);
+  add("bytes complement open", ["-b2-", "--complement", "short.txt"]);
+  add("chars single", ["-c2", "short.txt"]);
+  add("chars range", ["-c1-2", "short.txt"]);
+  add("chars and newline", ["-c1-2", "no-nl.txt"]);
+  add("bytes with -n", ["-n", "-b2-3", "f.txt"]);
+  add("bytes long", ["--bytes=2-3", "short.txt"]);
+  add("chars long", ["--characters=2", "short.txt"]);
+  add("stdin bytes", ["-b2-3"]).withStdin("hello\nworld\n");
+  add("stdin fields", ["-d,", "-f2"]).withStdin("a,b,c\nx,y\n");
+  add("stdin dash", ["-d:", "-f1", "-"]).withStdin("p:q\n");
+  add("double dash", ["-d:", "-f1", "--", "f.txt"]);
+  add("missing file", ["-d:", "-f1", "nope.txt"]);
+  add("missing then present", ["-d:", "-f1", "nope.txt", "f.txt"]);
+  add("no mode", ["f.txt"]);
+  add("zero field", ["-d:", "-f0", "f.txt"]);
+  add("zero byte", ["-b0", "f.txt"]);
+  add("bad list", ["-b1-x", "f.txt"]);
+  add("decreasing range", ["-b3-1", "f.txt"]);
+  add("bad option", ["-Z", "f.txt"]);
+  add("empty list", ["-b", ",", "f.txt"]);
+  add("multi char delimiter", ["-d::", "-f1", "f.txt"]);
+  return cs;
+}
+
+let failures = 0;
+let passed = 0;
+
+fn main(): number {
+  const dir = fs.mkdtemp("/tmp/spoke-cut-");
+  for (const f of corpus()) fs.writeFile(dir + "/" + f.name, f.content);
+  os.chdir(dir);
+  for (const c of cases()) {
+    const env: Record<string, string> = { LC_ALL: "C", LANG: "C", PATH: "/usr/bin:/bin" };
+    const gnu = os.spawnSync("/usr/bin/cut", c.args, { cwd: dir, env: env, input: c.stdin, maxBuffer: 0 });
+    const ours = runCut(c.args, () => c.stdin, "cut");
+    const gnuOut: string = gnu.stdout;
+    const gnuCode: number = gnu.status === null ? 99 : gnu.status;
+    if (gnuOut === ours.out && gnuCode === ours.code) {
+      passed += 1;
+    } else {
+      failures += 1;
+      println("FAIL " + c.name);
+      println("  args: " + c.args.join(" "));
+      println("  gnu  (" + gnuCode + "): " + JSON.stringify(gnuOut.substring(0, 400)));
+      println("  spoke(" + ours.code + "): " + JSON.stringify(ours.out.substring(0, 400)));
+    }
+  }
+  fs.rm(dir, { recursive: true, force: true });
+  println("compat-cut: " + passed + " passed, " + failures + " failed");
+  return failures === 0 ? 0 : 1;
+}
+
+process.exit(main());

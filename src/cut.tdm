@@ -1,0 +1,314 @@
+// cut: select bytes, characters or delimiter-separated fields from each line,
+// with GNU's list syntax, complement, output delimiter and exit status.
+
+import { Result } from "./grep.tdm";
+
+class Range {
+  lo: number = 0;
+  hi: number = 0;
+  constructor(lo: number, hi: number) {
+    this.lo = lo;
+    this.hi = hi;
+  }
+}
+
+class Opts {
+  mode: string = "";
+  ranges: Range[] = [];
+  delim: string = "\t";
+  delimSet: boolean = false;
+  onlyDelimited: boolean = false;
+  complement: boolean = false;
+  outDelim: string = "";
+  outDelimSet: boolean = false;
+  files: string[] = [];
+  help: boolean = false;
+  version: boolean = false;
+}
+
+fn parseNumber(s: string): number {
+  if (s.length === 0) return -1;
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.substring(i, i + 1);
+    if (c < "0" || c > "9") return -1;
+    n = n * 10 + (c.charCodeAt(0) - 48);
+  }
+  return n;
+}
+
+fn parseList(parts: string[]): Range[] {
+  const out: Range[] = [];
+  for (const p of parts) {
+    if (p.length === 0) continue;
+    const dash = p.indexOf("-");
+    if (dash < 0) {
+      const n = parseNumber(p);
+      if (n < 0) throw new Error("invalid byte/character position '" + p + "'");
+      if (n === 0) throw new Error("byte/character positions are numbered from 1");
+      out.push(new Range(n, n));
+      continue;
+    }
+    const a = p.substring(0, dash);
+    const b = p.substring(dash + 1);
+    if (a.length === 0 && b.length === 0) throw new Error("invalid byte/character position '" + p + "'");
+    let lo = 1;
+    let hi = 1000000000;
+    if (a.length > 0) {
+      lo = parseNumber(a);
+      if (lo < 0) throw new Error("invalid byte/character position '" + a + "'");
+      if (lo === 0) throw new Error("byte/character positions are numbered from 1");
+    }
+    if (b.length > 0) {
+      hi = parseNumber(b);
+      if (hi < 0) throw new Error("invalid byte/character position '" + b + "'");
+      if (hi === 0) throw new Error("invalid range with zero");
+    }
+    if (hi < lo) throw new Error("invalid decreasing range");
+    out.push(new Range(lo, hi));
+  }
+  if (out.length === 0) throw new Error("invalid range list");
+  return out;
+}
+
+fn splitList(s: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.substring(i, i + 1);
+    if (c === "," || c === " " || c === "\t") {
+      if (cur.length > 0) {
+        out.push(cur);
+        cur = "";
+      }
+    } else {
+      cur += c;
+    }
+  }
+  if (cur.length > 0) out.push(cur);
+  return out;
+}
+
+export fn parseArgs(argv: string[]): Opts {
+  const o = new Opts();
+  let i = 0;
+  while (i < argv.length) {
+    const a = argv[i];
+    if (a === "--") {
+      for (let k = i + 1; k < argv.length; k++) o.files.push(argv[k]);
+      break;
+    }
+    if (a.length > 2 && a.substring(0, 2) === "--") {
+      let name = a.substring(2);
+      let val = "";
+      let hasVal = false;
+      const eq = name.indexOf("=");
+      if (eq >= 0) {
+        val = name.substring(eq + 1);
+        hasVal = true;
+        name = name.substring(0, eq);
+      }
+      const take = (): string => {
+        if (hasVal) return val;
+        if (i + 1 >= argv.length) throw new Error("option '--" + name + "' requires an argument");
+        i += 1;
+        return argv[i];
+      };
+      if (name === "complement") o.complement = true;
+      else if (name === "only-delimited") o.onlyDelimited = true;
+      else if (name === "output-delimiter") {
+        o.outDelim = take();
+        o.outDelimSet = true;
+      } else if (name === "delimiter") {
+        o.delim = take();
+        o.delimSet = true;
+      } else if (name === "bytes") {
+        o.mode = "b";
+        o.ranges = o.ranges.concat(parseList(splitList(take())));
+      } else if (name === "characters") {
+        o.mode = "c";
+        o.ranges = o.ranges.concat(parseList(splitList(take())));
+      } else if (name === "fields") {
+        o.mode = "f";
+        o.ranges = o.ranges.concat(parseList(splitList(take())));
+      } else if (name === "help") o.help = true;
+      else if (name === "version") o.version = true;
+      else throw new Error("unrecognized option '--" + name + "'");
+      i += 1;
+      continue;
+    }
+    if (a.length > 1 && a.substring(0, 1) === "-") {
+      let j = 1;
+      while (j < a.length) {
+        const c = a.substring(j, j + 1);
+        const take = (): string => {
+          if (j + 1 < a.length) {
+            const v = a.substring(j + 1);
+            j = a.length;
+            return v;
+          }
+          if (i + 1 >= argv.length) throw new Error("option requires an argument -- '" + c + "'");
+          i += 1;
+          return argv[i];
+        };
+        if (c === "b" || c === "c" || c === "f") {
+          o.mode = c;
+          o.ranges = o.ranges.concat(parseList(splitList(take())));
+        } else if (c === "d") {
+          o.delim = take();
+          o.delimSet = true;
+        } else if (c === "s") o.onlyDelimited = true;
+        else if (c === "n") {
+          // GNU treats -n as a no-op
+        } else throw new Error("invalid option -- '" + c + "'");
+        j += 1;
+      }
+      i += 1;
+      continue;
+    }
+    o.files.push(a);
+    i += 1;
+  }
+  return o;
+}
+
+fn inRanges(ranges: Range[], pos: number): boolean {
+  for (const r of ranges) {
+    if (pos >= r.lo && pos <= r.hi) return true;
+  }
+  return false;
+}
+
+fn cutBytes(line: string, o: Opts): string {
+  let out = "";
+  for (let i = 0; i < line.length; i++) {
+    let sel = inRanges(o.ranges, i + 1);
+    if (o.complement) sel = !sel;
+    if (sel) out += line.substring(i, i + 1);
+  }
+  return out;
+}
+
+fn cutFields(line: string, o: Opts): string {
+  if (line.indexOf(o.delim) < 0) {
+    if (o.onlyDelimited) return "";
+    return line;
+  }
+  const parts = line.split(o.delim);
+  let out = "";
+  let picked = 0;
+  for (let i = 0; i < parts.length; i++) {
+    let sel = inRanges(o.ranges, i + 1);
+    if (o.complement) sel = !sel;
+    if (sel) {
+      if (picked > 0) {
+        out += o.outDelimSet ? o.outDelim : o.delim;
+      }
+      out += parts[i];
+      picked += 1;
+    }
+  }
+  return out;
+}
+
+fn pathErrText(e: any): string {
+  let msg = "";
+  try {
+    msg = String(e);
+  } catch (e2) {
+    msg = "I/O error";
+  }
+  if (msg.indexOf("ENOENT") >= 0) return "No such file or directory";
+  if (msg.indexOf("EACCES") >= 0) return "Permission denied";
+  if (msg.indexOf("ENOTDIR") >= 0) return "Not a directory";
+  if (msg.indexOf("ELOOP") >= 0) return "Too many levels of symbolic links";
+  if (msg.indexOf("EISDIR") >= 0) return "Is a directory";
+  return msg;
+}
+
+fn cutText(text: string, o: Opts, out: string[]): void {
+  let pos = 0;
+  while (pos < text.length) {
+    const nl = text.indexOf("\n", pos);
+    let end = nl;
+    let hasNl = true;
+    if (nl < 0) {
+      end = text.length;
+      hasNl = false;
+    }
+    const line = text.substring(pos, end);
+    let skip = false;
+    let res = "";
+    if (o.mode === "f") {
+      if (line.indexOf(o.delim) < 0 && o.onlyDelimited) {
+        skip = true;
+      } else {
+        res = cutFields(line, o);
+      }
+    } else {
+      res = cutBytes(line, o);
+    }
+    if (!skip) out.push(res + "\n");
+    if (nl < 0) break;
+    pos = nl + 1;
+  }
+}
+
+export fn runCut(argv: string[], read: () => string, prog: string): Result {
+  const res = new Result();
+  let o = new Opts();
+  try {
+    o = parseArgs(argv);
+  } catch (e) {
+    res.err = prog + ": " + e.message + "\n";
+    res.code = 1;
+    return res;
+  }
+  if (o.help) {
+    res.out = usageText();
+    return res;
+  }
+  if (o.version) {
+    res.out = prog + " (spoke) 0.1.0\n";
+    return res;
+  }
+  if (o.mode === "") {
+    res.err = prog + ": you must specify a list of bytes, characters, or fields\n";
+    res.code = 1;
+    return res;
+  }
+  if (o.mode === "f" && o.delim.length !== 1) {
+    res.err = prog + ": the delimiter must be a single character\n";
+    res.code = 1;
+    return res;
+  }
+  const names: string[] = [];
+  if (o.files.length === 0) names.push("-");
+  else for (const f of o.files) names.push(f);
+  let anyErr = false;
+  let stdinUsed = false;
+  for (const f of names) {
+    let text = "";
+    try {
+      if (f === "-") {
+        text = stdinUsed ? "" : read();
+        stdinUsed = true;
+      } else {
+        text = fs.readFile(f);
+      }
+    } catch (e) {
+      anyErr = true;
+      res.err += prog + ": " + f + ": " + pathErrText(e) + "\n";
+      continue;
+    }
+    const out: string[] = [];
+    cutText(text, o, out);
+    for (const piece of out) res.out += piece;
+  }
+  res.code = anyErr ? 1 : 0;
+  return res;
+}
+
+export fn usageText(): string {
+  return "Usage: cut OPTION... [FILE]...\nPrint selected parts of lines from each FILE to standard output.\n  -b, --bytes=LIST        select only these bytes\n  -c, --characters=LIST   select only these characters\n  -d, --delimiter=DELIM   use DELIM instead of TAB for field delimiter\n  -f, --fields=LIST       select only these fields;  also print any line\n                            that contains no delimiter character, unless\n                            the -s option is specified\n  -n                      (ignored)\n      --complement        complement the set of selected bytes, characters\n                            or fields\n  -s, --only-delimited    do not print lines not containing delimiters\n      --output-delimiter=STRING  use STRING as the output delimiter\n      --help              display this help and exit\n";
+}
