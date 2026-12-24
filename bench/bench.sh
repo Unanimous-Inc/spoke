@@ -4,7 +4,8 @@
 #   bench/bench.sh <corpus-file> [runs]
 #
 # Alternates GNU and spoke run by run (ABBA), takes the median of each, and
-# prints MB/s and the ratio spoke/GNU (below 1.0 means spoke is slower). It
+# prints both times and both throughputs plus the ratio of the medians (above
+# 1.0 means spoke is slower). It
 # refuses to report a number while the load average is above 6: a timing taken
 # under another lane's compile measures the compiler, not the tool.
 set -u
@@ -49,15 +50,15 @@ run_case() {
   sm=$(printf '%s\n' "${s_times[@]}" | median)
   awk -v name="$name" -v gm="$gm" -v sm="$sm" -v bytes="$bytes" '
     BEGIN {
-      gb = bytes / (gm / 1e6) / 1e3
-      sb = bytes / (sm / 1e6) / 1e3
-      printf "| %-34s | %8.2f | %8.2f | %8.2f | %6.2f |\n", name, gm/1000, sm/1000, sb, sm/gm
+      gb = bytes / gm
+      sb = bytes / sm
+      printf "| %-34s | %8.2f | %8.2f | %8.2f | %8.2f | %6.2f |\n", name, gm/1000, sm/1000, gb, sb, sm/gm
     }'
 }
 
 echo "corpus: $corpus ($bytes bytes), runs: $runs, load: $load"
-echo "| case                               | gnu s    | spoke s  | spoke MB/s | ratio |"
-echo "|------------------------------------|----------|----------|------------|-------|"
+echo "| case                               | gnu ms   | spoke ms | gnu MB/s   | spoke MB/s | ratio |"
+echo "|------------------------------------|----------|----------|------------|------------|-------|"
 run_case "fixed string, dense (-c)" -c class "$corpus"
 run_case "fixed string, absent (-c)" -c zzqq "$corpus"
 run_case "regex ^the.*dog\$ (-c)" -cE "^the.*dog$" "$corpus"
