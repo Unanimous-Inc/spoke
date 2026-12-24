@@ -38,7 +38,11 @@ differential cases.
 ranges, POSIX classes, padding, class-ending truncation check and GNU exit
 status. `tests/compat-tr.tdm` holds 44 differential cases.
 
-The next tiers (`sort`, `uniq`, `find`, `xargs`, `tee`) follow the same shape.
+`uniq` has landed: `-c`, `-d`, `-D`, `-u`, `-i`, `-f`, `-s`, `-w`,
+`--all-repeated[=METHOD]`, the output-file operand and GNU's exit status.
+`tests/compat-uniq.tdm` holds 45 differential cases.
+
+The next tiers (`sort`, `find`, `xargs`, `tee`) follow the same shape.
 
 ## Layout
 
@@ -56,6 +60,8 @@ tests/compat-wc.tdm the GNU differential suite for wc
 tests/compat-headtail.tdm the GNU differential suite for head and tail
 tests/compat-cut.tdm the GNU differential suite for cut
 tests/compat-tr.tdm the GNU differential suite for tr
+src/uniq.tdm       the adjacent-line filter
+tests/compat-uniq.tdm the GNU differential suite for uniq
 tests/pattern.tdm  the pattern engine on its own
 bench/bench.sh     grep against GNU grep on the same bytes, load-gated, ABBA medians
 bench/mkcorpus.py  the deterministic corpus the bench reads
