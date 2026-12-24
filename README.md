@@ -25,8 +25,12 @@ at `-C0`, binary detection, `-o` on overlapping matches, BRE `\|` and
 (including the 7-column minimum for standard input), the total line, and GNU's
 exit status. `tests/compat-wc.tdm` holds 45 differential cases.
 
-The next tiers (`sort`, `head`/`tail`, `cut`, `tr`, `uniq`, `find`, `xargs`,
-`tee`) follow the same shape.
+`head` and `tail` have landed: `-n [-|+]NUM`, `-c [-|+]NUM`, `-q`, `-v`,
+old-style `-NUM`, GNU's multi-file headers (quoted `'standard input'`) and exit
+status. `tests/compat-headtail.tdm` holds 94 differential cases.
+
+The next tiers (`sort`, `cut`, `tr`, `uniq`, `find`, `xargs`, `tee`) follow
+the same shape.
 
 ## Layout
 
@@ -36,8 +40,10 @@ src/main.tdm       multicall dispatch
 src/grep.tdm       the searcher
 src/pattern.tdm    BRE -> ERE translation, POSIX classes, literal and regex engines
 src/wc.tdm         the counter
+src/headtail.tdm   head and tail
 tests/compat.tdm   the GNU differential suite for grep (stdout bytes + exit status)
 tests/compat-wc.tdm the GNU differential suite for wc
+tests/compat-headtail.tdm the GNU differential suite for head and tail
 tests/pattern.tdm  the pattern engine on its own
 bench/bench.sh     grep against GNU grep on the same bytes, load-gated, ABBA medians
 bench/mkcorpus.py  the deterministic corpus the bench reads
