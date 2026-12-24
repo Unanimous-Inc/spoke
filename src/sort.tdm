@@ -1,0 +1,564 @@
+// sort: lexicographic and numeric line sorting with GNU's key specs, stable
+// ordering, unique filtering, field separators and check mode.
+
+import { Result } from "./grep.tdm";
+
+class KeySpec {
+  startField: number = 0; // 0 means the whole line
+  startChar: number = 1;
+  endField: number = 0; // 0 means end of line
+  endChar: number = 0; // 0 means end of field
+  numeric: boolean = false;
+  reverse: boolean = false;
+  fold: boolean = false;
+  blanks: boolean = false;
+  dict: boolean = false;
+  ignore: boolean = false;
+}
+
+class Opts {
+  keys: KeySpec[] = [];
+  numeric: boolean = false;
+  reverse: boolean = false;
+  unique: boolean = false;
+  fold: boolean = false;
+  blanks: boolean = false;
+  dict: boolean = false;
+  ignore: boolean = false;
+  stable: boolean = false;
+  check: number = 0; // 0 no, 1 -c, 2 -C
+  sep: string = "";
+  sepSet: boolean = false;
+  merge: boolean = false;
+  outFile: string = "";
+  files: string[] = [];
+  help: boolean = false;
+  version: boolean = false;
+}
+
+fn parseKeyFlags(s: string, k: KeySpec, which: number): void {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.substring(i, i + 1);
+    if (c === "n") k.numeric = true;
+    else if (c === "r") k.reverse = true;
+    else if (c === "f") k.fold = true;
+    else if (c === "b") k.blanks = true;
+    else if (c === "d") k.dict = true;
+    else if (c === "i") k.ignore = true;
+    else throw new Error("invalid number after '-'");
+  }
+}
+
+fn parseKeyArg(arg: string): KeySpec {
+  const k = new KeySpec();
+  const comma = arg.indexOf(",");
+  const first = comma >= 0 ? arg.substring(0, comma) : arg;
+  const second = comma >= 0 ? arg.substring(comma + 1) : "";
+  parseKeyPart(first, k, 0);
+  if (comma >= 0) parseKeyPart(second, k, 1);
+  return k;
+}
+
+fn parseKeyPart(s: string, k: KeySpec, which: number): void {
+  let i = 0;
+  let f = 0;
+  let haveF = false;
+  while (i < s.length) {
+    const c = s.substring(i, i + 1);
+    if (c < "0" || c > "9") break;
+    f = f * 10 + (c.charCodeAt(0) - 48);
+    i += 1;
+    haveF = true;
+  }
+  if (!haveF || f === 0) throw new Error("invalid number at start of field specification");
+  let ch = 0;
+  if (i < s.length && s.substring(i, i + 1) === ".") {
+    i += 1;
+    let haveC = false;
+    while (i < s.length) {
+      const c = s.substring(i, i + 1);
+      if (c < "0" || c > "9") break;
+      ch = ch * 10 + (c.charCodeAt(0) - 48);
+      i += 1;
+      haveC = true;
+    }
+    if (!haveC || ch === 0) throw new Error("invalid number after '.'");
+  }
+  const rest = s.substring(i);
+  if (which === 0) {
+    k.startField = f;
+    k.startChar = ch > 0 ? ch : 1;
+  } else {
+    k.endField = f;
+    k.endChar = ch;
+  }
+  parseKeyFlags(rest, k, which);
+}
+
+export fn parseArgs(argv: string[]): Opts {
+  const o = new Opts();
+  let i = 0;
+  while (i < argv.length) {
+    const a = argv[i];
+    if (a === "--") {
+      for (let k = i + 1; k < argv.length; k++) o.files.push(argv[k]);
+      break;
+    }
+    if (a.length > 2 && a.substring(0, 2) === "--") {
+      let name = a.substring(2);
+      let val = "";
+      let hasVal = false;
+      const eq = name.indexOf("=");
+      if (eq >= 0) {
+        val = name.substring(eq + 1);
+        hasVal = true;
+        name = name.substring(0, eq);
+      }
+      const take = (): string => {
+        if (hasVal) return val;
+        if (i + 1 >= argv.length) throw new Error("option '--" + name + "' requires an argument");
+        i += 1;
+        return argv[i];
+      };
+      if (name === "numeric-sort") o.numeric = true;
+      else if (name === "reverse") o.reverse = true;
+      else if (name === "unique") o.unique = true;
+      else if (name === "ignore-case") o.fold = true;
+      else if (name === "ignore-leading-blanks") o.blanks = true;
+      else if (name === "dictionary-order") o.dict = true;
+      else if (name === "ignore-nonprinting") o.ignore = true;
+      else if (name === "stable") o.stable = true;
+      else if (name === "check") o.check = 1;
+      else if (name === "merge") o.merge = true;
+      else if (name === "key") o.keys.push(parseKeyArg(take()));
+      else if (name === "field-separator") {
+        o.sep = take();
+        o.sepSet = true;
+      } else if (name === "output") o.outFile = take();
+      else if (name === "help") o.help = true;
+      else if (name === "version") o.version = true;
+      else throw new Error("unrecognized option '--" + name + "'");
+      i += 1;
+      continue;
+    }
+    if (a.length > 1 && a.substring(0, 1) === "-") {
+      let j = 1;
+      while (j < a.length) {
+        const c = a.substring(j, j + 1);
+        const take = (): string => {
+          if (j + 1 < a.length) {
+            const v = a.substring(j + 1);
+            j = a.length;
+            return v;
+          }
+          if (i + 1 >= argv.length) throw new Error("option requires an argument -- '" + c + "'");
+          i += 1;
+          return argv[i];
+        };
+        if (c === "n") o.numeric = true;
+        else if (c === "r") o.reverse = true;
+        else if (c === "u") o.unique = true;
+        else if (c === "f") o.fold = true;
+        else if (c === "b") o.blanks = true;
+        else if (c === "d") o.dict = true;
+        else if (c === "i") o.ignore = true;
+        else if (c === "s") o.stable = true;
+        else if (c === "c") o.check = 1;
+        else if (c === "C") o.check = 2;
+        else if (c === "m") o.merge = true;
+        else if (c === "k") o.keys.push(parseKeyArg(take()));
+        else if (c === "t") {
+          o.sep = take();
+          o.sepSet = true;
+        } else if (c === "o") o.outFile = take();
+        else throw new Error("invalid option -- '" + c + "'");
+        j += 1;
+      }
+      i += 1;
+      continue;
+    }
+    o.files.push(a);
+    i += 1;
+  }
+  return o;
+}
+
+fn isBlank(c: number): boolean {
+  return c === 32 || c === 9;
+}
+
+class Bounds {
+  start: number = 0;
+  end: number = 0;
+}
+
+fn fieldBounds(line: string, f: number, sep: string, hasSep: boolean): Bounds {
+  const b = new Bounds();
+  const len = line.length;
+  if (hasSep) {
+    let pos = 0;
+    let cur = 1;
+    while (cur < f) {
+      const idx = line.indexOf(sep, pos);
+      if (idx < 0) {
+        b.start = len;
+        b.end = len;
+        return b;
+      }
+      pos = idx + sep.length;
+      cur += 1;
+    }
+    b.start = pos;
+    const end = line.indexOf(sep, pos);
+    b.end = end < 0 ? len : end;
+    return b;
+  }
+  let pos = 0;
+  let cur = 1;
+  while (cur < f) {
+    while (pos < len && isBlank(line.charCodeAt(pos))) pos += 1;
+    while (pos < len && !isBlank(line.charCodeAt(pos))) pos += 1;
+    cur += 1;
+  }
+  while (pos < len && isBlank(line.charCodeAt(pos))) pos += 1;
+  b.start = pos;
+  while (pos < len && !isBlank(line.charCodeAt(pos))) pos += 1;
+  b.end = pos;
+  return b;
+}
+
+fn extractKey(line: string, k: KeySpec, sep: string, hasSep: boolean): string {
+  if (k.startField === 0) return line;
+  const sb = fieldBounds(line, k.startField, sep, hasSep);
+  let s = sb.start + k.startChar - 1;
+  if (s > sb.end) s = sb.end;
+  if (s > line.length) s = line.length;
+  let e = line.length;
+  if (k.endField > 0) {
+    const eb = fieldBounds(line, k.endField, sep, hasSep);
+    if (k.endChar > 0) {
+      e = eb.start + k.endChar;
+      if (e > eb.end) e = eb.end;
+    } else {
+      e = eb.end;
+    }
+  }
+  if (e < s) e = s;
+  return line.substring(s, e);
+}
+
+fn lower(s: string): string {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    out += (c >= 65 && c <= 90) ? String.fromCharCode(c + 32) : s.substring(i, i + 1);
+  }
+  return out;
+}
+
+fn isAlnum(c: number): boolean {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+fn transform(s: string, k: KeySpec): string {
+  let t = s;
+  if (k.blanks) {
+    let i = 0;
+    while (i < t.length && isBlank(t.charCodeAt(i))) i += 1;
+    t = t.substring(i);
+  }
+  if (k.dict || k.ignore) {
+    let out = "";
+    for (let i = 0; i < t.length; i++) {
+      const c = t.charCodeAt(i);
+      if (k.dict && !isAlnum(c) && !isBlank(c)) continue;
+      if (k.ignore && (c < 32 || c > 126)) continue;
+      out += t.substring(i, i + 1);
+    }
+    t = out;
+  }
+  if (k.fold) t = lower(t);
+  return t;
+}
+
+fn numericValue(s: string): number {
+  let i = 0;
+  while (i < s.length && isBlank(s.charCodeAt(i))) i += 1;
+  const start = i;
+  if (i < s.length && s.substring(i, i + 1) === "-") i += 1;
+  let digits = 0;
+  while (i < s.length && s.charCodeAt(i) >= 48 && s.charCodeAt(i) <= 57) {
+    i += 1;
+    digits += 1;
+  }
+  if (digits === 0) return 0;
+  if (i < s.length && s.substring(i, i + 1) === ".") {
+    let j = i + 1;
+    while (j < s.length && s.charCodeAt(j) >= 48 && s.charCodeAt(j) <= 57) j += 1;
+    i = j;
+  }
+  return Number(s.substring(start, i));
+}
+
+fn byteCompare(a: string, b: string): number {
+  const n = a.length < b.length ? a.length : b.length;
+  for (let i = 0; i < n; i++) {
+    const ca = a.charCodeAt(i);
+    const cb = b.charCodeAt(i);
+    if (ca < cb) return -1;
+    if (ca > cb) return 1;
+  }
+  if (a.length < b.length) return -1;
+  if (a.length > b.length) return 1;
+  return 0;
+}
+
+fn compareOneKey(a: string, b: string, k: KeySpec, sep: string, hasSep: boolean): number {
+  const ka = extractKey(a, k, sep, hasSep);
+  const kb = extractKey(b, k, sep, hasSep);
+  let c = 0;
+  if (k.numeric) {
+    const va = numericValue(ka);
+    const vb = numericValue(kb);
+    if (va < vb) c = -1;
+    else if (va > vb) c = 1;
+  } else {
+    c = byteCompare(transform(ka, k), transform(kb, k));
+  }
+  if (k.reverse) c = -c;
+  return c;
+}
+
+fn effectiveKeys(o: Opts): KeySpec[] {
+  if (o.keys.length > 0) {
+    for (const k of o.keys) {
+      const hasOwn = k.numeric || k.reverse || k.fold || k.blanks || k.dict || k.ignore;
+      if (!hasOwn) {
+        k.numeric = o.numeric;
+        k.reverse = o.reverse;
+        k.fold = o.fold;
+        k.blanks = o.blanks;
+        k.dict = o.dict;
+        k.ignore = o.ignore;
+      }
+    }
+    return o.keys;
+  }
+  const k = new KeySpec();
+  k.numeric = o.numeric;
+  k.reverse = o.reverse;
+  k.fold = o.fold;
+  k.blanks = o.blanks;
+  k.dict = o.dict;
+  k.ignore = o.ignore;
+  const one: KeySpec[] = [];
+  one.push(k);
+  return one;
+}
+
+fn compareCore(a: string, b: string, keys: KeySpec[], o: Opts, withLastResort: boolean): number {
+  for (const k of keys) {
+    const c = compareOneKey(a, b, k, o.sep, o.sepSet);
+    if (c !== 0) return c;
+  }
+  if (withLastResort) {
+    let c = byteCompare(a, b);
+    if (o.reverse) c = -c;
+    return c;
+  }
+  return 0;
+}
+
+fn comparator(a: string, b: string, keys: KeySpec[], o: Opts): number {
+  const useLast = !(o.unique || o.stable);
+  return compareCore(a, b, keys, o, useLast);
+}
+
+fn mergeSort(arr: string[], keys: KeySpec[], o: Opts): string[] {
+  if (arr.length <= 1) return arr;
+  const left: string[] = [];
+  const right: string[] = [];
+  let cut = arr.length / 2;
+  for (let i = 0; i < arr.length; i++) {
+    if (i < cut) left.push(arr[i]);
+    else right.push(arr[i]);
+  }
+  const l = mergeSort(left, keys, o);
+  const r = mergeSort(right, keys, o);
+  return mergeTwo(l, r, keys, o);
+}
+
+fn mergeTwo(l: string[], r: string[], keys: KeySpec[], o: Opts): string[] {
+  const out: string[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < l.length && j < r.length) {
+    if (comparator(l[i], r[j], keys, o) <= 0) {
+      out.push(l[i]);
+      i += 1;
+    } else {
+      out.push(r[j]);
+      j += 1;
+    }
+  }
+  while (i < l.length) {
+    out.push(l[i]);
+    i += 1;
+  }
+  while (j < r.length) {
+    out.push(r[j]);
+    j += 1;
+  }
+  return out;
+}
+
+fn splitLines(text: string): string[] {
+  const out: string[] = [];
+  let pos = 0;
+  while (pos < text.length) {
+    const nl = text.indexOf("\n", pos);
+    if (nl < 0) {
+      out.push(text.substring(pos));
+      break;
+    }
+    out.push(text.substring(pos, nl));
+    pos = nl + 1;
+  }
+  return out;
+}
+
+fn pathErrText(e: any): string {
+  let msg = "";
+  try {
+    msg = String(e);
+  } catch (e2) {
+    msg = "I/O error";
+  }
+  if (msg.indexOf("ENOENT") >= 0) return "No such file or directory";
+  if (msg.indexOf("EACCES") >= 0) return "Permission denied";
+  if (msg.indexOf("ENOTDIR") >= 0) return "Not a directory";
+  if (msg.indexOf("ELOOP") >= 0) return "Too many levels of symbolic links";
+  if (msg.indexOf("EISDIR") >= 0) return "Is a directory";
+  return msg;
+}
+
+export fn runSort(argv: string[], read: () => string, prog: string): Result {
+  const res = new Result();
+  let o = new Opts();
+  try {
+    o = parseArgs(argv);
+  } catch (e) {
+    res.err = prog + ": " + e.message + "\n";
+    res.code = 2;
+    return res;
+  }
+  if (o.help) {
+    res.out = usageText();
+    return res;
+  }
+  if (o.version) {
+    res.out = prog + " (spoke) 0.1.0\n";
+    return res;
+  }
+  if (o.sepSet && o.sep.length !== 1) {
+    res.err = prog + ": multi-character tab '" + o.sep + "'\n";
+    res.code = 2;
+    return res;
+  }
+  const names: string[] = [];
+  if (o.files.length === 0) names.push("-");
+  else for (const f of o.files) names.push(f);
+  const inputs: string[][] = [];
+  let anyErr = false;
+  let stdinUsed = false;
+  for (const f of names) {
+    let text = "";
+    try {
+      if (f === "-") {
+        text = stdinUsed ? "" : read();
+        stdinUsed = true;
+      } else {
+        text = fs.readFile(f);
+      }
+    } catch (e) {
+      anyErr = true;
+      res.err += prog + ": cannot read: " + f + ": " + pathErrText(e) + "\n";
+      continue;
+    }
+    const one: string[] = [];
+    for (const l of splitLines(text)) one.push(l);
+    inputs.push(one);
+  }
+  if (anyErr) {
+    res.code = 2;
+    return res;
+  }
+  const keys = effectiveKeys(o);
+  if (o.merge) {
+    let merged: string[] = [];
+    if (inputs.length > 0) merged = inputs[0];
+    for (let k = 1; k < inputs.length; k++) {
+      merged = mergeTwo(merged, inputs[k], keys, o);
+    }
+    if (o.check > 0) {
+      // fall through to check logic below with merged lines
+    }
+    let out = "";
+    for (const l of merged) out += l + "\n";
+    if (o.outFile !== "") {
+      try {
+        fs.writeFile(o.outFile, out);
+      } catch (e) {
+        res.err = prog + ": " + o.outFile + ": " + pathErrText(e) + "\n";
+        res.code = 2;
+        return res;
+      }
+    } else {
+      res.out = out;
+    }
+    return res;
+  }
+  let lines: string[] = [];
+  for (const one of inputs) {
+    for (const l of one) lines.push(l);
+  }
+  if (o.check > 0) {
+    for (let i = 1; i < lines.length; i++) {
+      const c = compareCore(lines[i - 1], lines[i], keys, o, !(o.unique));
+      if (c > 0 || (o.unique && c === 0)) {
+        if (o.check === 1) {
+          res.err = prog + ": " + (names.length === 1 && names[0] !== "-" ? names[0] : "-") + ":" + String(i + 1) + ": disorder: " + lines[i] + "\n";
+        }
+        res.code = 1;
+        return res;
+      }
+    }
+    return res;
+  }
+  const sorted = mergeSort(lines, keys, o);
+  let out = "";
+  if (o.unique) {
+    for (let i = 0; i < sorted.length; i++) {
+      if (i > 0 && compareCore(sorted[i - 1], sorted[i], keys, o, false) === 0) continue;
+      out += sorted[i] + "\n";
+    }
+  } else {
+    for (const l of sorted) out += l + "\n";
+  }
+  if (o.outFile !== "") {
+    try {
+      fs.writeFile(o.outFile, out);
+    } catch (e) {
+      res.err = prog + ": " + o.outFile + ": " + pathErrText(e) + "\n";
+      res.code = 2;
+      return res;
+    }
+  } else {
+    res.out = out;
+  }
+  return res;
+}
+
+export fn usageText(): string {
+  return "Usage: sort [OPTION]... [FILE]...\nWrite sorted concatenation of all FILE(s) to standard output.\n  -b, --ignore-leading-blanks  ignore leading blanks\n  -d, --dictionary-order      consider only blanks and alphanumeric characters\n  -f, --ignore-case           fold lower case to upper case characters\n  -i, --ignore-nonprinting    consider only printable characters\n  -k, --key=KEYDEF            sort via a key; KEYDEF gives location and type\n  -m, --merge                 merge already sorted files; do not sort\n  -n, --numeric-sort          compare according to string numerical value\n  -o, --output=FILE           write result to FILE instead of standard output\n  -r, --reverse               reverse the result of comparisons\n  -s, --stable                stabilize sort by disabling last-resort comparison\n  -t, --field-separator=SEP   use SEP instead of non-blank to blank transition\n  -u, --unique                output only the first of an equal run\n  -c, --check                 check for sorted input; do not sort\n  -C                          like -c, but do not report first bad line\n      --help                  display this help and exit\n";
+}
