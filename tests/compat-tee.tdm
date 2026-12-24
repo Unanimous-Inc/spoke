@@ -1,0 +1,106 @@
+// The differential suite for tee: every case runs real GNU tee and spoke's
+// tee on the same bytes and requires identical stdout, files and exit status.
+//
+//   tandem run tests/compat-tee.tdm
+
+import { runTee } from "../src/tee.tdm";
+
+class Case {
+  name: string;
+  args: string[];
+  stdin: string = "";
+  files: string[] = [];
+  pre: string[] = [];
+  constructor(name: string, args: string[]) {
+    this.name = name;
+    this.args = args;
+  }
+  withStdin(s: string): Case { this.stdin = s; return this; }
+  produces(names: string[]): Case { this.files = names; return this; }
+  preload(name: string): Case { this.pre.push(name); return this; }
+}
+
+fn cases(): Case[] {
+  const cs: Case[] = [];
+  const add = (name: string, args: string[]): Case => {
+    const c = new Case(name, args);
+    cs.push(c);
+    return c;
+  };
+  add("single file", ["a.txt"]).withStdin("hello\n").produces(["a.txt"]);
+  add("two files", ["a.txt", "b.txt"]).withStdin("data\n").produces(["a.txt", "b.txt"]);
+  add("stdout only", []).withStdin("solo\n");
+  add("empty input", ["a.txt"]).withStdin("").produces(["a.txt"]);
+  add("no trailing newline", ["a.txt"]).withStdin("abc").produces(["a.txt"]);
+  add("append", ["-a", "a.txt"]).withStdin("more\n").produces(["a.txt"]).preload("a.txt");
+  add("append long", ["--append", "a.txt"]).withStdin("more\n").produces(["a.txt"]).preload("a.txt");
+  add("overwrite existing", ["a.txt"]).withStdin("new\n").produces(["a.txt"]).preload("a.txt");
+  add("dash operand", ["-"]).withStdin("x\n");
+  add("dash with file", ["-", "a.txt"]).withStdin("x\n").produces(["a.txt"]);
+  add("directory operand", ["sub"]).withStdin("y\n");
+  add("missing parent", ["nodir/x.txt"]).withStdin("z\n");
+  add("good then bad", ["a.txt", "nodir/x.txt"]).withStdin("g\n").produces(["a.txt"]);
+  add("bad then good", ["nodir/x.txt", "a.txt"]).withStdin("g\n").produces(["a.txt"]);
+  add("binary bytes", ["a.bin"]).withStdin("a\u0000b\n").produces(["a.bin"]);
+  add("duplicate file", ["b.txt", "b.txt"]).withStdin("q\n").produces(["b.txt"]);
+  add("ignore interrupts", ["-i", "a.txt"]).withStdin("i\n").produces(["a.txt"]);
+  add("clustered options", ["-ai", "a.txt"]).withStdin("c\n").produces(["a.txt"]).preload("a.txt");
+  add("double dash", ["--", "a.txt"]).withStdin("d\n").produces(["a.txt"]);
+  add("bad option", ["-Z"]).withStdin("x\n");
+  return cs;
+}
+
+let failures = 0;
+let passed = 0;
+
+fn sliceOf(dir: string, f: string): string {
+  try {
+    return fs.readFile(dir + "/" + f);
+  } catch (e) {
+    return "<missing>";
+  }
+}
+
+fn main(): number {
+  const dir = fs.mkdtemp("/tmp/spoke-tee-");
+  fs.mkdir(dir + "/sub");
+  os.chdir(dir);
+  const env: Record<string, string> = { LC_ALL: "C", LANG: "C", PATH: "/usr/bin:/bin" };
+  for (const c of cases()) {
+    for (const p of c.pre) fs.writeFile(dir + "/" + p, "initial\n");
+    const gnu = os.spawnSync("/usr/bin/tee", c.args, { cwd: dir, env: env, input: c.stdin, maxBuffer: 0 });
+    const gnuOut: string = gnu.stdout;
+    const gnuFiles: string[] = [];
+    for (const f of c.files) gnuFiles.push(sliceOf(dir, f));
+    for (const f of c.files) {
+      try { fs.unlink(dir + "/" + f); } catch (e) { }
+    }
+    for (const p of c.pre) fs.writeFile(dir + "/" + p, "initial\n");
+    const ours = runTee(c.args, () => c.stdin, "tee");
+    const spokeFiles: string[] = [];
+    for (const f of c.files) spokeFiles.push(sliceOf(dir, f));
+    for (const f of c.files) {
+      try { fs.unlink(dir + "/" + f); } catch (e) { }
+    }
+    const gnuCode: number = gnu.status === null ? 99 : gnu.status;
+    let sameFiles = true;
+    for (let k = 0; k < c.files.length; k++) {
+      if (gnuFiles[k] !== spokeFiles[k]) sameFiles = false;
+    }
+    if (gnuOut === ours.out && gnuCode === ours.code && sameFiles) {
+      passed += 1;
+    } else {
+      failures += 1;
+      println("FAIL " + c.name);
+      println("  args: " + c.args.join(" "));
+      println("  gnu  (" + gnuCode + "): " + JSON.stringify(gnuOut.substring(0, 200)));
+      println("  spoke(" + ours.code + "): " + JSON.stringify(ours.out.substring(0, 200)));
+      println("  files same: " + String(sameFiles));
+    }
+  }
+  fs.rm(dir, { recursive: true, force: true });
+  println("compat-tee: " + passed + " passed, " + failures + " failed");
+  return failures === 0 ? 0 : 1;
+}
+
+process.exit(main());

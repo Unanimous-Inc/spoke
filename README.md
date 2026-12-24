@@ -58,7 +58,11 @@ glob wildcards with classes, `-type`, `-maxdepth`, `-mindepth`, `-empty`,
 operand, and GNU's exit mapping (123/124/125/126/127). `tests/compat-xargs.tdm`
 holds 40 differential cases.
 
-The next tiers (`tee`) follow the same shape.
+`tee` has landed: `-a`, `-i`, `-p`, `-` as stdout, duplicate-file dedup, raw
+bytes and exit status 1 on unreadable destinations. `tests/compat-tee.tdm`
+holds 20 differential cases.
+
+All nine tier-1 tools are now in the tree, each with a GNU differential suite.
 
 ## Layout
 
@@ -84,6 +88,8 @@ src/find.tdm       the directory tree walker
 tests/compat-find.tdm the GNU differential suite for find
 src/xargs.tdm      the command-line builder
 tests/compat-xargs.tdm the GNU differential suite for xargs
+src/tee.tdm        the input copier
+tests/compat-tee.tdm the GNU differential suite for tee
 tests/pattern.tdm  the pattern engine on its own
 bench/bench.sh     grep against GNU grep on the same bytes, load-gated, ABBA medians
 bench/mkcorpus.py  the deterministic corpus the bench reads
