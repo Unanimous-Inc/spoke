@@ -46,6 +46,24 @@ bench/mkcorpus.py /tmp/corpus/text.txt 60
 bench/bench.sh /tmp/corpus/text.txt 5
 ```
 
+## Throughput against GNU grep
+
+`bench/bench.sh` on a 62,914,575-byte corpus (page-cached), 5 ABBA runs per
+case, medians, load average 4.1 at the start and 4.0 at the end:
+
+| case                        | gnu ms | spoke ms | gnu MB/s | spoke MB/s | ratio |
+|-----------------------------|--------|----------|----------|------------|-------|
+| fixed string, dense (`-c`)  |   3.93 |     3.83 |    16009 |      16438 |  0.97 |
+| fixed string, absent (`-c`) |  19.88 |     3.67 |     3165 |      17159 |  0.18 |
+| regex `^the.*dog$` (`-c`)   |   4.80 |     3.70 |    13106 |      17011 |  0.77 |
+| case-insensitive literal (`-ci`) | 4.28 |   3.65 |    14715 |      17246 |  0.85 |
+| count with `-n` (`-cn`)     |   4.36 |     3.75 |    14427 |      16782 |  0.86 |
+
+Ratio is spoke's median time over GNU's: above 1.0 is slower. Both tools are at
+the memory-bandwidth floor of a cached read here, so the number to read is that
+spoke is not behind on these shapes. It does not measure a cold file, a huge
+file, or an output-heavy search; those are called out above.
+
 ## Known differences
 
 - `--no-ignore` is the default flipped: spoke skips `.git`, `node_modules` and
