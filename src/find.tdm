@@ -1,0 +1,425 @@
+// find: walk path trees and evaluate an expression over each entry, with
+// GNU's predicates, operators, pruning, default -print and exit status.
+
+import { Result } from "./grep.tdm";
+
+class Expr {
+  op: string = "true"; // "test", "and", "or", "not"
+  name: string = "";
+  arg: string = "";
+  num: number = 0;
+  left: Expr | null = null;
+  right: Expr | null = null;
+  child: Expr | null = null;
+
+  constructor(op: string) {
+    this.op = op;
+  }
+}
+
+class Parsed {
+  paths: string[] = [];
+  expr: Expr = new Expr("true");
+  hasPrint: boolean = false;
+  maxDepth: number = -1;
+  follow: boolean = false;
+  help: boolean = false;
+  version: boolean = false;
+}
+
+class Parser {
+  args: string[] = [];
+  pos: number = 0;
+  hasPrint: boolean = false;
+  maxDepth: number = -1;
+
+  peek(): string {
+    if (this.pos >= this.args.length) return "";
+    return this.args[this.pos];
+  }
+
+  next(): string {
+    const t = this.args[this.pos];
+    this.pos += 1;
+    return t;
+  }
+
+  parseOr(): Expr {
+    let left = this.parseAnd();
+    while (this.peek() === "-o" || this.peek() === "-or") {
+      this.next();
+      const right = this.parseAnd();
+      const n = new Expr("or");
+      n.left = left;
+      n.right = right;
+      left = n;
+    }
+    return left;
+  }
+
+  parseAnd(): Expr {
+    let left = this.parseNot();
+    while (true) {
+      const t = this.peek();
+      if (t === "" || t === ")" || t === "-o" || t === "-or") break;
+      if (t === "-a" || t === "-and") this.next();
+      const right = this.parseNot();
+      const n = new Expr("and");
+      n.left = left;
+      n.right = right;
+      left = n;
+    }
+    return left;
+  }
+
+  parseNot(): Expr {
+    const t = this.peek();
+    if (t === "!" || t === "-not") {
+      this.next();
+      const n = new Expr("not");
+      n.child = this.parseNot();
+      return n;
+    }
+    return this.parsePrimary();
+  }
+
+  parsePrimary(): Expr {
+    const t = this.peek();
+    if (t === "(") {
+      this.next();
+      const e = this.parseOr();
+      if (this.peek() !== ")") throw new Error("missing ')'");
+      this.next();
+      return e;
+    }
+    return this.parseTest();
+  }
+
+  parseTest(): Expr {
+    const name = this.next();
+    if (name === "") throw new Error("expected an expression");
+    const hasArg = name === "-name" || name === "-iname" || name === "-path" || name === "-ipath" || name === "-type" || name === "-maxdepth" || name === "-mindepth";
+    const e = new Expr("test");
+    e.name = name;
+    if (hasArg) {
+      if (this.pos >= this.args.length) throw new Error("missing argument to `" + name + "'");
+      e.arg = this.next();
+    }
+    if (name === "-print" || name === "-print0") this.hasPrint = true;
+    if (name === "-maxdepth") {
+      let n = 0;
+      for (let i = 0; i < e.arg.length; i++) {
+        const c = e.arg.substring(i, i + 1);
+        if (c < "0" || c > "9") throw new Error("invalid argument `" + e.arg + "' to `-maxdepth'");
+        n = n * 10 + (c.charCodeAt(0) - 48);
+      }
+      e.num = n;
+      if (this.maxDepth < 0 || n > this.maxDepth) this.maxDepth = n;
+    }
+    if (name === "-mindepth") {
+      let n = 0;
+      for (let i = 0; i < e.arg.length; i++) {
+        const c = e.arg.substring(i, i + 1);
+        if (c < "0" || c > "9") throw new Error("invalid argument `" + e.arg + "' to `-mindepth'");
+        n = n * 10 + (c.charCodeAt(0) - 48);
+      }
+      e.num = n;
+    }
+    const known = name === "-name" || name === "-iname" || name === "-path" || name === "-ipath" || name === "-type" || name === "-maxdepth" || name === "-mindepth" || name === "-empty" || name === "-prune" || name === "-print" || name === "-print0" || name === "-true" || name === "-false";
+    if (!known) throw new Error("unknown predicate `" + name + "'");
+    return e;
+  }
+}
+
+fn lower(s: string): string {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    out += (c >= 65 && c <= 90) ? String.fromCharCode(c + 32) : s.substring(i, i + 1);
+  }
+  return out;
+}
+
+fn classMatches(pat: string, start: number, ch: string): number {
+  // pat[start] is '['; returns end index after ']' when matched, -1 when not
+  let i = start + 1;
+  let negate = false;
+  if (i < pat.length && (pat.substring(i, i + 1) === "!" || pat.substring(i, i + 1) === "^")) {
+    negate = true;
+    i += 1;
+  }
+  let matched = false;
+  let first = true;
+  const code = ch.charCodeAt(0);
+  while (i < pat.length) {
+    const c = pat.substring(i, i + 1);
+    if (c === "]" && !first) {
+      if (matched !== negate) return i + 1;
+      return -1;
+    }
+    first = false;
+    if (i + 2 < pat.length && pat.substring(i + 1, i + 2) === "-" && pat.substring(i + 2, i + 3) !== "]") {
+      const lo = pat.charCodeAt(i);
+      const hi = pat.charCodeAt(i + 2);
+      if (code >= lo && code <= hi) matched = true;
+      i += 3;
+      continue;
+    }
+    if (c.charCodeAt(0) === code) matched = true;
+    i += 1;
+  }
+  return -1;
+}
+
+fn globMatch(pat: string, s: string): boolean {
+  let p = 0;
+  let si = 0;
+  let starP = -1;
+  let starS = -1;
+  while (si < s.length) {
+    if (p < pat.length) {
+      const pc = pat.substring(p, p + 1);
+      if (pc === "*") {
+        starP = p;
+        starS = si;
+        p += 1;
+        continue;
+      }
+      if (pc === "?") {
+        p += 1;
+        si += 1;
+        continue;
+      }
+      if (pc === "[") {
+        const end = classMatches(pat, p, s.substring(si, si + 1));
+        if (end >= 0) {
+          p = end;
+          si += 1;
+          continue;
+        }
+        if (pat.indexOf("]", p + 1) >= 0) {
+          // valid class, no match
+          if (starP >= 0) {
+            starS += 1;
+            si = starS;
+            p = starP + 1;
+            continue;
+          }
+          return false;
+        }
+      }
+      if (pc === s.substring(si, si + 1)) {
+        p += 1;
+        si += 1;
+        continue;
+      }
+    }
+    if (starP >= 0) {
+      starS += 1;
+      si = starS;
+      p = starP + 1;
+      continue;
+    }
+    return false;
+  }
+  while (p < pat.length && pat.substring(p, p + 1) === "*") p += 1;
+  return p === pat.length;
+}
+
+class Ctx {
+  path: string = "";
+  name: string = "";
+  depth: number = 0;
+  type: string = "";
+  isEmpty: boolean = false;
+}
+
+class Runner {
+  expr: Expr = new Expr("true");
+  hasPrint: boolean = false;
+  out: string = "";
+  prune: boolean = false;
+  prog: string = "find";
+  maxDepth: number = -1;
+
+  evalExpr(e: Expr, c: Ctx): boolean {
+    if (e.op === "and") {
+      if (!this.evalExpr(e.left as Expr, c)) return false;
+      return this.evalExpr(e.right as Expr, c);
+    }
+    if (e.op === "or") {
+      if (this.evalExpr(e.left as Expr, c)) return true;
+      return this.evalExpr(e.right as Expr, c);
+    }
+    if (e.op === "not") {
+      return !this.evalExpr(e.child as Expr, c);
+    }
+    if (e.op === "true") return true;
+    const name = e.name;
+    if (name === "-name") return globMatch(e.arg, c.name);
+    if (name === "-iname") return globMatch(lower(e.arg), lower(c.name));
+    if (name === "-path") return globMatch(e.arg, c.path);
+    if (name === "-ipath") return globMatch(lower(e.arg), lower(c.path));
+    if (name === "-type") return c.type === e.arg;
+    if (name === "-maxdepth") return c.depth <= e.num;
+    if (name === "-mindepth") return c.depth >= e.num;
+    if (name === "-empty") return c.isEmpty;
+    if (name === "-true") return true;
+    if (name === "-false") return false;
+    if (name === "-prune") {
+      if (c.type === "d") this.prune = true;
+      return true;
+    }
+    if (name === "-print") {
+      this.out += c.path + "\n";
+      return true;
+    }
+    if (name === "-print0") {
+      this.out += c.path + "\u0000";
+      return true;
+    }
+    return false;
+  }
+
+  walk(path: string, name: string, depth: number, follow: boolean): void {
+    let fi: any = null;
+    try {
+      if (follow) fi = fs.stat(path);
+      else fi = fs.lstat(path);
+    } catch (e) {
+      this.reportErr(path, e);
+      return;
+    }
+    let type = "f";
+    if (fi.isDirectory) type = "d";
+    else if (fi.isSymbolicLink) type = "l";
+    else if (fi.isFIFO) type = "p";
+    else if (fi.isSocket) type = "s";
+    else if (fi.isBlockDevice) type = "b";
+    else if (fi.isCharacterDevice) type = "c";
+    let empty = false;
+    if (fi.isDirectory) {
+      try {
+        empty = fs.readdir(path).length === 0;
+      } catch (e) {
+        empty = false;
+      }
+    } else if (fi.isFile) {
+      empty = fi.size === 0;
+    }
+    const c = new Ctx();
+    c.path = path;
+    c.name = name;
+    c.depth = depth;
+    c.type = type;
+    c.isEmpty = empty;
+    this.prune = false;
+    const matched = this.evalExpr(this.expr, c);
+    const pruned = this.prune;
+    this.prune = false;
+    if (matched && !this.hasPrint) {
+      this.out += path + "\n";
+    }
+    if (fi.isDirectory && !pruned) {
+      if (this.maxDepth < 0 || depth < this.maxDepth) {
+        let names: string[] = [];
+        try {
+          names = fs.readdir(path);
+        } catch (e) {
+          this.reportErr(path, e);
+          return;
+        }
+        for (const n of names) {
+          let child = "";
+          if (path[path.length - 1] === "/") child = path + n;
+          else child = path + "/" + n;
+          this.walk(child, n, depth + 1, follow);
+        }
+      }
+    }
+  }
+
+  reportErr(path: string, e: any): void {
+    let msg = "";
+    try {
+      msg = String(e);
+    } catch (e2) {
+      msg = "I/O error";
+    }
+    if (msg.indexOf("ENOENT") >= 0) msg = "No such file or directory";
+    else if (msg.indexOf("EACCES") >= 0) msg = "Permission denied";
+    else if (msg.indexOf("ENOTDIR") >= 0) msg = "Not a directory";
+    else if (msg.indexOf("ELOOP") >= 0) msg = "Too many levels of symbolic links";
+    this.lastErr = this.lastErr + this.prog + ": '" + path + "': " + msg + "\n";
+    this.anyErr = true;
+  }
+
+  lastErr: string = "";
+  anyErr: boolean = false;
+}
+
+fn isExprStart(a: string): boolean {
+  if (a === "!" || a === "(" || a === ")") return true;
+  if (a.length > 1 && a.substring(0, 1) === "-") return true;
+  return false;
+}
+
+export fn runFind(argv: string[], read: () => string, prog: string): Result {
+  const res = new Result();
+  if (argv.length > 0 && (argv[0] === "--help" || argv[0] === "--version")) {
+    if (argv[0] === "--help") res.out = usageText();
+    else res.out = prog + " (spoke) 0.1.0\n";
+    return res;
+  }
+  let i = 0;
+  let follow = false;
+  while (i < argv.length && (argv[i] === "-H" || argv[i] === "-L" || argv[i] === "-P")) {
+    if (argv[i] === "-L") follow = true;
+    i += 1;
+  }
+  const paths: string[] = [];
+  while (i < argv.length && !isExprStart(argv[i])) {
+    paths.push(argv[i]);
+    i += 1;
+  }
+  if (paths.length === 0) paths.push(".");
+  const exprArgs: string[] = [];
+  for (; i < argv.length; i++) exprArgs.push(argv[i]);
+  const p = new Parser();
+  p.args = exprArgs;
+  let expr = new Expr("true");
+  try {
+    if (exprArgs.length > 0) {
+      expr = p.parseOr();
+      if (p.pos < p.args.length) {
+        const bad = p.peek();
+        if (bad === ")") throw new Error("unmatched `)'");
+        throw new Error("paths must precede expression");
+      }
+    }
+  } catch (e) {
+    res.err = prog + ": " + e.message + "\n";
+    res.code = 1;
+    return res;
+  }
+  const runner = new Runner();
+  runner.expr = expr;
+  runner.hasPrint = p.hasPrint;
+  runner.prog = prog;
+  runner.maxDepth = p.maxDepth;
+  for (const start of paths) {
+    let name = start;
+    while (name.length > 1 && name[name.length - 1] === "/") name = name.substring(0, name.length - 1);
+    const slash = name.lastIndexOf("/");
+    if (slash >= 0) name = name.substring(slash + 1);
+    runner.walk(start, name, 0, follow);
+  }
+  res.out = runner.out;
+  res.err = runner.lastErr;
+  res.code = runner.anyErr ? 1 : 0;
+  return res;
+}
+
+export fn usageText(): string {
+  return "Usage: find [-H] [-L] [-P] [path...] [expression]\nSearch for files in a directory hierarchy.\n  -name PATTERN   base of file name matches shell pattern\n  -iname PATTERN  like -name, but the match is case insensitive\n  -path PATTERN   file name matches shell pattern\n  -type c         file is of type c: f, d, l\n  -maxdepth N     descend at most N levels\n  -mindepth N     do not apply tests at levels less than N\n  -empty          file is empty and is a regular file or directory\n  -prune          do not descend into a directory\n  -print          print the current file name\n  -print0         print the current file name followed by a null\n      --help      display this help and exit\n";
+}
