@@ -9,34 +9,52 @@ invoked under, busybox style, plus the real names installed as symlinks by
 
 ## Status
 
-In progress: the tandem implementation is being ported now. `grep` is first
-because it is the hard one — the flag surface (`-r -n -i -v -c -l -o -w -x -F
--E -A -B -C -m --color`), the literal fast path kept apart from the regex path,
-GNU's exit codes, and GNU's exact colour sequences, all held to a differential
-test against the real GNU tool on the same inputs.
+`grep` has landed. The flag surface is `-r -n -i -v -c -l -L -o -w -x -F -E -G
+-A -B -C -m -c -q -s -a -I -H -h -e --color/--colour` plus `--no-ignore`; the
+literal path is kept apart from the regex path, exit codes follow GNU (0 match,
+1 none, 2 error), and the colour sequences match GNU's `GREP_COLORS` handling.
 
-The specification and the test are portable artefacts: 108 cases that run GNU
-grep 3.12 and coreutils 9.12 and require identical stdout bytes and identical
-exit status, including the awkward ones (`-c` on a file with no trailing
-newline, context across a read boundary, binary detection per read buffer,
-`-o` with empty matches, BRE `\|` and `\{n,m\}`, the exact stderr shape).
+It is held to a differential test against the real GNU tool on the same inputs:
+`tests/compat.tdm` runs GNU grep and spoke's `grep` on identical bytes and
+requires identical stdout and identical exit status, 114 cases including the
+awkward ones (`-c` on a file with no trailing newline, context across files and
+at `-C0`, binary detection, `-o` on overlapping matches, BRE `\|` and
+`\{n,m\}`, `POSIX` character classes, `--color=always` byte-for-byte).
 
-## Layout (as it lands)
+The next tiers (`sort`, `wc`, `head`/`tail`, `cut`, `tr`, `uniq`, `find`,
+`xargs`, `tee`) follow the same shape.
+
+## Layout
 
 ```
-package.tdm      manifest, the shape loki reads
-src/main.tdm     multicall dispatch
-src/grep.tdm     the searcher
-src/pattern.tdm  literal and regex engines
-tests/           one .tdm case per behaviour, plus the GNU diff suite
+package.tdm        manifest, the shape loki reads
+src/main.tdm       multicall dispatch
+src/grep.tdm       the searcher
+src/pattern.tdm    BRE -> ERE translation, POSIX classes, literal and regex engines
+tests/compat.tdm   the GNU differential suite (stdout bytes + exit status)
+tests/pattern.tdm  the pattern engine on its own
+bench/bench.sh     grep against GNU grep on the same bytes, load-gated, ABBA medians
+bench/mkcorpus.py  the deterministic corpus the bench reads
 ```
 
 ## Build and test
 
 ```sh
-make            # tandem build src/main.tdm -o bin/spoke
-make test       # every tests/*.tdm under that binary, 1 on the first failed assert
+make                      # tandem build src/main.tdm -o bin/spoke
+make test                  # tandem run on every tests/*.tdm
+bench/mkcorpus.py /tmp/corpus/text.txt 60
+bench/bench.sh /tmp/corpus/text.txt 5
 ```
+
+## Known differences
+
+- `--no-ignore` is the default flipped: spoke skips `.git`, `node_modules` and
+  similar directories when recursing unless `--no-ignore` is given. GNU has no
+  such default. The compat suite prints this case as a known difference rather
+  than passing it.
+- `spoke` reads a file whole into a string, so a match for a very large file
+  costs memory in proportion to the file. GNU streams. The throughput table in
+  the pull request shows what that costs.
 
 ## Installing the tool names
 
