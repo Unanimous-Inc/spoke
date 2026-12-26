@@ -1,0 +1,145 @@
+// The differential suite for uniq: every case runs the real GNU uniq and
+// spoke's uniq on the same bytes and requires identical stdout and exit status.
+//
+//   tandem run tests/compat-uniq.tdm
+
+import { runUniq } from "../src/uniq.tdm";
+
+class Fixture {
+  name: string;
+  content: string;
+  constructor(name: string, content: string) {
+    this.name = name;
+    this.content = content;
+  }
+}
+
+class Case {
+  name: string;
+  args: string[];
+  stdin: string = "";
+  outFile: string = "";
+  constructor(name: string, args: string[]) {
+    this.name = name;
+    this.args = args;
+  }
+  withStdin(s: string): Case { this.stdin = s; return this; }
+  writesTo(f: string): Case { this.outFile = f; return this; }
+}
+
+fn corpus(): Fixture[] {
+  return [
+    new Fixture("in.txt", "a\na\nb\nb\nb\nc\na\nd\n"),
+    new Fixture("case.txt", "a\nA\na\nB\n"),
+    new Fixture("fields.txt", "x 1\ny 2\nx 3\nx 1\n"),
+    new Fixture("blanks.txt", "  a b\n  a c\na b\n"),
+    new Fixture("nonl.txt", "no-nl\nno-nl"),
+    new Fixture("empty.txt", ""),
+    new Fixture("one.txt", "only\n"),
+    new Fixture("mixed.txt", "a\na\nb\nc\nc\nc\nd\n"),
+    new Fixture("long.txt", "abcdef\nabcxyz\nabd\n"),
+  ];
+}
+
+fn cases(): Case[] {
+  const cs: Case[] = [];
+  const add = (name: string, args: string[]): Case => {
+    const c = new Case(name, args);
+    cs.push(c);
+    return c;
+  };
+
+  add("default file", ["in.txt"]);
+  add("default stdin", []).withStdin("z\nz\ny\nx\nx\n");
+  add("count", ["-c", "in.txt"]);
+  add("count stdin", ["-c"]).withStdin("a\na\nb\n");
+  add("duplicates only", ["-d", "in.txt"]);
+  add("unique only", ["-u", "in.txt"]);
+  add("all duplicates", ["-D", "in.txt"]);
+  add("ignore case", ["-i", "case.txt"]);
+  add("ignore case count", ["-ci", "case.txt"]);
+  add("skip fields", ["-f1", "fields.txt"]);
+  add("skip fields count", ["-cf1", "fields.txt"]);
+  add("skip fields duplicate", ["-d", "-f1", "fields.txt"]);
+  add("skip fields attached", ["-f", "1", "fields.txt"]);
+  add("check chars", ["-w1", "fields.txt"]);
+  add("check chars long", ["-w3", "long.txt"]);
+  add("check chars count", ["-cw3", "long.txt"]);
+  add("skip chars", ["-s2", "in.txt"]);
+  add("skip chars on long", ["-s2", "long.txt"]);
+  add("skip chars and fields", ["-f1", "-s1", "fields.txt"]);
+  add("skip fields blanks", ["-f1", "blanks.txt"]);
+  add("no trailing newline", ["nonl.txt"]);
+  add("empty file", ["empty.txt"]);
+  add("one line", ["one.txt"]);
+  add("mixed count", ["-c", "mixed.txt"]);
+  add("mixed duplicates", ["-d", "mixed.txt"]);
+  add("mixed unique", ["-u", "mixed.txt"]);
+  add("mixed all duplicates", ["-D", "mixed.txt"]);
+  add("all repeated none", ["--all-repeated", "mixed.txt"]);
+  add("all repeated separate", ["--all-repeated=separate", "mixed.txt"]);
+  add("all repeated prepend", ["--all-repeated=prepend", "mixed.txt"]);
+  add("count duplicates", ["-c", "-d", "in.txt"]);
+  add("count unique", ["-c", "-u", "mixed.txt"]);
+  add("count all duplicates", ["-c", "-D", "mixed.txt"]);
+  add("long options count", ["--count", "--unique", "mixed.txt"]);
+  add("long options skip", ["--skip-fields=1", "--check-chars=2", "fields.txt"]);
+  add("long options case", ["--ignore-case", "--repeated", "case.txt"]);
+  add("stdin dash", ["-"]).withStdin("q\nq\nr\n");
+  add("missing file", ["nope.txt"]);
+  add("dash dash", ["--", "in.txt"]);
+  add("bad option", ["-Q", "in.txt"]);
+  add("both d and u", ["-d", "-u", "in.txt"]);
+  add("extra operands", ["in.txt", "one.txt", "mixed.txt"]);
+  add("output file", ["in.txt", "out.txt"]).writesTo("out.txt");
+  add("output file count", ["-c", "mixed.txt", "out.txt"]).writesTo("out.txt");
+  add("input from dash to file", ["-", "out.txt"]).withStdin("s\ns\nt\n").writesTo("out.txt");
+  return cs;
+}
+
+let failures = 0;
+let passed = 0;
+
+fn main(): number {
+  const dir = fs.mkdtemp("/tmp/spoke-uniq-");
+  for (const f of corpus()) fs.writeFile(dir + "/" + f.name, f.content);
+  os.chdir(dir);
+  const env: Record<string, string> = { LC_ALL: "C", LANG: "C", PATH: "/usr/bin:/bin" };
+  for (const c of cases()) {
+    const gnu = os.spawnSync("/usr/bin/uniq", c.args, { cwd: dir, env: env, input: c.stdin, maxBuffer: 0 });
+    let gnuOut: string = gnu.stdout;
+    if (c.outFile !== "") {
+      try {
+        gnuOut = fs.readFile(dir + "/" + c.outFile);
+        fs.unlink(dir + "/" + c.outFile);
+      } catch (e) {
+        gnuOut = "";
+      }
+    }
+    const ours = runUniq(c.args, () => c.stdin, "uniq");
+    let spokeOut = ours.out;
+    if (c.outFile !== "") {
+      try {
+        spokeOut = fs.readFile(dir + "/" + c.outFile);
+        fs.unlink(dir + "/" + c.outFile);
+      } catch (e) {
+        spokeOut = "";
+      }
+    }
+    const gnuCode: number = gnu.status === null ? 99 : gnu.status;
+    if (gnuOut === spokeOut && gnuCode === ours.code) {
+      passed += 1;
+    } else {
+      failures += 1;
+      println("FAIL " + c.name);
+      println("  args: " + c.args.join(" "));
+      println("  gnu  (" + gnuCode + "): " + JSON.stringify(gnuOut.substring(0, 400)));
+      println("  spoke(" + ours.code + "): " + JSON.stringify(spokeOut.substring(0, 400)));
+    }
+  }
+  fs.rm(dir, { recursive: true, force: true });
+  println("compat-uniq: " + passed + " passed, " + failures + " failed");
+  return failures === 0 ? 0 : 1;
+}
+
+process.exit(main());
