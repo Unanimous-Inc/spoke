@@ -42,7 +42,12 @@ status. `tests/compat-tr.tdm` holds 44 differential cases.
 `--all-repeated[=METHOD]`, the output-file operand and GNU's exit status.
 `tests/compat-uniq.tdm` holds 45 differential cases.
 
-The next tiers (`sort`, `find`, `xargs`, `tee`) follow the same shape.
+`sort` has landed: `-n`, `-r`, `-u`, `-f`, `-b`, `-d`, `-i`, `-s`, `-c`, `-C`,
+`-k` key specs with field/character ranges and per-key flags, `-t`, `-m`, `-o`
+and GNU's last-resort comparison rules. `tests/compat-sort.tdm` holds 63
+differential cases.
+
+The next tiers (`find`, `xargs`, `tee`) follow the same shape.
 
 ## Layout
 
@@ -62,6 +67,8 @@ tests/compat-cut.tdm the GNU differential suite for cut
 tests/compat-tr.tdm the GNU differential suite for tr
 src/uniq.tdm       the adjacent-line filter
 tests/compat-uniq.tdm the GNU differential suite for uniq
+src/sort.tdm       the line sorter
+tests/compat-sort.tdm the GNU differential suite for sort
 tests/pattern.tdm  the pattern engine on its own
 bench/bench.sh     grep against GNU grep on the same bytes, load-gated, ABBA medians
 bench/mkcorpus.py  the deterministic corpus the bench reads

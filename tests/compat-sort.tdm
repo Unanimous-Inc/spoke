@@ -1,0 +1,172 @@
+// The differential suite for sort: every case runs the real GNU sort and
+// spoke's sort on the same bytes and requires identical stdout and exit status.
+//
+//   tandem run tests/compat-sort.tdm
+
+import { runSort } from "../src/sort.tdm";
+
+class Fixture {
+  name: string;
+  content: string;
+  constructor(name: string, content: string) {
+    this.name = name;
+    this.content = content;
+  }
+}
+
+class Case {
+  name: string;
+  args: string[];
+  stdin: string = "";
+  outFile: string = "";
+  constructor(name: string, args: string[]) {
+    this.name = name;
+    this.args = args;
+  }
+  withStdin(s: string): Case { this.stdin = s; return this; }
+  writesTo(f: string): Case { this.outFile = f; return this; }
+}
+
+fn corpus(): Fixture[] {
+  return [
+    new Fixture("f.txt", "b 2\nc 1\na 10\na 2\nb 10\n"),
+    new Fixture("case.txt", "b\nA\na\nB\n"),
+    new Fixture("nums.txt", "10\n2\n1\n-3\n1.5\nabc\n"),
+    new Fixture("floats.txt", "1.25\n1.5\n-0.5\n+3\n1e2\n.5\n"),
+    new Fixture("colon.txt", "x:1:z\ny:2:a\nx:10:b\n"),
+    new Fixture("blanks.txt", "  b\n a\n   c\n\t d\n"),
+    new Fixture("dups.txt", "a\na\nb\nb\nb\nc\n"),
+    new Fixture("dupkeys.txt", "x 1\ny 1\nz 2\nw 2\n"),
+    new Fixture("short.txt", "ab\nac\nba\n"),
+    new Fixture("nonl.txt", "b\na"),
+    new Fixture("empty.txt", ""),
+    new Fixture("one.txt", "only\n"),
+    new Fixture("multi.txt", "2 c\n1 a\n"),
+    new Fixture("sorted.txt", "a\nb\nc\n"),
+    new Fixture("unsorted.txt", "b\na\n"),
+    new Fixture("dict.txt", "a-b\na.b\nab\na b\n"),
+    new Fixture("punct.txt", "abc\nab!d\nabd\n"),
+    new Fixture("blanksep.txt", "a  x\nb x\nc   x\n"),
+  ];
+}
+
+fn cases(): Case[] {
+  const cs: Case[] = [];
+  const add = (name: string, args: string[]): Case => {
+    const c = new Case(name, args);
+    cs.push(c);
+    return c;
+  };
+
+  add("basic", ["f.txt"]);
+  add("stdin basic", []).withStdin("b\na\nc\n");
+  add("stdin empty", []).withStdin("");
+  add("reverse", ["-r", "f.txt"]);
+  add("unique", ["-u", "dups.txt"]);
+  add("unique reverse", ["-ur", "dups.txt"]);
+  add("numeric", ["-n", "nums.txt"]);
+  add("numeric stdin", ["-n"]).withStdin("10\n2\n-3\n");
+  add("numeric reverse", ["-nr", "nums.txt"]);
+  add("numeric floats", ["-n", "floats.txt"]);
+  add("numeric key", ["-n", "-k2", "f.txt"]);
+  add("numeric key range", ["-n", "-k2,2", "f.txt"]);
+  add("key single", ["-k2,2", "f.txt"]);
+  add("key to end", ["-k2", "f.txt"]);
+  add("key reverse numeric", ["-k2,2nr", "f.txt"]);
+  add("key numeric attach", ["-k2,2n", "-r", "f.txt"]);
+  add("key char pos", ["-k1.2", "short.txt"]);
+  add("key char start end", ["-k1.1,1.1", "short.txt"]);
+  add("key char with fold", ["-f", "-k1.1,1.1", "case.txt"]);
+  add("multiple keys", ["-k2,2", "-k1,1", "f.txt"]);
+  add("colon key", ["-t:", "-k2,2n", "colon.txt"]);
+  add("colon key string", ["-t:", "-k1,1", "colon.txt"]);
+  add("colon key char", ["-t:", "-k2.1", "colon.txt"]);
+  add("colon reverse", ["-t:", "-k2,2nr", "colon.txt"]);
+  add("fold", ["-f", "case.txt"]);
+  add("fold unique", ["-fu", "case.txt"]);
+  add("fold stable", ["-fs", "case.txt"]);
+  add("blanks", ["-b", "blanks.txt"]);
+  add("blanks key", ["-b", "-k1,1", "blanks.txt"]);
+  add("dict", ["-d", "dict.txt"]);
+  add("ignore nonprint", ["-i", "punct.txt"]);
+  add("dictionary and fold", ["-df", "dict.txt"]);
+  add("stable keys", ["-s", "-k2,2", "dupkeys.txt"]);
+  add("no stable keys", ["-k2,2", "dupkeys.txt"]);
+  add("unique keys", ["-u", "-k2,2", "dupkeys.txt"]);
+  add("unique keys reverse", ["-ur", "-k2,2", "dupkeys.txt"]);
+  add("multiple files", ["f.txt", "nums.txt"]);
+  add("minus file", ["-"]).withStdin("z\na\n");
+  add("file and minus", ["f.txt", "-"]).withStdin("0\n");
+  add("no trailing newline", ["nonl.txt"]);
+  add("empty file", ["empty.txt"]);
+  add("one line", ["one.txt"]);
+  add("merge", ["-m", "sorted.txt", "multi.txt"]);
+  add("merge stdin", ["-m", "-"]).withStdin("2\n1\n");
+  add("check sorted", ["-c", "sorted.txt"]);
+  add("check unsorted", ["-c", "unsorted.txt"]);
+  add("check silent sorted", ["-C", "sorted.txt"]);
+  add("check silent unsorted", ["-C", "unsorted.txt"]);
+  add("check stdin", ["-c"]).withStdin("a\nc\nb\n");
+  add("check numeric", ["-c", "-n"]).withStdin("1\n2\n10\n");
+  add("check numeric bad", ["-c", "-n"]).withStdin("1\n10\n2\n");
+  add("long numeric", ["--numeric-sort", "nums.txt"]);
+  add("long reverse", ["--reverse", "one.txt"]);
+  add("long key", ["--key=2,2", "f.txt"]);
+  add("long separator", ["--field-separator=:", "--key=2,2n", "colon.txt"]);
+  add("long unique", ["--unique", "dups.txt"]);
+  add("long stable", ["--stable", "--key=2,2", "dupkeys.txt"]);
+  add("double dash", ["--", "f.txt"]);
+  add("missing file", ["nope.txt"]);
+  add("bad option", ["-Z", "f.txt"]);
+  add("output file", ["f.txt", "-o", "out.txt"]).writesTo("out.txt");
+  add("output file long", ["--output=out.txt", "nums.txt"]).writesTo("out.txt");
+  add("output file key", ["-k2,2n", "-o", "out.txt", "f.txt"]).writesTo("out.txt");
+  return cs;
+}
+
+let failures = 0;
+let passed = 0;
+
+fn main(): number {
+  const dir = fs.mkdtemp("/tmp/spoke-sort-");
+  for (const f of corpus()) fs.writeFile(dir + "/" + f.name, f.content);
+  os.chdir(dir);
+  const env: Record<string, string> = { LC_ALL: "C", LANG: "C", PATH: "/usr/bin:/bin" };
+  for (const c of cases()) {
+    const gnu = os.spawnSync("/usr/bin/sort", c.args, { cwd: dir, env: env, input: c.stdin, maxBuffer: 0 });
+    let gnuOut: string = gnu.stdout;
+    if (c.outFile !== "") {
+      try {
+        gnuOut = fs.readFile(dir + "/" + c.outFile);
+        fs.unlink(dir + "/" + c.outFile);
+      } catch (e) {
+        gnuOut = "";
+      }
+    }
+    const ours = runSort(c.args, () => c.stdin, "sort");
+    let spokeOut = ours.out;
+    if (c.outFile !== "") {
+      try {
+        spokeOut = fs.readFile(dir + "/" + c.outFile);
+        fs.unlink(dir + "/" + c.outFile);
+      } catch (e) {
+        spokeOut = "";
+      }
+    }
+    const gnuCode: number = gnu.status === null ? 99 : gnu.status;
+    if (gnuOut === spokeOut && gnuCode === ours.code) {
+      passed += 1;
+    } else {
+      failures += 1;
+      println("FAIL " + c.name);
+      println("  args: " + c.args.join(" "));
+      println("  gnu  (" + gnuCode + "): " + JSON.stringify(gnuOut.substring(0, 400)));
+      println("  spoke(" + ours.code + "): " + JSON.stringify(spokeOut.substring(0, 400)));
+    }
+  }
+  fs.rm(dir, { recursive: true, force: true });
+  println("compat-sort: " + passed + " passed, " + failures + " failed");
+  return failures === 0 ? 0 : 1;
+}
+
+process.exit(main());
