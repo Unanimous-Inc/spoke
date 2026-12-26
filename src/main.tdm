@@ -10,6 +10,7 @@ import { runTr } from "./tr.tdm";
 import { runUniq } from "./uniq.tdm";
 import { runSort } from "./sort.tdm";
 import { runFind } from "./find.tdm";
+import { runXargs } from "./xargs.tdm";
 
 fn basename(p: string): string {
   const i = p.lastIndexOf("/");
@@ -45,7 +46,8 @@ const applets: Applet[] = [
   new Applet("tr", "translate or delete characters"),
   new Applet("uniq", "report or omit repeated lines"),
   new Applet("sort", "sort lines of text files"),
-  new Applet("find", "search for files in a directory hierarchy"), ];
+  new Applet("find", "search for files in a directory hierarchy"),
+  new Applet("xargs", "build and execute command lines from standard input"), ];
 
 fn findApplet(name: string): Applet | null {
   for (const a of applets) if (a.name === name) return a;
@@ -62,6 +64,7 @@ fn runApplet(name: string, args: string[], stdin: () => string): Result {
   if (name === "uniq") return runUniq(args, stdin, name);
   if (name === "sort") return runSort(args, stdin, name);
   if (name === "find") return runFind(args, stdin, name);
+  if (name === "xargs") return runXargs(args, stdin, name);
   const r = new Result();
   r.err = name + ": no such applet\n";
   r.code = 127;
