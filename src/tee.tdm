@@ -1,0 +1,116 @@
+// tee: copy standard input to standard output and to each named file, with
+// GNU's -a append, -i accepted, and exit status 1 when a file cannot be opened.
+
+import { Result } from "./grep.tdm";
+
+class Opts {
+  append: boolean = false;
+  ignoreInterrupts: boolean = false;
+  diagnosePipeErrors: boolean = false;
+  files: string[] = [];
+  help: boolean = false;
+  version: boolean = false;
+}
+
+export fn parseArgs(argv: string[]): Opts {
+  const o = new Opts();
+  let i = 0;
+  while (i < argv.length) {
+    const a = argv[i];
+    if (a === "--") {
+      for (let k = i + 1; k < argv.length; k++) o.files.push(argv[k]);
+      break;
+    }
+    if (a.length > 2 && a.substring(0, 2) === "--") {
+      const name = a.substring(2);
+      if (name === "append") o.append = true;
+      else if (name === "ignore-interrupts") o.ignoreInterrupts = true;
+      else if (name === "output-error") o.diagnosePipeErrors = true;
+      else if (name === "help") o.help = true;
+      else if (name === "version") o.version = true;
+      else throw new Error("unrecognized option '--" + name + "'");
+      i += 1;
+      continue;
+    }
+    if (a.length > 1 && a.substring(0, 1) === "-") {
+      for (let j = 1; j < a.length; j++) {
+        const c = a.substring(j, j + 1);
+        if (c === "a") o.append = true;
+        else if (c === "i") o.ignoreInterrupts = true;
+        else if (c === "p") o.diagnosePipeErrors = true;
+        else throw new Error("invalid option -- '" + c + "'");
+      }
+      i += 1;
+      continue;
+    }
+    o.files.push(a);
+    i += 1;
+  }
+  return o;
+}
+
+fn pathErrText(e: any): string {
+  let msg = "";
+  try {
+    msg = String(e);
+  } catch (e2) {
+    msg = "I/O error";
+  }
+  if (msg.indexOf("ENOENT") >= 0) return "No such file or directory";
+  if (msg.indexOf("EACCES") >= 0) return "Permission denied";
+  if (msg.indexOf("ENOTDIR") >= 0) return "Not a directory";
+  if (msg.indexOf("ELOOP") >= 0) return "Too many levels of symbolic links";
+  if (msg.indexOf("EISDIR") >= 0) return "Is a directory";
+  return msg;
+}
+
+export fn runTee(argv: string[], read: () => string, prog: string): Result {
+  const res = new Result();
+  let o = new Opts();
+  try {
+    o = parseArgs(argv);
+  } catch (e) {
+    res.err = prog + ": " + e.message + "\n";
+    res.code = 1;
+    return res;
+  }
+  if (o.help) {
+    res.out = usageText();
+    return res;
+  }
+  if (o.version) {
+    res.out = prog + " (spoke) 0.1.0\n";
+    return res;
+  }
+  let data = "";
+  try {
+    data = read();
+  } catch (e) {
+    res.err = prog + ": standard input: " + pathErrText(e) + "\n";
+    res.code = 1;
+    return res;
+  }
+  res.out = data;
+  let anyErr = false;
+  const seen: string[] = [];
+  for (const f of o.files) {
+    let dup = false;
+    for (const s of seen) if (s === f) dup = true;
+    if (dup) continue;
+    seen.push(f);
+    if (f === "-") continue;
+    try {
+      if (o.append) fs.appendFile(f, data);
+      else fs.writeFile(f, data);
+    } catch (e) {
+      anyErr = true;
+      res.err += prog + ": " + f + ": " + pathErrText(e) + "\n";
+    }
+  }
+  res.code = anyErr ? 1 : 0;
+  return res;
+}
+
+export fn usageText(): string {
+  return "Usage: tee [OPTION]... [FILE]...\nCopy standard input to each FILE, and also to standard output.\n  -a, --append              append to the given FILEs, do not overwrite\n  -i, --ignore-interrupts   ignore interrupt signals\n  -p                        diagnose errors writing to non pipes\n      --help                display this help and exit\n";
+}
