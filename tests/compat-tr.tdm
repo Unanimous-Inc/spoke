@@ -1,0 +1,101 @@
+// The differential suite for tr: every case runs the real GNU tr and spoke's
+// tr on the same bytes and requires identical stdout and exit status.
+//
+//   tandem run tests/compat-tr.tdm
+
+import { runTr } from "../src/tr.tdm";
+
+class Case {
+  name: string;
+  args: string[];
+  stdin: string = "";
+  constructor(name: string, args: string[]) {
+    this.name = name;
+    this.args = args;
+  }
+  withStdin(s: string): Case { this.stdin = s; return this; }
+}
+
+fn cases(): Case[] {
+  const cs: Case[] = [];
+  const add = (name: string, args: string[]): Case => {
+    const c = new Case(name, args);
+    cs.push(c);
+    return c;
+  };
+
+  add("translate two", ["el", "ip"]).withStdin("hello world\n");
+  add("range upper", ["a-z", "A-Z"]).withStdin("Hello, World 123!\n");
+  add("short set2 pads", ["a-z", "A-C"]).withStdin("hello\n");
+  add("long set2 ignored", ["abc", "xyz123"]).withStdin("abcx\n");
+  add("truncate", ["-t", "abc", "xy"]).withStdin("abcabc\n");
+  add("truncate long", ["--truncate-set1", "a-z", "A-C"]).withStdin("hello\n");
+  add("delete l", ["-d", "l"]).withStdin("hello world\n");
+  add("delete range", ["-d", "a-m"]).withStdin("hello world\n");
+  add("squeeze space", ["-s", " "] ).withStdin("hello   world  !\n");
+  add("squeeze letters", ["-s", "a-z"]).withStdin("aabbccddeeff\n");
+  add("squeeze with translate", ["-s", "abc", "xyz"]).withStdin("aabbcc\n");
+  add("squeeze and delete needs set2", ["-ds", " "] ).withStdin("a a   b\n");
+  add("squeeze and delete", ["-ds", " ", "x"]).withStdin("a a   b\n");
+  add("delete and squeeze digits", ["-d", "-s", "0-9", "ab"]).withStdin("a112b33c\n");
+  
+  add("complement delete", ["-cd", "[:digit:]"]).withStdin("a1b2c3\n");
+  add("complement translate", ["-c", "a-z", "X"]).withStdin("ab12\n");
+  add("complement uppercase", ["-C", "[:upper:]", "[:lower:]"]).withStdin("Hello\n");
+  add("lower to upper class", ["[:lower:]", "[:upper:]"]).withStdin("Hello World\n");
+  add("upper to lower class", ["[:upper:]", "[:lower:]"]).withStdin("Hello World\n");
+  add("digit class delete", ["-d", "[:digit:]"]).withStdin("a1b2c3\n");
+  add("space class squeeze", ["-s", "[:space:]"]).withStdin("a  \t b\n");
+  add("punct delete", ["-d", "[:punct:]"]).withStdin("hi, there!\n");
+  add("xdigit to numbers", ["[:xdigit:]", "0-9"]).withStdin("deadBEEF\n");
+  add("tab to space escape", ["\\t", " "]).withStdin("a\tb\tc\n");
+  add("newline to pipe escape", ["\\n", "|"]).withStdin("a\nb\n");
+  add("backslash escape", ["\\\\", "/"]).withStdin("a\\b\n");
+  add("octal escape", ["\\101", "X"]).withStdin("ABC\n");
+  add("octal two digits", ["\\60", "X"]).withStdin("a0b\n");
+  add("range with escaped endpoint", ["\\t-\\r", "X"]).withStdin("a\tb\nc\n");
+  add("dash literal at end", ["a-", "XY"]).withStdin("a-b\n");
+  add("dash operand", ["--", "a", "-"]).withStdin("a x\n");
+  add("clustered options", ["-cd", "[:space:]"]).withStdin("a b\tc\n");
+  add("empty input", ["a-z", "A-Z"]).withStdin("");
+  add("no change", ["xyz", "abc"]).withStdin("hello\n");
+  add("reverse range error", ["z-a", "x"]).withStdin("a\n");
+  add("missing operand", ["a"]).withStdin("a\n");
+  add("delete extra operand", ["-d", "a", "b"]).withStdin("a\n");
+  add("invalid class", ["[:bogus:]", "x"]).withStdin("a\n");
+  add("invalid option", ["-Q", "a", "b"]).withStdin("a\n");
+  add("no operands", []).withStdin("a\n");
+  add("squeeze with two sets", ["-s", "abc", "xyz"]).withStdin("aabbcc\n");
+  add("complement squeeze", ["-cs", "a-z"]).withStdin("aa11bb!!\n");
+  add("equivalence class", ["[=a=]", "X"]).withStdin("a b a\n");
+  add("high byte literal", ["a", "b"]).withStdin("\u00e9a\n");
+  return cs;
+}
+
+let failures = 0;
+let passed = 0;
+
+fn main(): number {
+  const dir = fs.mkdtemp("/tmp/spoke-tr-");
+  const env: Record<string, string> = { LC_ALL: "C", LANG: "C", PATH: "/usr/bin:/bin" };
+  for (const c of cases()) {
+    const gnu = os.spawnSync("/usr/bin/tr", c.args, { cwd: dir, env: env, input: c.stdin, maxBuffer: 0 });
+    const ours = runTr(c.args, () => c.stdin, "tr");
+    const gnuOut: string = gnu.stdout;
+    const gnuCode: number = gnu.status === null ? 99 : gnu.status;
+    if (gnuOut === ours.out && gnuCode === ours.code) {
+      passed += 1;
+    } else {
+      failures += 1;
+      println("FAIL " + c.name);
+      println("  args: " + c.args.join(" "));
+      println("  gnu  (" + gnuCode + "): " + JSON.stringify(gnuOut.substring(0, 400)));
+      println("  spoke(" + ours.code + "): " + JSON.stringify(ours.out.substring(0, 400)));
+    }
+  }
+  fs.rm(dir, { recursive: true, force: true });
+  println("compat-tr: " + passed + " passed, " + failures + " failed");
+  return failures === 0 ? 0 : 1;
+}
+
+process.exit(main());

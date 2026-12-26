@@ -1,0 +1,337 @@
+// tr: translate, delete and squeeze bytes, with GNU's set syntax (escapes,
+// octal, ranges, POSIX classes), complement, truncation and padding.
+
+import { Result } from "./grep.tdm";
+
+class Opts {
+  complement: boolean = false;
+  del: boolean = false;
+  squeeze: boolean = false;
+  truncate: boolean = false;
+  sets: string[] = [];
+  help: boolean = false;
+  version: boolean = false;
+}
+
+export fn parseArgs(argv: string[]): Opts {
+  const o = new Opts();
+  let i = 0;
+  let noMoreOpts = false;
+  while (i < argv.length) {
+    const a = argv[i];
+    if (!noMoreOpts && a === "--") {
+      noMoreOpts = true;
+      i += 1;
+      continue;
+    }
+    if (!noMoreOpts && a.length > 2 && a.substring(0, 2) === "--") {
+      const name = a.substring(2);
+      if (name === "complement") o.complement = true;
+      else if (name === "delete") o.del = true;
+      else if (name === "squeeze-repeats") o.squeeze = true;
+      else if (name === "truncate-set1") o.truncate = true;
+      else if (name === "help") o.help = true;
+      else if (name === "version") o.version = true;
+      else throw new Error("unrecognized option '--" + name + "'");
+      i += 1;
+      continue;
+    }
+    if (!noMoreOpts && a.length > 1 && a.substring(0, 1) === "-") {
+      for (let j = 1; j < a.length; j++) {
+        const c = a.substring(j, j + 1);
+        if (c === "c" || c === "C") o.complement = true;
+        else if (c === "d") o.del = true;
+        else if (c === "s") o.squeeze = true;
+        else if (c === "t") o.truncate = true;
+        else throw new Error("invalid option -- '" + c + "'");
+      }
+      i += 1;
+      continue;
+    }
+    o.sets.push(a);
+    i += 1;
+  }
+  return o;
+}
+
+fn classMembers(name: string): number[] {
+  const out: number[] = [];
+  if (name === "digit") {
+    for (let c = 48; c <= 57; c++) out.push(c);
+  } else if (name === "lower") {
+    for (let c = 97; c <= 122; c++) out.push(c);
+  } else if (name === "upper") {
+    for (let c = 65; c <= 90; c++) out.push(c);
+  } else if (name === "alpha") {
+    for (let c = 65; c <= 90; c++) out.push(c);
+    for (let c = 97; c <= 122; c++) out.push(c);
+  } else if (name === "alnum") {
+    for (let c = 48; c <= 57; c++) out.push(c);
+    for (let c = 65; c <= 90; c++) out.push(c);
+    for (let c = 97; c <= 122; c++) out.push(c);
+  } else if (name === "space") {
+    out.push(9, 10, 11, 12, 13, 32);
+  } else if (name === "blank") {
+    out.push(9, 32);
+  } else if (name === "cntrl") {
+    for (let c = 0; c <= 31; c++) out.push(c);
+    out.push(127);
+  } else if (name === "print") {
+    for (let c = 32; c <= 126; c++) out.push(c);
+  } else if (name === "graph") {
+    for (let c = 33; c <= 126; c++) out.push(c);
+  } else if (name === "punct") {
+    for (let c = 33; c <= 126; c++) {
+      const isAlnum = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+      if (!isAlnum) out.push(c);
+    }
+  } else if (name === "xdigit") {
+    for (let c = 48; c <= 57; c++) out.push(c);
+    for (let c = 65; c <= 70; c++) out.push(c);
+    for (let c = 97; c <= 102; c++) out.push(c);
+  } else {
+    throw new Error("invalid character class '" + name + "'");
+  }
+  return out;
+}
+
+fn parseEscape(s: string, i: number): number[] {
+  // i points just past the backslash; returns [code, nextIndex]
+  if (i >= s.length) throw new Error("unescaped backslash at end of string");
+  const c = s.substring(i, i + 1);
+  if (c === "\\") return [92, i + 1];
+  if (c === "a") return [7, i + 1];
+  if (c === "b") return [8, i + 1];
+  if (c === "f") return [12, i + 1];
+  if (c === "n") return [10, i + 1];
+  if (c === "r") return [13, i + 1];
+  if (c === "t") return [9, i + 1];
+  if (c === "v") return [11, i + 1];
+  if (c >= "0" && c <= "7") {
+    let n = 0;
+    let k = 0;
+    let j = i;
+    while (j < s.length && k < 3) {
+      const d = s.substring(j, j + 1);
+      if (d < "0" || d > "7") break;
+      n = n * 8 + (d.charCodeAt(0) - 48);
+      j += 1;
+      k += 1;
+    }
+    return [n & 255, j];
+  }
+  return [c.charCodeAt(0), i + 1];
+}
+
+fn parseSet(s: string): number[] {
+  const out: number[] = [];
+  let i = 0;
+  while (i < s.length) {
+    if (s.substring(i, i + 2) === "[:") {
+      const end = s.indexOf(":]", i + 2);
+      if (end < 0) throw new Error("missing closing bracket for character class");
+      const name = s.substring(i + 2, end);
+      const members = classMembers(name);
+      for (const m of members) out.push(m);
+      i = end + 2;
+      continue;
+    }
+    if (s.substring(i, i + 2) === "[=") {
+      const end = s.indexOf("=]", i + 2);
+      if (end < 0) throw new Error("missing closing bracket for equivalence class");
+      const inner = s.substring(i + 2, end);
+      if (inner.length !== 1) throw new Error("invalid equivalence class '" + inner + "'");
+      out.push(inner.charCodeAt(0));
+      i = end + 2;
+      continue;
+    }
+    let first = 0;
+    let ni = i;
+    if (s.substring(i, i + 1) === "\\") {
+      const r = parseEscape(s, i + 1);
+      first = r[0];
+      ni = r[1];
+    } else {
+      first = s.charCodeAt(i);
+      ni = i + 1;
+    }
+    if (ni + 1 < s.length && s.substring(ni, ni + 1) === "-") {
+      let second = 0;
+      let nj = ni + 1;
+      if (s.substring(nj, nj + 1) === "\\") {
+        const r2 = parseEscape(s, nj + 1);
+        second = r2[0];
+        nj = r2[1];
+      } else {
+        second = s.charCodeAt(nj);
+        nj = nj + 1;
+      }
+      if (second < first) {
+        throw new Error("range-endpoints of '" + String.fromCharCode(first) + "-" + String.fromCharCode(second) + "' are in reverse collating sequence order");
+      }
+      for (let c = first; c <= second; c++) out.push(c);
+      i = nj;
+      continue;
+    }
+    out.push(first);
+    i = ni;
+  }
+  return out;
+}
+
+fn contains(list: number[], v: number): boolean {
+  for (const x of list) if (x === v) return true;
+  return false;
+}
+
+export fn runTr(argv: string[], read: () => string, prog: string): Result {
+  const res = new Result();
+  let o = new Opts();
+  try {
+    o = parseArgs(argv);
+  } catch (e) {
+    res.err = prog + ": " + e.message + "\n";
+    res.code = 1;
+    return res;
+  }
+  if (o.help) {
+    res.out = usageText();
+    return res;
+  }
+  if (o.version) {
+    res.out = prog + " (spoke) 0.1.0\n";
+    return res;
+  }
+  if (o.sets.length === 0) {
+    res.err = prog + ": missing operand\n";
+    res.code = 1;
+    return res;
+  }
+  if (o.sets.length > 2) {
+    res.err = prog + ": extra operand '" + o.sets[2] + "'\n";
+    res.code = 1;
+    return res;
+  }
+  const deleting = o.del;
+  const squeezing = o.squeeze;
+  if (deleting && squeezing) {
+    if (o.sets.length < 2) {
+      res.err = prog + ": missing operand after '" + o.sets[0] + "'\n";
+      res.code = 1;
+      return res;
+    }
+  } else if (deleting) {
+    if (o.sets.length === 2) {
+      res.err = prog + ": extra operand '" + o.sets[1] + "'\n";
+      res.code = 1;
+      return res;
+    }
+  } else if (o.sets.length < 2 && !squeezing) {
+    res.err = prog + ": missing operand after '" + o.sets[0] + "'\n";
+    res.code = 1;
+    return res;
+  }
+  let set1: number[] = [];
+  let set2: number[] = [];
+  try {
+    set1 = parseSet(o.sets[0]);
+    if (o.sets.length > 1) set2 = parseSet(o.sets[1]);
+  } catch (e) {
+    res.err = prog + ": " + e.message + "\n";
+    res.code = 1;
+    return res;
+  }
+  let comp: number[] = [];
+  if (o.complement) {
+    for (let c = 0; c < 256; c++) {
+      if (!contains(set1, c)) comp.push(c);
+    }
+  }
+  const inSet1 = (c: number): boolean => {
+    const isset = contains(set1, c);
+    return o.complement ? !isset : isset;
+  };
+  if (deleting) {
+    const squashMembers: number[] = squeezing ? set2 : [];
+    const text = read();
+    let out = "";
+    let last = -1;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      if (inSet1(c)) continue;
+      if (squeezing && contains(squashMembers, c)) {
+        if (c === last) continue;
+        last = c;
+      } else {
+        last = -1;
+      }
+      out += String.fromCharCode(c);
+    }
+    res.out = out;
+    return res;
+  }
+  if (o.sets.length === 1) {
+    // squeeze only
+    const squashMembers = o.complement ? comp : set1;
+    const text = read();
+    let out = "";
+    let last = -1;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      if (contains(squashMembers, c)) {
+        if (c === last) continue;
+        last = c;
+      } else {
+        last = -1;
+      }
+      out += String.fromCharCode(c);
+    }
+    res.out = out;
+    return res;
+  }
+  // translation, optionally with squeezing
+  if (set2.length === 0) {
+    res.err = prog + ": when not truncating set1, string2 must be non-empty\n";
+    res.code = 1;
+    return res;
+  }
+  const src: number[] = o.complement ? comp : set1;
+  if (!o.truncate && src.length > set2.length) {
+    const raw2 = o.sets[1];
+    if (raw2.length >= 2 && raw2.substring(raw2.length - 2) === ":]") {
+      res.err = prog + ": when translating with string1 longer than string2,\nthe latter string must not end with a character class\n";
+      res.code = 1;
+      return res;
+    }
+  }
+  const map: number[] = [];
+  for (let i = 0; i < 256; i++) map.push(-1);
+  let limit = src.length;
+  if (o.truncate && src.length > set2.length) limit = set2.length;
+  for (let k = 0; k < limit; k++) {
+    if (o.truncate) map[src[k]] = set2[k];
+    else map[src[k]] = k < set2.length ? set2[k] : set2[set2.length - 1];
+  }
+  const squashMembers = set2;
+  const text = read();
+  let out = "";
+  let last = -1;
+  for (let i = 0; i < text.length; i++) {
+    let c = text.charCodeAt(i);
+    let mapped = c;
+    if (map[c] >= 0) mapped = map[c];
+    if (squeezing && contains(squashMembers, mapped)) {
+      if (mapped === last) continue;
+      last = mapped;
+    } else {
+      last = -1;
+    }
+    out += String.fromCharCode(mapped);
+  }
+  res.out = out;
+  return res;
+}
+
+export fn usageText(): string {
+  return "Usage: tr [OPTION]... SET1 [SET2]\nTranslate, squeeze, and/or delete characters from standard input,\nwriting to standard output.\n  -c, -C, --complement    use the complement of SET1\n  -d, --delete            delete characters in SET1, do not translate\n  -s, --squeeze-repeats   replace each sequence of a repeated character\n                            that is listed in the last specified SET,\n                            with a single occurrence of that character\n  -t, --truncate-set1     first truncate SET1 to length of SET2\n      --help              display this help and exit\n";
+}
