@@ -9,4 +9,4 @@ catalog  = "https://raw.githubusercontent.com/Unanimous-Inc/packages/main/index.
 deps     = []
 require  = []
 bin      = "bin/spoke"
-links    = ["grep", "wc", "head", "tail", "cut", "tr", "uniq", "sort", "find", "xargs"]
+links    = ["grep", "wc", "head", "tail", "cut", "tr", "uniq", "sort", "find", "xargs", "tee"]
