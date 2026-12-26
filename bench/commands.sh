@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Time every spoke applet on a real workload against the two-second bar.
+#
+#   bench/commands.sh <big-file> <tree-dir> [runs] [timeout-seconds]
+#
+# big-file is a large single file (bench/mkcorpus.py writes one); tree-dir is
+# a deep tree (bench/mktree.py writes one). Each case runs `runs` times and the
+# table carries the median wall time in milliseconds, the workload size, and
+# whether it finished under the bar. A case that exceeds the timeout is printed
+# as ">timeout s" instead of being turned into a number it never ran in.
+set -u
+
+big=${1:?usage: commands.sh <big-file> <tree-dir> [runs] [timeout-seconds]}
+tree=${2:?usage: commands.sh <big-file> <tree-dir> [runs] [timeout-seconds]}
+runs=${3:-3}
+cap=${4:-30}
+here=$(cd "$(dirname "$0")/.." && pwd)
+spoke=${SPOKE:-$here/bin/spoke}
+
+big_bytes=$(stat -c %s "$big")
+tree_bytes=$(du -sb "$tree" | awk '{print $1}')
+tree_files=$(find "$tree" -type f | wc -l)
+
+now_ms() { date +%s%N; }
+
+median_ms() {
+  sort -n | awk '{ v[NR]=$1 } END {
+    if (NR % 2) print v[(NR + 1) / 2];
+    else printf "%.1f", (v[NR / 2] + v[NR / 2 + 1]) / 2
+  }'
+}
+
+echo "big: $big ($big_bytes bytes)  tree: $tree ($tree_bytes bytes, $tree_files files)  runs: $runs  timeout: ${cap}s  load: $(awk '{print $1}' /proc/loadavg)"
+echo
+echo "| case | workload | median ms | under 2 s |"
+echo "|------|----------|-----------|-----------|"
+run_case() {
+  local name="$1" workload="$2"; shift 2
+  local times=()
+  local i t0 t1 ms rc
+  for i in $(seq 1 "$runs"); do
+    t0=$(now_ms)
+    timeout "$cap" "$spoke" "$@" > /dev/null 2>&1
+    rc=$?
+    t1=$(now_ms)
+    ms=$(( (t1 - t0) / 1000000 ))
+    if [ "$rc" -eq 124 ]; then
+      printf "| %-24s | %s | >%s s (killed) | no |\n" "$name" "$workload" "$cap"
+      return
+    fi
+    times+=("$ms")
+  done
+  local med
+  med=$(printf '%s\n' "${times[@]}" | median_ms)
+  local verdict="yes"
+  awk -v m="$med" 'BEGIN { exit (m < 2000) ? 0 : 1 }' || verdict="no"
+  printf "| %-24s | %s | %8s | %s |\n" "$name" "$workload" "$med" "$verdict"
+}
+
+run_case "grep -c literal"     "big"  grep -c class "$big"
+run_case "grep -cE regex"      "big"  grep -cE '^the.*dog' "$big"
+run_case "grep -n literal"     "big"  grep -n class "$big"
+run_case "grep -o literal"     "big"  grep -o class "$big"
+run_case "wc"                  "big"  wc "$big"
+run_case "head -n 5"           "big"  head -n 5 "$big"
+run_case "tail -n 5"           "big"  tail -n 5 "$big"
+run_case "cut -d' ' -f1"       "big"  cut -d ' ' -f1 "$big"
+run_case "cut -c1-5"           "big"  cut -c 1-5 "$big"
+run_case "grep -rc class"      "tree" grep -rc class "$tree"
+run_case "grep -rl class"      "tree" grep -rl class "$tree"
+run_case "grep -rn class"      "tree" grep -rn class "$tree"
+
+echo
+echo "load after: $(awk '{print $1}' /proc/loadavg)"

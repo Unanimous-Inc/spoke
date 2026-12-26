@@ -343,7 +343,7 @@ class Run {
   m: Matcher;
   col: Colours;
   prog: string;
-  out: string = "";
+  out: string[] = [];
   err: string = "";
   any: boolean = false;
   anyErr: boolean = false;
@@ -396,7 +396,7 @@ class Run {
   }
 
   separator(): void {
-    this.out += this.col.wrap(this.col.se, "--") + "\n";
+    this.out.push(this.col.wrap(this.col.se, "--") + "\n");
     this.wrote = true;
   }
 
@@ -512,7 +512,7 @@ class Run {
       if (o.invert) selected = !selected;
       if (draining) {
         if (tailRemain > 0) {
-          this.out += this.prefix(st, lineNo, "-") + this.body(line, false);
+          this.out.push(this.prefix(st, lineNo, "-") + this.body(line, false));
           st.lastPrinted = lineNo;
           tailRemain -= 1;
         } else {
@@ -536,7 +536,7 @@ class Run {
               const m = this.m.find(line, from);
               if (m === null) break;
               if (this.m.accepts(line, m[0], m[1], o.word, o.wholeLine) && m[1] > m[0]) {
-                this.out += this.prefix(st, lineNo, ":") + this.col.wrap(this.col.ms, line.substring(m[0], m[1])) + "\n";
+                this.out.push(this.prefix(st, lineNo, ":") + this.col.wrap(this.col.ms, line.substring(m[0], m[1])) + "\n");
                 this.wrote = true;
               }
               from = m[1];
@@ -565,12 +565,12 @@ class Run {
           if (context) {
             for (let k = 0; k < beforeQueue.length; k++) {
               if (beforeQueue[k] > st.lastPrinted) {
-                this.out += this.prefix(st, beforeQueue[k], "-") + this.body(beforeText[k], false);
+                this.out.push(this.prefix(st, beforeQueue[k], "-") + this.body(beforeText[k], false));
                 st.lastPrinted = beforeQueue[k];
               }
             }
           }
-          this.out += this.prefix(st, lineNo, ":") + this.body(line, true);
+          this.out.push(this.prefix(st, lineNo, ":") + this.body(line, true));
           st.lastPrinted = lineNo;
           afterRemain = o.after;
           if (o.maxCount >= 0 && st.count >= o.maxCount) {
@@ -583,7 +583,7 @@ class Run {
           }
         }
       } else if (printLines && afterRemain > 0 && !(binary && o.binaryMode === "b")) {
-        this.out += this.prefix(st, lineNo, "-") + this.body(line, false);
+        this.out.push(this.prefix(st, lineNo, "-") + this.body(line, false));
         st.lastPrinted = lineNo;
         afterRemain -= 1;
       }
@@ -608,16 +608,16 @@ class Run {
     if (o.quiet) return;
     if (o.count) {
       if (st.showName) {
-        this.out += this.col.wrap(this.col.fn, st.name) + this.col.wrap(this.col.se, ":");
+        this.out.push(this.col.wrap(this.col.fn, st.name) + this.col.wrap(this.col.se, ":"));
       }
-      this.out += String(st.count) + "\n";
+      this.out.push(String(st.count) + "\n");
     } else if (o.withMatch) {
       if (st.count > 0) {
-        this.out += this.col.wrap(this.col.fn, st.name) + "\n";
+        this.out.push(this.col.wrap(this.col.fn, st.name) + "\n");
       }
     } else if (o.without) {
       if (st.count === 0) {
-        this.out += this.col.wrap(this.col.fn, st.name) + "\n";
+        this.out.push(this.col.wrap(this.col.fn, st.name) + "\n");
       }
     } else if (binary && o.binaryMode === "b" && st.count > 0) {
       this.err += this.prog + ": " + st.name + ": binary file matches\n";
@@ -668,7 +668,7 @@ export fn runGrep(argv: string[], read: () => string, prog: string): Result {
       if (o.quiet && r.any) break;
     }
   }
-  res.out = r.out;
+  res.out = r.out.join("");
   res.err = r.err;
   if (o.quiet && r.any) res.code = 0;
   else if (r.anyErr) res.code = 2;

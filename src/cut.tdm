@@ -169,7 +169,27 @@ export fn parseArgs(argv: string[]): Opts {
     o.files.push(a);
     i += 1;
   }
+  o.ranges = mergeRanges(o.ranges);
   return o;
+}
+
+fn mergeRanges(ranges: Range[]): Range[] {
+  const sorted: Range[] = [];
+  for (const r of ranges) {
+    let at = sorted.length;
+    while (at > 0 && sorted[at - 1].lo > r.lo) at -= 1;
+    sorted.splice(at, 0, r);
+  }
+  const merged: Range[] = [];
+  for (const r of sorted) {
+    if (merged.length > 0 && r.lo <= merged[merged.length - 1].hi + 1) {
+      const last = merged[merged.length - 1];
+      if (r.hi > last.hi) last.hi = r.hi;
+    } else {
+      merged.push(r);
+    }
+  }
+  return merged;
 }
 
 fn inRanges(ranges: Range[], pos: number): boolean {
@@ -180,33 +200,61 @@ fn inRanges(ranges: Range[], pos: number): boolean {
 }
 
 fn cutBytes(line: string, o: Opts): string {
+  const n = line.length;
+  if (n === 0) return "";
   let out = "";
-  for (let i = 0; i < line.length; i++) {
-    let sel = inRanges(o.ranges, i + 1);
-    if (o.complement) sel = !sel;
-    if (sel) out += line.substring(i, i + 1);
+  if (!o.complement) {
+    for (const r of o.ranges) {
+      if (r.lo > n) break;
+      let hi = r.hi;
+      if (hi > n) hi = n;
+      out += line.substring(r.lo - 1, hi);
+    }
+    return out;
   }
+  let next = 1;
+  for (const r of o.ranges) {
+    if (r.lo > n) break;
+    if (r.lo > next) {
+      let upto = r.lo - 1;
+      if (upto > n) upto = n;
+      out += line.substring(next - 1, upto);
+    }
+    if (r.hi + 1 > next) next = r.hi + 1;
+    if (next > n) break;
+  }
+  if (next <= n) out += line.substring(next - 1, n);
   return out;
 }
 
-fn cutFields(line: string, o: Opts): string {
-  if (line.indexOf(o.delim) < 0) {
-    if (o.onlyDelimited) return "";
+fn cutFields(line: string, o: Opts): string | null {
+  let at = line.indexOf(o.delim);
+  if (at < 0) {
+    if (o.onlyDelimited) return null;
     return line;
   }
-  const parts = line.split(o.delim);
+  const sep = o.outDelimSet ? o.outDelim : o.delim;
+  const n = line.length;
+  const lastHi = o.ranges.length > 0 ? o.ranges[o.ranges.length - 1].hi : 0;
   let out = "";
+  let start = 0;
+  let field = 1;
   let picked = 0;
-  for (let i = 0; i < parts.length; i++) {
-    let sel = inRanges(o.ranges, i + 1);
+  while (true) {
+    let cutAt = at;
+    if (cutAt < 0) cutAt = n;
+    let sel = inRanges(o.ranges, field);
     if (o.complement) sel = !sel;
     if (sel) {
-      if (picked > 0) {
-        out += o.outDelimSet ? o.outDelim : o.delim;
-      }
-      out += parts[i];
+      if (picked > 0) out += sep;
+      out += line.substring(start, cutAt);
       picked += 1;
     }
+    if (cutAt >= n) break;
+    if (!o.complement && field >= lastHi) break;
+    start = cutAt + 1;
+    field += 1;
+    at = line.indexOf(o.delim, start);
   }
   return out;
 }
@@ -226,32 +274,28 @@ fn pathErrText(e: any): string {
   return msg;
 }
 
-fn cutText(text: string, o: Opts, out: string[]): void {
+fn cutText(text: string, o: Opts): string {
+  let out = "";
   let pos = 0;
   while (pos < text.length) {
     const nl = text.indexOf("\n", pos);
     let end = nl;
-    let hasNl = true;
-    if (nl < 0) {
-      end = text.length;
-      hasNl = false;
-    }
+    if (nl < 0) end = text.length;
     const line = text.substring(pos, end);
     let skip = false;
     let res = "";
     if (o.mode === "f") {
-      if (line.indexOf(o.delim) < 0 && o.onlyDelimited) {
-        skip = true;
-      } else {
-        res = cutFields(line, o);
-      }
+      const picked = cutFields(line, o);
+      if (picked === null) skip = true;
+      else res = picked;
     } else {
       res = cutBytes(line, o);
     }
-    if (!skip) out.push(res + "\n");
+    if (!skip) out += res + "\n";
     if (nl < 0) break;
     pos = nl + 1;
   }
+  return out;
 }
 
 export fn runCut(argv: string[], read: () => string, prog: string): Result {
@@ -287,6 +331,7 @@ export fn runCut(argv: string[], read: () => string, prog: string): Result {
   else for (const f of o.files) names.push(f);
   let anyErr = false;
   let stdinUsed = false;
+  const outs: string[] = [];
   for (const f of names) {
     let text = "";
     try {
@@ -301,10 +346,9 @@ export fn runCut(argv: string[], read: () => string, prog: string): Result {
       res.err += prog + ": " + f + ": " + pathErrText(e) + "\n";
       continue;
     }
-    const out: string[] = [];
-    cutText(text, o, out);
-    for (const piece of out) res.out += piece;
+    outs.push(cutText(text, o));
   }
+  res.out = outs.join("");
   res.code = anyErr ? 1 : 0;
   return res;
 }
