@@ -91,22 +91,22 @@ file, or an output-heavy search; those are called out above.
 (4 cores, Linux x86_64, tandem 4.13.0): `big.txt`, a 104,857,872-byte file from
 `bench/mkcorpus.py`, and `tree`, 780 files over 180 directories 60 deep
 (26,598,925 bytes) from `bench/mktree.py`. Five runs per case, medians, load
-average 1.8 to 2.0 while measuring:
+average 0.7 to 1.1 while measuring:
 
 | case | workload | median ms |
 |------|----------|-----------|
-| `grep -c class` | big | 594 |
-| `grep -cE '^the.*dog'` | big | 1002 |
-| `grep -n class` | big | 705 |
-| `grep -o class` | big | 677 |
-| `wc` | big | 1107 |
-| `head -n 5` | big | 470 |
-| `tail -n 5` | big | 488 |
-| `cut -d ' ' -f1` | big | 1421 |
-| `cut -c1-5` | big | 1361 |
-| `grep -rc class` | tree | 139 |
-| `grep -rl class` | tree | 134 |
-| `grep -rn class` | tree | 137 |
+| `grep -c class` | big | 565 |
+| `grep -cE '^the.*dog'` | big | 998 |
+| `grep -n class` | big | 755 |
+| `grep -o class` | big | 712 |
+| `wc` | big | 1131 |
+| `head -n 5` | big | 514 |
+| `tail -n 5` | big | 528 |
+| `cut -d ' ' -f1` | big | 1097 |
+| `cut -c1-5` | big | 861 |
+| `grep -rc class` | tree | 87 |
+| `grep -rl class` | tree | 77 |
+| `grep -rn class` | tree | 107 |
 
 The last three finish inside 140 ms, so they are path-walk bound rather than
 read bound. `grep -n` and `cut` used to append one line at a time to a class
