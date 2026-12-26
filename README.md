@@ -72,6 +72,8 @@ tests/compat-sort.tdm the GNU differential suite for sort
 tests/pattern.tdm  the pattern engine on its own
 bench/bench.sh     grep against GNU grep on the same bytes, load-gated, ABBA medians
 bench/mkcorpus.py  the deterministic corpus the bench reads
+bench/mktree.py    the deterministic deep tree the command timings read
+bench/commands.sh  every applet's wall time against the two-second bar
 ```
 
 ## Build and test
@@ -100,6 +102,36 @@ Ratio is spoke's median time over GNU's: above 1.0 is slower. Both tools are at
 the memory-bandwidth floor of a cached read here, so the number to read is that
 spoke is not behind on these shapes. It does not measure a cold file, a huge
 file, or an output-heavy search; those are called out above.
+
+## Every command under two seconds
+
+`bench/commands.sh` times every applet on two real workloads on beasted
+(4 cores, Linux x86_64, tandem 4.13.0): `big.txt`, a 104,857,872-byte file from
+`bench/mkcorpus.py`, and `tree`, 780 files over 180 directories 60 deep
+(26,598,925 bytes) from `bench/mktree.py`. Five runs per case, medians, load
+average 0.7 to 1.1 while measuring:
+
+| case | workload | median ms |
+|------|----------|-----------|
+| `grep -c class` | big | 565 |
+| `grep -cE '^the.*dog'` | big | 998 |
+| `grep -n class` | big | 755 |
+| `grep -o class` | big | 712 |
+| `wc` | big | 1131 |
+| `head -n 5` | big | 514 |
+| `tail -n 5` | big | 528 |
+| `cut -d ' ' -f1` | big | 1097 |
+| `cut -c1-5` | big | 861 |
+| `grep -rc class` | tree | 87 |
+| `grep -rl class` | tree | 77 |
+| `grep -rn class` | tree | 107 |
+
+The last three finish inside 140 ms, so they are path-walk bound rather than
+read bound. `grep -n` and `cut` used to append one line at a time to a class
+field, which copies the whole prefix on every line; they now collect parts and
+join once (`grep`) or append into a local string (`cut`), and `cut` copies the
+selected spans of a line in one pass and stops scanning fields at the last
+requested one.
 
 ## Known differences
 

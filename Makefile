@@ -2,7 +2,7 @@ TANDEM ?= tandem
 
 all: bin/spoke
 
-bin/spoke: src/main.tdm src/grep.tdm src/pattern.tdm
+bin/spoke: $(wildcard src/*.tdm)
 	@mkdir -p bin
 	$(TANDEM) build src/main.tdm -o bin/spoke
 
