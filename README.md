@@ -47,7 +47,13 @@ status. `tests/compat-tr.tdm` holds 44 differential cases.
 and GNU's last-resort comparison rules. `tests/compat-sort.tdm` holds 63
 differential cases.
 
-The next tiers (`find`, `xargs`, `tee`) follow the same shape.
+`find` has landed: pathless default `.`, `-name`, `-iname`, `-path`, `-ipath`,
+glob wildcards with classes, `-type`, `-maxdepth`, `-mindepth`, `-empty`,
+`-prune`, `-print`, `-print0`, `-a`/`-o`/`!`/parentheses, implicit `-a`, default
+`-print`, missing-path diagnostics and exit status 1.
+`tests/compat-find.tdm` holds 48 differential cases.
+
+The next tiers (`xargs`, `tee`) follow the same shape.
 
 ## Layout
 
@@ -69,6 +75,8 @@ src/uniq.tdm       the adjacent-line filter
 tests/compat-uniq.tdm the GNU differential suite for uniq
 src/sort.tdm       the line sorter
 tests/compat-sort.tdm the GNU differential suite for sort
+src/find.tdm       the directory tree walker
+tests/compat-find.tdm the GNU differential suite for find
 tests/pattern.tdm  the pattern engine on its own
 bench/bench.sh     grep against GNU grep on the same bytes, load-gated, ABBA medians
 bench/mkcorpus.py  the deterministic corpus the bench reads

@@ -1,0 +1,136 @@
+// The differential suite for find: every case runs the real GNU find and
+// spoke's find on the same tree and requires identical stdout and exit status.
+//
+//   tandem run tests/compat-find.tdm
+
+import { runFind } from "../src/find.tdm";
+
+class Dir {
+  name: string;
+  constructor(name: string) { this.name = name; }
+}
+
+class FileFix {
+  name: string;
+  content: string;
+  constructor(name: string, content: string) {
+    this.name = name;
+    this.content = content;
+  }
+}
+
+class LinkFix {
+  name: string;
+  target: string;
+  constructor(name: string, target: string) {
+    this.name = name;
+    this.target = target;
+  }
+}
+
+class Case {
+  name: string;
+  args: string[];
+  constructor(name: string, args: string[]) {
+    this.name = name;
+    this.args = args;
+  }
+}
+
+fn cases(): Case[] {
+  const cs: Case[] = [];
+  const add = (name: string, args: string[]): Case => {
+    const c = new Case(name, args);
+    cs.push(c);
+    return c;
+  };
+  add("all from dot", ["."]);
+  add("no args", []);
+  add("default path with name", ["-name", "*.txt"]);
+  add("type f", [".", "-type", "f"]);
+  add("type d", [".", "-type", "d"]);
+  add("type l", [".", "-type", "l"]);
+  add("name txt", [".", "-name", "*.txt"]);
+  add("iname upper", [".", "-iname", "*.TXT"]);
+  add("name bracket", [".", "-name", "*.[ty]*"]);
+  add("name question", [".", "-name", "?.txt"]);
+  add("path sub", [".", "-path", "./sub/*"]);
+  add("ipath sub", [".", "-ipath", "./SUB/*"]);
+  add("maxdepth 0", [".", "-maxdepth", "0"]);
+  add("maxdepth 1", [".", "-maxdepth", "1"]);
+  add("maxdepth 1 txt", [".", "-maxdepth", "1", "-name", "*.txt"]);
+  add("maxdepth 2 type f", [".", "-maxdepth", "2", "-type", "f"]);
+  add("mindepth 2", [".", "-mindepth", "2"]);
+  add("mindepth 2 type f", [".", "-mindepth", "2", "-type", "f"]);
+  add("mindepth and maxdepth", [".", "-mindepth", "1", "-maxdepth", "2"]);
+  add("prune sub", [".", "-name", "sub", "-prune", "-o", "-name", "*.txt", "-print"]);
+  add("prune without print", [".", "-name", "sub", "-prune"]);
+  add("prune deep", [".", "-path", "./sub/deep", "-prune", "-o", "-type", "f"]);
+  add("empty", [".", "-empty"]);
+  add("not name", [".", "-type", "f", "!", "-name", "*.txt"]);
+  add("not type", [".", "!", "-type", "f"]);
+  add("and explicit", [".", "-type", "f", "-a", "-name", "*.txt"]);
+  add("or files", [".", "-name", "a.txt", "-o", "-name", "x.txt"]);
+  add("or with default print", [".", "-maxdepth", "1", "-name", "a*", "-o", "-name", "e*"]);
+  add("parens", [".", "-maxdepth", "1", "(", "-name", "sub", "-o", "-name", "emptydir", ")"]);
+  add("parens and type", [".", "(", "-name", "sub", "-o", "-name", "emptydir", ")", "-type", "d"]);
+  add("print explicit", [".", "-maxdepth", "1", "-type", "f", "-print"]);
+  add("print zero", [".", "-type", "f", "-print0"]);
+  add("print0 sub", ["sub", "-type", "f", "-print0"]);
+  add("multiple paths", ["sub", "emptydir"]);
+  add("multiple paths type f", [".", "sub", "-type", "f"]);
+  add("sub path", ["sub"]);
+  add("trailing slash path", ["sub/"]);
+  add("true predicate", [".", "-maxdepth", "1", "-true"]);
+  add("false predicate", [".", "-maxdepth", "1", "-false"]);
+  add("missing path", ["nope"]);
+  add("missing then present", ["nope", "emptydir"]);
+  add("unknown predicate", [".", "-bogus"]);
+  add("missing arg", [".", "-name"]);
+  add("unmatched paren", [".", "(", "-name", "a"]);
+  add("only start file", ["a.txt"]);
+  add("only start dir", ["emptydir"]);
+  add("start symlink", ["link.txt"]);
+  add("start symlink type l", ["link.txt", "-type", "l"]);
+  return cs;
+}
+
+let failures = 0;
+let passed = 0;
+
+fn main(): number {
+  const dir = fs.mkdtemp("/tmp/spoke-find-");
+  fs.mkdir(dir + "/sub");
+  fs.mkdir(dir + "/sub/deep");
+  fs.mkdir(dir + "/emptydir");
+  fs.mkdir(dir + "/sub/emptydeep");
+  fs.writeFile(dir + "/a.txt", "hi\n");
+  fs.writeFile(dir + "/empty.txt", "");
+  fs.writeFile(dir + "/b.log", "data\n");
+  fs.writeFile(dir + "/sub/x.txt", "there\n");
+  fs.writeFile(dir + "/sub/b.log", "more\n");
+  fs.writeFile(dir + "/sub/deep/y.txt", "z\n");
+  fs.symlink("a.txt", dir + "/link.txt");
+  os.chdir(dir);
+  const env: Record<string, string> = { LC_ALL: "C", LANG: "C", PATH: "/usr/bin:/bin" };
+  for (const c of cases()) {
+    const gnu = os.spawnSync("/usr/bin/find", c.args, { cwd: dir, env: env, maxBuffer: 0 });
+    const ours = runFind(c.args, () => "", "find");
+    const gnuOut: string = gnu.stdout;
+    const gnuCode: number = gnu.status === null ? 99 : gnu.status;
+    if (gnuOut === ours.out && gnuCode === ours.code) {
+      passed += 1;
+    } else {
+      failures += 1;
+      println("FAIL " + c.name);
+      println("  args: " + c.args.join(" "));
+      println("  gnu  (" + gnuCode + "): " + JSON.stringify(gnuOut.substring(0, 500)));
+      println("  spoke(" + ours.code + "): " + JSON.stringify(ours.out.substring(0, 500)));
+    }
+  }
+  fs.rm(dir, { recursive: true, force: true });
+  println("compat-find: " + passed + " passed, " + failures + " failed");
+  return failures === 0 ? 0 : 1;
+}
+
+process.exit(main());
