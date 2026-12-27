@@ -553,7 +553,7 @@ export fn textEscape(raw: string): string {
   while (i < raw.length) {
     const c = raw.substring(i, i + 1);
     if (c !== "\\") { out += c; i += 1; continue; }
-    if (i + 1 >= raw.length) { out += "\\"; i += 1; continue; }
+    if (i + 1 >= raw.length) { i += 1; continue; }
     const e = raw.substring(i + 1, i + 2);
     if (e === "n") { out += "\n"; i += 2; continue; }
     if (e === "t") { out += "\t"; i += 2; continue; }
@@ -660,6 +660,12 @@ export class Command {
   blockEnd: number = -1;
   target: number = -1;
   label: string = "";
+  hasText: boolean = true;
+}
+
+class TextResult {
+  text: string = "";
+  none: boolean = false;
 }
 
 class Parser {
@@ -823,14 +829,19 @@ class Parser {
     return compileRegex(raw, this.extended, fold, multiline);
   }
 
-  parseText(): string {
+  parseText(): TextResult {
     this.skipWs();
     if (this.pos >= this.s.length || this.peek() === "\n") {
       throw new Error("expected \\ after 'a', 'c' or 'i'");
     }
     if (this.peek() === "\\") {
       this.pos += 1;
-      if (this.pos < this.s.length && this.peek() === "\n") this.pos += 1;
+      if (this.pos >= this.s.length) {
+        const tr = new TextResult();
+        tr.none = true;
+        return tr;
+      }
+      if (this.peek() === "\n") this.pos += 1;
     }
     let raw = "";
     while (true) {
@@ -859,7 +870,9 @@ class Parser {
       if (this.pos < this.s.length && this.peek() === "\n") this.pos += 1;
       break;
     }
-    return textEscape(raw);
+    const tr = new TextResult();
+    tr.text = textEscape(raw);
+    return tr;
   }
 
   parseFilename(): string {
@@ -1042,7 +1055,9 @@ class Parser {
       } else if (ch === "y") {
         cmd.ymap = this.parseY();
       } else if (ch === "a" || ch === "i" || ch === "c") {
-        cmd.text = this.parseText();
+        const tr = this.parseText();
+        cmd.text = tr.text;
+        cmd.hasText = !tr.none;
       } else if (ch === "r" || ch === "R" || ch === "w" || ch === "W") {
         if (this.sandbox) throw new Error("e/r/w commands disabled in sandbox mode");
         cmd.text = this.parseFilename();
@@ -1244,6 +1259,11 @@ class Engine {
   rangeStart: number[] = [];
   rangeEnd: number[] = [];
   currentFile: string = "";
+  wNames: string[] = [];
+  wMissing: boolean[] = [];
+  rNames: string[] = [];
+  rData: string[] = [];
+  rPos: number[] = [];
 
   constructor(opts: SedOpts, cmds: Command[], prog: string) {
     this.opts = opts;
@@ -1498,6 +1518,8 @@ class Engine {
         this.rangeStart[pc] = lineNo;
         if (cmd.a2.kind === "line") {
           if (lineNo >= cmd.a2.num) this.rangeActive[pc] = false;
+        } else if (cmd.a2.kind === "last") {
+          if (isLast) this.rangeActive[pc] = false;
         } else if (cmd.a2.kind === "plus") {
           this.rangeEnd[pc] = lineNo + cmd.a2.num;
           if (this.rangeEnd[pc] <= lineNo) this.rangeActive[pc] = false;
@@ -1519,6 +1541,8 @@ class Engine {
       matched = true;
       if (cmd.a2.kind === "line") {
         if (lineNo >= cmd.a2.num) this.rangeActive[pc] = false;
+      } else if (cmd.a2.kind === "last") {
+        if (isLast) this.rangeActive[pc] = false;
       } else if (cmd.a2.kind === "plus" || cmd.a2.kind === "tilde") {
         if (lineNo >= this.rangeEnd[pc]) this.rangeActive[pc] = false;
       } else if (cmd.a2.kind === "regex") {
@@ -1591,6 +1615,89 @@ class Engine {
     for (const p of parts) this.sink.emit(p, true);
   }
 
+  addWFile(name: string): boolean {
+    for (const n of this.wNames) if (n === name) return true;
+    try {
+      fs.writeFile(name, "");
+    } catch (e) {
+      this.err += this.prog + ": couldn't open file " + name + ": " + pathErrText(e) + "\n";
+      this.exitStatus = 4;
+      return false;
+    }
+    this.wNames.push(name);
+    this.wMissing.push(false);
+    return true;
+  }
+
+  compileW(): boolean {
+    for (const cmd of this.cmds) {
+      if (cmd.cmd === "w" || cmd.cmd === "W") {
+        if (!this.addWFile(cmd.text)) return false;
+      } else if (cmd.cmd === "s" && cmd.sub !== null && cmd.sub.writeFile !== "") {
+        if (!this.addWFile(cmd.sub.writeFile)) return false;
+      }
+    }
+    return true;
+  }
+
+  writeW(name: string, text: string, nl: boolean): void {
+    let idx = -1;
+    for (let i = 0; i < this.wNames.length; i++) if (this.wNames[i] === name) idx = i;
+    if (idx < 0) return;
+    let chunk = "";
+    if (this.wMissing[idx]) {
+      chunk += this.sep;
+      this.wMissing[idx] = false;
+    }
+    chunk += text;
+    if (nl) {
+      chunk += this.sep;
+      this.wMissing[idx] = false;
+    } else {
+      this.wMissing[idx] = true;
+    }
+    try {
+      fs.appendFile(name, chunk);
+    } catch (e) {
+      this.err += this.prog + ": couldn't write file " + name + ": " + pathErrText(e) + "\n";
+      this.exitStatus = 4;
+    }
+  }
+
+  flushAppend(): void {
+    if (this.appendBuf.length > 0) {
+      this.sink.raw(this.appendBuf);
+      this.appendBuf = "";
+    }
+  }
+
+  readRLine(name: string): string {
+    let idx = -1;
+    for (let i = 0; i < this.rNames.length; i++) if (this.rNames[i] === name) idx = i;
+    if (idx < 0) {
+      let data = "";
+      try {
+        data = fs.readFile(name);
+      } catch (e) {
+        data = "";
+      }
+      this.rNames.push(name);
+      this.rData.push(data);
+      this.rPos.push(0);
+      idx = this.rNames.length - 1;
+    }
+    const data = this.rData[idx];
+    const pos = this.rPos[idx];
+    if (pos >= data.length) return "";
+    const sepIdx = data.indexOf(this.sep, pos);
+    if (sepIdx < 0) {
+      this.rPos[idx] = data.length;
+      return data.substring(pos);
+    }
+    this.rPos[idx] = sepIdx + this.sep.length;
+    return data.substring(pos, sepIdx + this.sep.length);
+  }
+
   // runRecords executes the program over one stream of records. When
   // separateFile is true, n/N at end of stream end this file rather than the
   // whole run.
@@ -1642,6 +1749,7 @@ class Engine {
               this.pat = sr.text;
               this.subFlag = true;
               if (spec.print) this.sink.emit(this.pat, this.chomped);
+              if (spec.writeFile !== "") this.writeW(spec.writeFile, this.pat, this.chomped);
             }
           }
           pc += 1;
@@ -1680,6 +1788,7 @@ class Engine {
         }
         if (ch === "n") {
           if (!this.opts.quiet) this.sink.emit(this.pat, this.chomped);
+          this.flushAppend();
           if (idx >= total) {
             deleted = true;
             break;
@@ -1697,9 +1806,11 @@ class Engine {
         if (ch === "N") {
           if (idx >= total) {
             if (!this.opts.quiet) this.sink.emit(this.pat, this.chomped);
+            this.flushAppend();
             deleted = true;
             break;
           }
+          this.flushAppend();
           const next = records[idx];
           idx += 1;
           this.lineNumber += 1;
@@ -1711,6 +1822,7 @@ class Engine {
         }
         if (ch === "q") {
           if (!this.opts.quiet) this.sink.emit(this.pat, true);
+          this.flushAppend();
           if (this.exitStatus === 0) this.exitStatus = cmd.num & 255;
           this.quit = true;
           return;
@@ -1741,11 +1853,64 @@ class Engine {
           pc += 1;
           continue;
         }
+        if (ch === "a") {
+          if (cmd.hasText) this.appendBuf += cmd.text + "\n";
+          pc += 1;
+          continue;
+        }
+        if (ch === "i") {
+          if (cmd.hasText) this.sink.emit(cmd.text, true);
+          pc += 1;
+          continue;
+        }
+        if (ch === "c") {
+          let emitText = cmd.hasText;
+          if (cmd.a2 !== null) {
+            if (cmd.a1 !== null && cmd.a1.kind === "line" && cmd.a1.num === 0) {
+              if (!this.rangeDone[pc]) emitText = false;
+            } else if (this.rangeActive[pc]) {
+              emitText = false;
+            }
+          }
+          if (emitText) this.sink.emit(cmd.text, true);
+          deleted = true;
+          break;
+        }
+        if (ch === "r") {
+          let data = "";
+          try {
+            data = fs.readFile(cmd.text);
+          } catch (e) {
+            data = "";
+          }
+          if (data.length > 0) this.appendBuf += data;
+          pc += 1;
+          continue;
+        }
+        if (ch === "R") {
+          const line = this.readRLine(cmd.text);
+          if (line.length > 0) this.appendBuf += line;
+          pc += 1;
+          continue;
+        }
+        if (ch === "w") {
+          this.writeW(cmd.text, this.pat, this.chomped);
+          pc += 1;
+          continue;
+        }
+        if (ch === "W") {
+          const nl = this.pat.indexOf(this.sep);
+          if (nl >= 0) this.writeW(cmd.text, this.pat.substring(0, nl), true);
+          else this.writeW(cmd.text, this.pat, this.chomped);
+          pc += 1;
+          continue;
+        }
         pc += 1;
       }
       if (this.quit) return;
       if (restart) continue;
       if (!deleted && !this.opts.quiet) this.sink.emit(this.pat, this.chomped);
+      this.flushAppend();
     }
   }
 
@@ -1780,6 +1945,11 @@ class Engine {
 
   run(read: () => string): Result {
     const res = new Result();
+    if (!this.compileW()) {
+      res.err = this.err;
+      res.code = this.exitStatus;
+      return res;
+    }
     let stdinUsed = false;
     const stdinOnce = (): string => {
       if (stdinUsed) return "";
