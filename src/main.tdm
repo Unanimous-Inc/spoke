@@ -13,6 +13,7 @@ import { runFind } from "./find.tdm";
 import { runXargs } from "./xargs.tdm";
 import { runTee } from "./tee.tdm";
 import { runSed } from "./sed.tdm";
+import { runOd } from "./od.tdm";
 
 fn basename(p: string): string {
   const i = p.lastIndexOf("/");
@@ -27,6 +28,16 @@ fn readStdin(): string {
     s += chunk;
   }
   return s;
+}
+
+fn readStdinBytes(): number[] {
+  const out: number[] = [];
+  while (true) {
+    const chunk = fs.readBytes(0, 65536);
+    if (chunk.length === 0) break;
+    for (const b of chunk) out.push(b);
+  }
+  return out;
 }
 
 class Applet {
@@ -51,7 +62,8 @@ const applets: Applet[] = [
   new Applet("find", "search for files in a directory hierarchy"),
   new Applet("xargs", "build and execute command lines from standard input"),
   new Applet("tee", "read from standard input and write to standard output and files"),
-  new Applet("sed", "stream editor for filtering and transforming text"), ];
+  new Applet("sed", "stream editor for filtering and transforming text"),
+  new Applet("od", "dump files in octal and other formats"), ];
 
 fn findApplet(name: string): Applet | null {
   for (const a of applets) if (a.name === name) return a;
@@ -71,6 +83,7 @@ fn runApplet(name: string, args: string[], stdin: () => string): Result {
   if (name === "xargs") return runXargs(args, stdin, name);
   if (name === "tee") return runTee(args, stdin, name);
   if (name === "sed") return runSed(args, stdin, name);
+  if (name === "od") return runOd(args, readStdinBytes, name);
   const r = new Result();
   r.err = name + ": no such applet\n";
   r.code = 127;
