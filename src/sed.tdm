@@ -3,6 +3,7 @@
 // RegExp the rest of spoke uses, fed a translated BRE or ERE.
 
 import { Result } from "./grep.tdm";
+import { posixClasses } from "./pattern.tdm";
 
 export class ScriptSource {
   isFile: boolean = false;
@@ -197,6 +198,938 @@ export fn usageText(): string {
     "      --version  output version information and exit\n";
 }
 
+// ---------------------------------------------------------------------------
+// Patterns, replacements and text escapes
+// ---------------------------------------------------------------------------
+
+export class RegexInfo {
+  re: any = null;
+  literal: boolean = false;
+  lit: string = "";
+  fold: boolean = false;
+  multiline: boolean = false;
+  groups: number = 0;
+  empty: boolean = false;
+  raw: string = "";
+}
+
+fn hexVal(c: string): number {
+  const code = c.charCodeAt(0);
+  if (code >= 48 && code <= 57) return code - 48;
+  if (code >= 65 && code <= 70) return code - 55;
+  if (code >= 97 && code <= 102) return code - 87;
+  return -1;
+}
+
+fn isRegexMeta(c: string): boolean {
+  return c === "." || c === "*" || c === "+" || c === "?" || c === "(" || c === ")" || c === "[" || c === "]" || c === "{" || c === "}" || c === "|" || c === "^" || c === "$" || c === "\\";
+}
+
+fn escapeLiteral(c: string): string {
+  if (isRegexMeta(c)) return "\\" + c;
+  return c;
+}
+
+fn hasRegexMeta(expr: string): boolean {
+  for (let i = 0; i < expr.length; i++) {
+    if (isRegexMeta(expr.substring(i, i + 1))) return true;
+  }
+  return false;
+}
+
+fn countGroups(expr: string): number {
+  let n = 0;
+  let i = 0;
+  let inClass = false;
+  while (i < expr.length) {
+    const c = expr.substring(i, i + 1);
+    if (c === "\\") { i += 2; continue; }
+    if (inClass) {
+      if (c === "]") inClass = false;
+      i += 1;
+      continue;
+    }
+    if (c === "[") { inClass = true; i += 1; continue; }
+    if (c === "(") n += 1;
+    i += 1;
+  }
+  return n;
+}
+
+// sedPatternToRegex translates a sed BRE or ERE into the JS-style expression
+// the engine reads, resolving GNU's character escapes and POSIX classes.
+export fn sedPatternToRegex(raw: string, extended: boolean): string {
+  let out = "";
+  let i = 0;
+  while (i < raw.length) {
+    const c = raw.substring(i, i + 1);
+    if (c === "\\") {
+      if (i + 1 >= raw.length) throw new Error("trailing backslash");
+      const e = raw.substring(i + 1, i + 2);
+      if (e === "n") { out += "\n"; i += 2; continue; }
+      if (e === "t") { out += "\t"; i += 2; continue; }
+      if (e === "r") { out += "\r"; i += 2; continue; }
+      if (e === "f") { out += "\f"; i += 2; continue; }
+      if (e === "v") { out += "\v"; i += 2; continue; }
+      if (e === "a") { out += "\u0007"; i += 2; continue; }
+      if (e === "x") {
+        let j = i + 2;
+        let val = 0;
+        let n = 0;
+        while (j < raw.length && n < 2) {
+          const h = hexVal(raw.substring(j, j + 1));
+          if (h < 0) break;
+          val = val * 16 + h;
+          j += 1;
+          n += 1;
+        }
+        if (n === 0) { out += "x"; i += 2; continue; }
+        out += escapeLiteral(String.fromCharCode(val));
+        i = j;
+        continue;
+      }
+      if (e === "o") {
+        let j = i + 2;
+        let val = 0;
+        let n = 0;
+        while (j < raw.length && n < 3) {
+          const d = raw.charCodeAt(j);
+          if (d < 48 || d > 55) break;
+          val = val * 8 + (d - 48);
+          j += 1;
+          n += 1;
+        }
+        if (n === 0) { out += "o"; i += 2; continue; }
+        out += escapeLiteral(String.fromCharCode(val & 255));
+        i = j;
+        continue;
+      }
+      if (e === "d") {
+        let j = i + 2;
+        let val = 0;
+        let n = 0;
+        while (j < raw.length && n < 3) {
+          const d = raw.charCodeAt(j);
+          if (d < 48 || d > 57) break;
+          val = val * 10 + (d - 48);
+          j += 1;
+          n += 1;
+        }
+        if (n === 0) { out += "d"; i += 2; continue; }
+        out += escapeLiteral(String.fromCharCode(val & 255));
+        i = j;
+        continue;
+      }
+      if (e === "c") {
+        if (i + 2 >= raw.length) throw new Error("incomplete \\c escape");
+        const ch = raw.charCodeAt(i + 2);
+        out += escapeLiteral(String.fromCharCode(ch & 31));
+        i += 3;
+        continue;
+      }
+      if (e === "b" || e === "B" || e === "w" || e === "W" || e === "s" || e === "S") {
+        out += "\\" + e;
+        i += 2;
+        continue;
+      }
+      if (e >= "1" && e <= "9") {
+        out += "\\" + e;
+        i += 2;
+        continue;
+      }
+      if (e === "<" || e === ">") { out += "\\b"; i += 2; continue; }
+      if (e === "`") { out += "^"; i += 2; continue; }
+      if (e === "'") { out += "$"; i += 2; continue; }
+      if (e === "." || e === "*" || e === "[" || e === "]" || e === "^" || e === "$" || e === "\\") {
+        out += "\\" + e;
+        i += 2;
+        continue;
+      }
+      if (e === "(" || e === ")" || e === "{" || e === "}" || e === "|" || e === "+" || e === "?") {
+        if (extended) out += "\\" + e;
+        else out += e;
+        i += 2;
+        continue;
+      }
+      out += escapeLiteral(e);
+      i += 2;
+      continue;
+    }
+    if (c === "[") {
+      let j = i + 1;
+      if (j < raw.length && raw.substring(j, j + 1) === "^") j += 1;
+      if (j < raw.length && raw.substring(j, j + 1) === "]") j += 1;
+      while (j < raw.length) {
+        const d = raw.substring(j, j + 1);
+        if (d === "[" && j + 1 < raw.length && raw.substring(j + 1, j + 2) === ":") {
+          const end = raw.indexOf(":]", j + 2);
+          if (end >= 0) { j = end + 2; continue; }
+        }
+        if (d === "]") break;
+        j += 1;
+      }
+      if (j >= raw.length) throw new Error("unmatched [");
+      out += raw.substring(i, j + 1);
+      i = j + 1;
+      continue;
+    }
+    if (!extended && (c === "(" || c === ")" || c === "{" || c === "}" || c === "|" || c === "+" || c === "?")) {
+      out += "\\" + c;
+      i += 1;
+      continue;
+    }
+    out += c;
+    i += 1;
+  }
+  return posixClasses(out);
+}
+
+export fn compileRegex(raw: string, extended: boolean, fold: boolean, multiline: boolean): RegexInfo {
+  const info = new RegexInfo();
+  info.fold = fold;
+  info.multiline = multiline;
+  info.raw = raw;
+  if (raw.length === 0) {
+    info.empty = true;
+    return info;
+  }
+  const expr = sedPatternToRegex(raw, extended);
+  info.groups = countGroups(expr);
+  if (!hasRegexMeta(expr)) {
+    info.literal = true;
+    info.lit = expr;
+    return info;
+  }
+  let flags = "g";
+  if (fold) flags += "i";
+  if (multiline) flags += "m";
+  else flags += "s";
+  try {
+    info.re = new RegExp(expr, flags);
+  } catch (e) {
+    throw new Error("invalid regular expression: " + e.message);
+  }
+  return info;
+}
+
+export class ReplPart {
+  kind: string = "";
+  text: string = "";
+  num: number = 0;
+  caseOp: string = "";
+}
+
+fn parseReplacement(raw: string, groups: number, checkGroups: boolean): ReplPart[] {
+  const parts: ReplPart[] = [];
+  let lit = "";
+  const flushLit = (): void => {
+    if (lit.length > 0) {
+      const p = new ReplPart();
+      p.kind = "lit";
+      p.text = lit;
+      parts.push(p);
+      lit = "";
+    }
+  };
+  let i = 0;
+  while (i < raw.length) {
+    const c = raw.substring(i, i + 1);
+    if (c === "&") {
+      flushLit();
+      const p = new ReplPart();
+      p.kind = "whole";
+      parts.push(p);
+      i += 1;
+      continue;
+    }
+    if (c === "\\") {
+      if (i + 1 >= raw.length) { lit += "\\"; i += 1; continue; }
+      const e = raw.substring(i + 1, i + 2);
+      if (e >= "1" && e <= "9") {
+        const n = Number(e);
+        if (checkGroups && n > groups) throw new Error("invalid reference \\" + e + " on 's' command's RHS");
+        flushLit();
+        const p = new ReplPart();
+        p.kind = "group";
+        p.num = n;
+        parts.push(p);
+        i += 2;
+        continue;
+      }
+      if (e === "0") {
+        flushLit();
+        const p = new ReplPart();
+        p.kind = "whole";
+        parts.push(p);
+        i += 2;
+        continue;
+      }
+      if (e === "u" || e === "l" || e === "U" || e === "L" || e === "E") {
+        flushLit();
+        const p = new ReplPart();
+        p.kind = "case";
+        p.caseOp = e;
+        parts.push(p);
+        i += 2;
+        continue;
+      }
+      if (e === "n") { lit += "\n"; i += 2; continue; }
+      if (e === "t") { lit += "\t"; i += 2; continue; }
+      if (e === "r") { lit += "\r"; i += 2; continue; }
+      if (e === "f") { lit += "\f"; i += 2; continue; }
+      if (e === "v") { lit += "\v"; i += 2; continue; }
+      if (e === "a") { lit += "\u0007"; i += 2; continue; }
+      if (e === "x") {
+        let j = i + 2;
+        let val = 0;
+        let n = 0;
+        while (j < raw.length && n < 2) {
+          const h = hexVal(raw.substring(j, j + 1));
+          if (h < 0) break;
+          val = val * 16 + h;
+          j += 1;
+          n += 1;
+        }
+        if (n === 0) { lit += "x"; i += 2; continue; }
+        lit += String.fromCharCode(val);
+        i = j;
+        continue;
+      }
+      if (e === "o") {
+        let j = i + 2;
+        let val = 0;
+        let n = 0;
+        while (j < raw.length && n < 3) {
+          const d = raw.charCodeAt(j);
+          if (d < 48 || d > 55) break;
+          val = val * 8 + (d - 48);
+          j += 1;
+          n += 1;
+        }
+        if (n === 0) { lit += "o"; i += 2; continue; }
+        lit += String.fromCharCode(val & 255);
+        i = j;
+        continue;
+      }
+      if (e === "d") {
+        let j = i + 2;
+        let val = 0;
+        let n = 0;
+        while (j < raw.length && n < 3) {
+          const d = raw.charCodeAt(j);
+          if (d < 48 || d > 57) break;
+          val = val * 10 + (d - 48);
+          j += 1;
+          n += 1;
+        }
+        if (n === 0) { lit += "d"; i += 2; continue; }
+        lit += String.fromCharCode(val & 255);
+        i = j;
+        continue;
+      }
+      if (e === "c") {
+        if (i + 2 >= raw.length) { lit += "c"; i += 2; continue; }
+        const ch = raw.charCodeAt(i + 2);
+        lit += String.fromCharCode(ch & 31);
+        i += 3;
+        continue;
+      }
+      if (e === "\\") { lit += "\\"; i += 2; continue; }
+      if (e === "&") { lit += "&"; i += 2; continue; }
+      lit += e;
+      i += 2;
+      continue;
+    }
+    lit += c;
+    i += 1;
+  }
+  flushLit();
+  return parts;
+}
+
+export fn textEscape(raw: string): string {
+  let out = "";
+  let i = 0;
+  while (i < raw.length) {
+    const c = raw.substring(i, i + 1);
+    if (c !== "\\") { out += c; i += 1; continue; }
+    if (i + 1 >= raw.length) { out += "\\"; i += 1; continue; }
+    const e = raw.substring(i + 1, i + 2);
+    if (e === "n") { out += "\n"; i += 2; continue; }
+    if (e === "t") { out += "\t"; i += 2; continue; }
+    if (e === "r") { out += "\r"; i += 2; continue; }
+    if (e === "f") { out += "\f"; i += 2; continue; }
+    if (e === "v") { out += "\v"; i += 2; continue; }
+    if (e === "a") { out += "\u0007"; i += 2; continue; }
+    if (e === "x") {
+      let j = i + 2;
+      let val = 0;
+      let n = 0;
+      while (j < raw.length && n < 2) {
+        const h = hexVal(raw.substring(j, j + 1));
+        if (h < 0) break;
+        val = val * 16 + h;
+        j += 1;
+        n += 1;
+      }
+      if (n === 0) { out += "x"; i += 2; continue; }
+      out += String.fromCharCode(val);
+      i = j;
+      continue;
+    }
+    if (e === "o") {
+      let j = i + 2;
+      let val = 0;
+      let n = 0;
+      while (j < raw.length && n < 3) {
+        const d = raw.charCodeAt(j);
+        if (d < 48 || d > 55) break;
+        val = val * 8 + (d - 48);
+        j += 1;
+        n += 1;
+      }
+      if (n === 0) { out += "o"; i += 2; continue; }
+      out += String.fromCharCode(val & 255);
+      i = j;
+      continue;
+    }
+    if (e === "d") {
+      let j = i + 2;
+      let val = 0;
+      let n = 0;
+      while (j < raw.length && n < 3) {
+        const d = raw.charCodeAt(j);
+        if (d < 48 || d > 57) break;
+        val = val * 10 + (d - 48);
+        j += 1;
+        n += 1;
+      }
+      if (n === 0) { out += "d"; i += 2; continue; }
+      out += String.fromCharCode(val & 255);
+      i = j;
+      continue;
+    }
+    if (e === "c") {
+      if (i + 2 >= raw.length) { out += "c"; i += 2; continue; }
+      const ch = raw.charCodeAt(i + 2);
+      out += String.fromCharCode(ch & 31);
+      i += 3;
+      continue;
+    }
+    if (e === "\\") { out += "\\"; i += 2; continue; }
+    out += e;
+    i += 2;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Script model and parser
+// ---------------------------------------------------------------------------
+
+export class Address {
+  kind: string = "";
+  num: number = 0;
+  step: number = 0;
+  info: RegexInfo | null = null;
+  constructor(kind: string) {
+    this.kind = kind;
+  }
+}
+
+export class SubSpec {
+  info: RegexInfo | null = null;
+  repl: ReplPart[] = [];
+  global: boolean = false;
+  print: boolean = false;
+  nth: number = 0;
+  writeFile: string = "";
+  eval: boolean = false;
+  emptyPattern: boolean = false;
+}
+
+export class Command {
+  a1: Address | null = null;
+  a2: Address | null = null;
+  negate: boolean = false;
+  cmd: string = "";
+  text: string = "";
+  num: number = -1;
+  sub: SubSpec | null = null;
+  ymap: number[] = [];
+  blockEnd: number = -1;
+  target: number = -1;
+  label: string = "";
+}
+
+class Parser {
+  s: string = "";
+  pos: number = 0;
+  extended: boolean = false;
+  sandbox: boolean = false;
+  cmds: Command[] = [];
+  blocks: number[] = [];
+  labels: string[] = [];
+  labelPos: number[] = [];
+  errCode: number = 1;
+
+  constructor(s: string, extended: boolean, sandbox: boolean) {
+    this.s = s;
+    this.extended = extended;
+    this.sandbox = sandbox;
+  }
+
+  peek(): string {
+    return this.pos < this.s.length ? this.s.substring(this.pos, this.pos + 1) : "";
+  }
+
+  at(off: number): string {
+    const k = this.pos + off;
+    return k < this.s.length ? this.s.substring(k, k + 1) : "";
+  }
+
+  skipWs(): void {
+    while (this.pos < this.s.length) {
+      const c = this.s.substring(this.pos, this.pos + 1);
+      if (c === " " || c === "\t") this.pos += 1;
+      else break;
+    }
+  }
+
+  skipSep(): void {
+    while (this.pos < this.s.length) {
+      const c = this.s.substring(this.pos, this.pos + 1);
+      if (c === " " || c === "\t" || c === "\n" || c === ";") this.pos += 1;
+      else break;
+    }
+  }
+
+  skipLine(): void {
+    while (this.pos < this.s.length && this.s.substring(this.pos, this.pos + 1) !== "\n") this.pos += 1;
+  }
+
+  endOfCmd(): void {
+    this.skipWs();
+    const n = this.peek();
+    if (n !== "" && n !== ";" && n !== "\n" && n !== "}" && n !== "#") {
+      throw new Error("extra characters after command");
+    }
+  }
+
+  readDelimited(delim: string, what: string): string {
+    let raw = "";
+    while (this.pos < this.s.length) {
+      const c = this.s.substring(this.pos, this.pos + 1);
+      if (c === "\\") {
+        if (this.pos + 1 >= this.s.length) {
+          raw += "\\";
+          this.pos += 1;
+          break;
+        }
+        raw += c + this.s.substring(this.pos + 1, this.pos + 2);
+        this.pos += 2;
+        continue;
+      }
+      if (c === delim) {
+        this.pos += 1;
+        return raw;
+      }
+      raw += c;
+      this.pos += 1;
+    }
+    throw new Error("unterminated " + what);
+  }
+
+  parseAddress(second: boolean): Address | null {
+    const c = this.peek();
+    if (c === "") return null;
+    if (c === "$") {
+      this.pos += 1;
+      return new Address("last");
+    }
+    if (c === "/") {
+      this.pos += 1;
+      const raw = this.readDelimited("/", "address regex");
+      const a = new Address("regex");
+      a.info = this.addressRegex(raw);
+      return a;
+    }
+    if (c === "\\") {
+      const d = this.at(1);
+      if (d === "" || d === "\n") throw new Error("unterminated address regex");
+      this.pos += 2;
+      const raw = this.readDelimited(d, "address regex");
+      const a = new Address("regex");
+      a.info = this.addressRegex(raw);
+      return a;
+    }
+    if (c >= "0" && c <= "9") {
+      let num = 0;
+      while (this.pos < this.s.length) {
+        const d = this.s.substring(this.pos, this.pos + 1);
+        if (d < "0" || d > "9") break;
+        num = num * 10 + (d.charCodeAt(0) - 48);
+        this.pos += 1;
+      }
+      if (!second && this.peek() === "~") {
+        this.pos += 1;
+        let step = 0;
+        let any = false;
+        while (this.pos < this.s.length) {
+          const d = this.s.substring(this.pos, this.pos + 1);
+          if (d < "0" || d > "9") break;
+          step = step * 10 + (d.charCodeAt(0) - 48);
+          any = true;
+          this.pos += 1;
+        }
+        if (!any) throw new Error("expected number after '~'");
+        const a = new Address("step");
+        a.num = num;
+        a.step = step;
+        return a;
+      }
+      const a = new Address("line");
+      a.num = num;
+      return a;
+    }
+    if (second && (c === "+" || c === "~")) {
+      this.pos += 1;
+      let num = 0;
+      let any = false;
+      while (this.pos < this.s.length) {
+        const d = this.s.substring(this.pos, this.pos + 1);
+        if (d < "0" || d > "9") break;
+        num = num * 10 + (d.charCodeAt(0) - 48);
+        any = true;
+        this.pos += 1;
+      }
+      if (!any) throw new Error("expected number after '" + c + "'");
+      const a = new Address(c === "+" ? "plus" : "tilde");
+      a.num = num;
+      return a;
+    }
+    return null;
+  }
+
+  addressRegex(raw: string): RegexInfo {
+    let fold = false;
+    let multiline = false;
+    while (this.pos < this.s.length) {
+      const c = this.peek();
+      if (c === "I") { fold = true; this.pos += 1; }
+      else if (c === "M") { multiline = true; this.pos += 1; }
+      else break;
+    }
+    return compileRegex(raw, this.extended, fold, multiline);
+  }
+
+  parseText(): string {
+    this.skipWs();
+    if (this.pos >= this.s.length || this.peek() === "\n") {
+      throw new Error("expected \\ after 'a', 'c' or 'i'");
+    }
+    if (this.peek() === "\\") {
+      this.pos += 1;
+      if (this.pos < this.s.length && this.peek() === "\n") this.pos += 1;
+    }
+    let raw = "";
+    while (true) {
+      let line = "";
+      while (this.pos < this.s.length && this.peek() !== "\n") {
+        line += this.peek();
+        this.pos += 1;
+      }
+      let bs = 0;
+      let k = line.length - 1;
+      while (k >= 0 && line.substring(k, k + 1) === "\\") {
+        bs += 1;
+        k -= 1;
+      }
+      if (bs % 2 === 1) {
+        line = line.substring(0, line.length - 1);
+        if (this.pos < this.s.length && this.peek() === "\n") {
+          raw += line + "\n";
+          this.pos += 1;
+          continue;
+        }
+        raw += line;
+        break;
+      }
+      raw += line;
+      if (this.pos < this.s.length && this.peek() === "\n") this.pos += 1;
+      break;
+    }
+    return textEscape(raw);
+  }
+
+  parseFilename(): string {
+    this.skipWs();
+    let name = "";
+    while (this.pos < this.s.length && this.peek() !== "\n") {
+      name += this.peek();
+      this.pos += 1;
+    }
+    if (name.length === 0) throw new Error("missing filename in r/R/w/W commands");
+    return name;
+  }
+
+  parseLabel(): string {
+    this.skipWs();
+    let label = "";
+    while (this.pos < this.s.length) {
+      const c = this.peek();
+      if (c === " " || c === "\t" || c === ";" || c === "\n" || c === "}" || c === "#") break;
+      label += c;
+      this.pos += 1;
+    }
+    return label;
+  }
+
+  parseSub(): SubSpec {
+    const spec = new SubSpec();
+    const delim = this.peek();
+    if (delim === "" || delim === "\n") throw new Error("unterminated 's' command");
+    this.pos += 1;
+    const patRaw = this.readDelimited(delim, "'s' command");
+    const replRaw = this.readDelimited(delim, "'s' command");
+    let ignoreCase = false;
+    let multiline = false;
+    let sawG = false;
+    let sawP = false;
+    let sawNth = false;
+    while (true) {
+      this.skipWs();
+      if (this.pos >= this.s.length) break;
+      const ch = this.peek();
+      if (ch === ";" || ch === "\n" || ch === "}" || ch === "#" || ch === "{") break;
+      if (ch === "g") {
+        if (sawG) throw new Error("multiple 'g' options to 's' command");
+        sawG = true;
+        spec.global = true;
+        this.pos += 1;
+        continue;
+      }
+      if (ch === "p") {
+        if (sawP) throw new Error("multiple 'p' options to 's' command");
+        sawP = true;
+        spec.print = true;
+        this.pos += 1;
+        continue;
+      }
+      if (ch === "i" || ch === "I") { ignoreCase = true; this.pos += 1; continue; }
+      if (ch === "m" || ch === "M") { multiline = true; this.pos += 1; continue; }
+      if (ch === "e") {
+        if (this.sandbox) throw new Error("e/r/w commands disabled in sandbox mode");
+        throw new Error("the 'e' flag is not supported");
+      }
+      if (ch === "w") {
+        if (this.sandbox) throw new Error("e/r/w commands disabled in sandbox mode");
+        this.pos += 1;
+        this.skipWs();
+        let name = "";
+        while (this.pos < this.s.length && this.peek() !== "\n") {
+          name += this.peek();
+          this.pos += 1;
+        }
+        if (name.length === 0) throw new Error("missing filename in r/R/w/W commands");
+        spec.writeFile = name;
+        break;
+      }
+      if (ch >= "0" && ch <= "9") {
+        if (sawNth) throw new Error("multiple number options to 's' command");
+        sawNth = true;
+        let num = 0;
+        while (this.pos < this.s.length) {
+          const d = this.peek();
+          if (d < "0" || d > "9") break;
+          num = num * 10 + (d.charCodeAt(0) - 48);
+          this.pos += 1;
+        }
+        if (num === 0) throw new Error("number option to 's' command may not be zero");
+        spec.nth = num;
+        continue;
+      }
+      throw new Error("unknown option to 's'");
+    }
+    if (patRaw.length === 0) {
+      spec.emptyPattern = true;
+      spec.repl = parseReplacement(replRaw, 0, false);
+    } else {
+      const info = compileRegex(patRaw, this.extended, ignoreCase, multiline);
+      spec.info = info;
+      spec.repl = parseReplacement(replRaw, info.groups, true);
+    }
+    return spec;
+  }
+
+  parseY(): number[] {
+    const delim = this.peek();
+    if (delim === "" || delim === "\n") throw new Error("unterminated 'y' command");
+    this.pos += 1;
+    const srcRaw = this.readDelimited(delim, "'y' command");
+    const dstRaw = this.readDelimited(delim, "'y' command");
+    const src = textEscape(srcRaw);
+    const dst = textEscape(dstRaw);
+    if (src.length !== dst.length) throw new Error("'y' command strings have different lengths");
+    const map: number[] = [];
+    for (let i = 0; i < 256; i++) map.push(-1);
+    for (let i = 0; i < src.length; i++) {
+      map[src.charCodeAt(i) & 255] = dst.charCodeAt(i) & 255;
+    }
+    this.endOfCmd();
+    return map;
+  }
+
+  parseAll(): void {
+    while (true) {
+      this.skipSep();
+      if (this.pos >= this.s.length) break;
+      const c = this.peek();
+      if (c === "#") {
+        this.skipLine();
+        continue;
+      }
+      if (c === "}") {
+        if (this.blocks.length === 0) throw new Error("unexpected '}'");
+        const open = this.blocks.pop();
+        this.cmds[open].blockEnd = this.cmds.length;
+        this.pos += 1;
+        this.skipWs();
+        const n = this.peek();
+        if (n !== "" && n !== ";" && n !== "\n" && n !== "}" && n !== "#") {
+          throw new Error("extra characters after command");
+        }
+        continue;
+      }
+      const cmd = new Command();
+      cmd.a1 = this.parseAddress(false);
+      if (cmd.a1 !== null) {
+        this.skipWs();
+        if (this.peek() === ",") {
+          this.pos += 1;
+          this.skipWs();
+          cmd.a2 = this.parseAddress(true);
+          if (cmd.a2 === null) throw new Error("unexpected `,'");
+        }
+        this.skipWs();
+        if (this.peek() === "!") {
+          this.pos += 1;
+          cmd.negate = true;
+          this.skipWs();
+          if (this.peek() === "!") throw new Error("multiple '!'s");
+        }
+      }
+      if (cmd.a1 !== null && cmd.a1.kind === "line" && cmd.a1.num === 0) {
+        if (cmd.a2 === null || cmd.a2.kind !== "regex") throw new Error("invalid usage of line address 0");
+      }
+      if (cmd.a1 !== null && cmd.a1.kind === "step" && cmd.a1.num === 0 && cmd.a1.step === 0) {
+        throw new Error("invalid usage of line address 0");
+      }
+      if (cmd.a2 !== null && cmd.a2.kind === "line" && cmd.a2.num === 0) {
+        throw new Error("invalid usage of line address 0");
+      }
+      const ch = this.peek();
+      if (ch === "") throw new Error("missing command");
+      this.pos += 1;
+      cmd.cmd = ch;
+      if (ch === "{") {
+        this.cmds.push(cmd);
+        this.blocks.push(this.cmds.length - 1);
+        continue;
+      }
+      if (ch === "s") {
+        cmd.sub = this.parseSub();
+      } else if (ch === "y") {
+        cmd.ymap = this.parseY();
+      } else if (ch === "a" || ch === "i" || ch === "c") {
+        cmd.text = this.parseText();
+      } else if (ch === "r" || ch === "R" || ch === "w" || ch === "W") {
+        if (this.sandbox) throw new Error("e/r/w commands disabled in sandbox mode");
+        cmd.text = this.parseFilename();
+      } else if (ch === "b" || ch === "t" || ch === "T") {
+        cmd.label = this.parseLabel();
+      } else if (ch === ":") {
+        cmd.label = this.parseLabel();
+        this.labels.push(cmd.label);
+        this.labelPos.push(this.cmds.length + 1);
+      } else if (ch === "l") {
+        this.skipWs();
+        if (this.peek() >= "0" && this.peek() <= "9") {
+          let num = 0;
+          while (this.pos < this.s.length) {
+            const d = this.peek();
+            if (d < "0" || d > "9") break;
+            num = num * 10 + (d.charCodeAt(0) - 48);
+            this.pos += 1;
+          }
+          cmd.num = num;
+        }
+        this.endOfCmd();
+      } else if (ch === "q" || ch === "Q") {
+        cmd.num = 0;
+        this.skipWs();
+        if (this.peek() >= "0" && this.peek() <= "9") {
+          let num = 0;
+          while (this.pos < this.s.length) {
+            const d = this.peek();
+            if (d < "0" || d > "9") break;
+            num = num * 10 + (d.charCodeAt(0) - 48);
+            this.pos += 1;
+          }
+          cmd.num = num;
+        }
+        this.endOfCmd();
+      } else if (ch === "=" || ch === "d" || ch === "D" || ch === "p" || ch === "P" || ch === "n" || ch === "N" || ch === "h" || ch === "H" || ch === "g" || ch === "G" || ch === "x" || ch === "z" || ch === "F") {
+        this.endOfCmd();
+      } else if (ch === "e" || ch === "v") {
+        if (ch === "e" && this.sandbox) throw new Error("e/r/w commands disabled in sandbox mode");
+        throw new Error("unknown command: '" + ch + "'");
+      } else {
+        throw new Error("unknown command: '" + ch + "'");
+      }
+      this.cmds.push(cmd);
+    }
+    if (this.blocks.length > 0) throw new Error("unmatched '{'");
+    for (const cmd of this.cmds) {
+      if (cmd.cmd === "b" || cmd.cmd === "t" || cmd.cmd === "T") {
+        if (cmd.label !== "") {
+          let found = -1;
+          for (let k = 0; k < this.labels.length; k++) {
+            if (this.labels[k] === cmd.label) {
+              found = this.labelPos[k];
+              break;
+            }
+          }
+          if (found < 0) {
+            this.errCode = 4;
+            throw new Error("can't find label for jump to '" + cmd.label + "'");
+          }
+          cmd.target = found;
+        }
+      }
+    }
+  }
+}
+
+export class ParseResult {
+  cmds: Command[] = [];
+  err: string = "";
+  code: number = 0;
+}
+
+export fn parseScript(script: string, extended: boolean, sandbox: boolean): ParseResult {
+  const p = new Parser(script, extended, sandbox);
+  const r = new ParseResult();
+  try {
+    p.parseAll();
+    r.cmds = p.cmds;
+  } catch (e) {
+    r.err = e.message;
+    r.code = p.errCode;
+  }
+  return r;
+}
+
 export fn runSed(argv: string[], read: () => string, prog: string): Result {
   const res = new Result();
   let o = new SedOpts();
@@ -244,6 +1177,12 @@ export fn runSed(argv: string[], read: () => string, prog: string): Result {
   if (o.inPlace && o.files.length === 0) {
     res.err = prog + ": no input files\n";
     res.code = 4;
+    return res;
+  }
+  const parsed = parseScript(script, o.extended, o.sandbox);
+  if (parsed.err !== "") {
+    res.err = prog + ": " + parsed.err + "\n";
+    res.code = parsed.code;
     return res;
   }
   return res;
