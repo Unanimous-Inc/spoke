@@ -235,6 +235,16 @@ took 150 to 306 ms over three runs. The bounded `-N` cases are the ones in
 `bench/commands.sh`: the full-file `od -t fD` case (13 million doubles) is
 far over the bar, and the full-file `od -A n -t x1` case writes 314 MB.
 
+`awk` was added after that table was measured. On the same 104,857,872-byte
+corpus at load average 18.4 to 19.2 (other work on the box), five runs gave
+medians of 28,915 ms for `awk '{print $1}'`, 14,109 ms for `awk
+'/class/{n++} END{print n}'` and 27,210 ms for `awk '{n+=NF} END{print n}'`;
+GNU awk 5.4.2 on the same cases took 2,426 ms, 1,970 ms and 2,509 ms. The
+interpreter walks the AST per record and looks variables up by name, so it is
+an order of magnitude behind gawk and over the two-second bar on the full
+corpus; the three cases are in `bench/commands.sh` so the table prints the
+"no" verdict rather than hiding it. Re-measure on a quiet box.
+
 ## Known differences
 
 - `--no-ignore` is the default flipped: spoke skips `.git`, `node_modules` and
