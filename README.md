@@ -116,8 +116,40 @@ matches, printf edge cases, getline from files and pipes, redirections,
 functions, recursion, arrays, regex classes and escapes, option parsing,
 syntax errors and exit codes. 26 cases are listed as known differences below.
 
-All fourteen applets are now in the tree, covered by GNU differential suites:
-the eleven tier-1 tools and the three tier-2 applets `sed`, `od` and `awk`.
+`diff` has landed as the fourth tier-2 applet: a port of GNU diffutils 3.12's
+option surface (short `-a -b -B -c -C -d -D -e -E -f -F -h -H -i -I -l -L -n
+-N -p -P -q -r -s -S -t -T -u -U -v -w -W -x -X -y -Z`, long `--binary --brief
+--changed-group-format --color --context --ed --exclude --exclude-from
+--expand-tabs --forward-ed --from-file --help --horizon-lines --ifdef
+--ignore-all-space --ignore-blank-lines --ignore-case --ignore-file-name-case
+--ignore-matching-lines --ignore-space-change --ignore-tab-expansion
+--ignore-trailing-space --inhibit-hunk-merge --initial-tab --label
+--left-column --line-format --minimal --new-file --new-group-format
+--new-line-format --no-dereference --no-ignore-file-name-case --normal
+--old-group-format --old-line-format --paginate --palette --rcs --recursive
+--report-identical-files --sdiff-merge-assist --show-c-function
+--show-function-line --side-by-side --speed-large-files --starting-file
+--strip-trailing-cr --suppress-blank-empty --suppress-common-lines --tabsize
+--text --to-file --unchanged-group-format --unchanged-line-format
+--unidirectional-new-file --unified --version --width`, plus the hidden
+`---no-directory` and `---presume-output-tty`), GNU's line analysis (common
+prefix/suffix trimming with horizon lines, equivalence classes, discard
+heuristics, Myers divide-and-conquer with the minimal and speed-large-files
+modes, boundary shifting), the output styles normal, unified, context, ed,
+forward-ed, RCS, side-by-side, ifdef and the group/line format strings, colour
+with `--palette`, binary detection, directory recursion with
+`-r`/`-N`/`-x`/`-X`/`-S` and `Only in`/`Common subdirectories` messages, and
+GNU's exit codes (0 same, 1 different, 2 trouble). `tests/compat-diff.tdm` runs
+GNU diff 3.12 and spoke's `diff` on identical fixtures in separate directories
+and requires identical stdout, stderr and exit status: 608 cases including
+every output style, the format strings, `--ifdef`, `-r` over trees, symlinks,
+missing files, directories, stdin, binary files, missing newlines, tabs and
+widths, `--color=always` and `--palette`, and invalid option and regexp errors.
+2 cases are listed as known differences below.
+
+All fifteen applets are now in the tree, covered by GNU differential suites:
+the eleven tier-1 tools and the four tier-2 applets `sed`, `od`, `awk` and
+`diff`.
 
 ## Layout
 
@@ -154,6 +186,8 @@ src/awk.tdm        the awk lexer, parser and interpreter
 src/awkval.tdm     awk values, numeric conversion and printf formatting
 src/decimal.tdm    exact-decimal number formatting for awk's printf
 tests/compat-awk.tdm the GNU differential suite for awk
+src/diff.tdm       the line-by-line differ (GNU diffutils 3.12 port)
+tests/compat-diff.tdm the GNU differential suite for diff
 tests/pattern.tdm  the pattern engine on its own
 bench/bench.sh     grep against GNU grep on the same bytes, load-gated, ABBA medians
 bench/mkcorpus.py  the deterministic corpus the bench reads
@@ -285,6 +319,19 @@ corpus; the three cases are in `bench/commands.sh` so the table prints the
   `printf` prints a different value than its own `%La` and `frexpl`; spoke
   prints the mathematical value. The compat suite lists that case as a known
   difference.
+- `diff -l`/`--paginate` prints the diff directly instead of piping it through
+  `pr`; the compat suite lists those two cases as known differences.
+- `diff` timestamps come from `fs.stat`'s `mtimeMs`, so the nanosecond field
+  of a `-u`/`-c` header is only millisecond precision (GNU prints the file's
+  full nanosecond mtime). The compat suite sets fixture mtimes to whole
+  seconds.
+- `diff` quoting and timestamps are C-locale: shell quoting of file names and
+  the `YYYY-MM-DD HH:MM:SS.nnnnnnnnn ±HHMM` header format do not follow a
+  non-C `LC_TIME` or locale quoting style.
+- `diff` reads both files whole into strings and splits the changed middle
+  region into lines, so a very large pair costs memory in proportion to the
+  files and time in proportion to the lines in the middle region; GNU streams
+  and hashes in C. The bench paragraph above shows what that costs.
 
 ## Installing the tool names
 
