@@ -2022,3 +2022,177 @@ fn shiftBoundaries(files: FileData[]): void {
   shiftOne(files[1], files[0]);
 }
 
+class Change {
+  line0: number = 0;
+  line1: number = 0;
+  deleted: number = 0;
+  inserted: number = 0;
+  ignore: boolean = false;
+}
+
+fn chgAt(c: boolean[], i: number): boolean {
+  if (i < 0) return false;
+  return c[i + 1];
+}
+
+fn buildScript(files: FileData[]): Change[] {
+  const c0 = files[0].changed;
+  const c1 = files[1].changed;
+  const out: Change[] = [];
+  let i0 = files[0].bufferedLines;
+  let i1 = files[1].bufferedLines;
+  while (i0 >= 0 || i1 >= 0) {
+    if (chgAt(c0, i0 - 1) || chgAt(c1, i1 - 1)) {
+      const line0 = i0;
+      const line1 = i1;
+      while (chgAt(c0, i0 - 1)) i0 -= 1;
+      while (chgAt(c1, i1 - 1)) i1 -= 1;
+      const ch = new Change();
+      ch.line0 = i0;
+      ch.line1 = i1;
+      ch.deleted = line0 - i0;
+      ch.inserted = line1 - i1;
+      out.push(ch);
+    }
+    i0 -= 1;
+    i1 -= 1;
+  }
+  out.reverse();
+  return out;
+}
+
+fn buildReverseScript(files: FileData[]): Change[] {
+  const c0 = files[0].changed;
+  const c1 = files[1].changed;
+  const out: Change[] = [];
+  const len0 = files[0].bufferedLines;
+  const len1 = files[1].bufferedLines;
+  let i0 = 0;
+  let i1 = 0;
+  while (i0 < len0 || i1 < len1) {
+    if (c0[i0 + 1] || c1[i1 + 1]) {
+      const line0 = i0;
+      const line1 = i1;
+      while (c0[i0 + 1]) i0 += 1;
+      while (c1[i1 + 1]) i1 += 1;
+      const ch = new Change();
+      ch.line0 = line0;
+      ch.line1 = line1;
+      ch.deleted = i0 - line0;
+      ch.inserted = i1 - line1;
+      out.push(ch);
+    }
+    i0 += 1;
+    i1 += 1;
+  }
+  out.reverse();
+  return out;
+}
+
+class HunkInfo {
+  trivial: boolean = false;
+  first0: number = 0;
+  last0: number = 0;
+  first1: number = 0;
+  last1: number = 0;
+  showFrom: number = 0;
+  showTo: number = 0;
+  changes: number = 0;
+}
+
+fn analyzeHunk(hunk: Change[], files: FileData[], opts: Opts): HunkInfo {
+  const info = new HunkInfo();
+  let trivial = opts.ignoreBlankLines || opts.ignoreMatcher !== null;
+  const trivialLength = opts.ignoreBlankLines ? 0 : -1;
+  const skipWhiteSpace = opts.ignoreBlankLines && opts.ignoreWhiteSpace >= 2;
+  const skipLeadingWhiteSpace = skipWhiteSpace && opts.ignoreWhiteSpace >= 4;
+  const f0 = files[0];
+  const f1 = files[1];
+  const im = opts.ignoreMatcher;
+  info.first0 = hunk[0].line0;
+  info.first1 = hunk[0].line1;
+  let l0 = 0;
+  let l1 = 0;
+  for (const ch of hunk) {
+    l0 = ch.line0 + ch.deleted - 1;
+    l1 = ch.line1 + ch.inserted - 1;
+    info.showFrom += ch.deleted;
+    info.showTo += ch.inserted;
+    for (let i = ch.line0; i <= l0 && trivial; i++) {
+      const s = f0.lineStarts[i + f0.lineBase];
+      const e = f0.lineStarts[i + 1 + f0.lineBase];
+      const nl = f0.buf.charCodeAt(e - 1) === 10;
+      const newline = nl ? e - 1 : e;
+      let p = s;
+      if (skipWhiteSpace) {
+        while (p < newline) {
+          if (!isSpaceCode(f0.buf.charCodeAt(p))) {
+            if (!skipLeadingWhiteSpace) p = s;
+            break;
+          }
+          p += 1;
+        }
+      }
+      if (newline - p !== trivialLength) {
+        if (im === null) {
+          trivial = false;
+        } else {
+          const text = f0.buf.substring(s, newline);
+          if (im.find(text, 0) === null) trivial = false;
+        }
+      }
+    }
+    for (let i = ch.line1; i <= l1 && trivial; i++) {
+      const s = f1.lineStarts[i + f1.lineBase];
+      const e = f1.lineStarts[i + 1 + f1.lineBase];
+      const nl = f1.buf.charCodeAt(e - 1) === 10;
+      const newline = nl ? e - 1 : e;
+      let p = s;
+      if (skipWhiteSpace) {
+        while (p < newline) {
+          if (!isSpaceCode(f1.buf.charCodeAt(p))) {
+            if (!skipLeadingWhiteSpace) p = s;
+            break;
+          }
+          p += 1;
+        }
+      }
+      if (newline - p !== trivialLength) {
+        if (im === null) {
+          trivial = false;
+        } else {
+          const text = f1.buf.substring(s, newline);
+          if (im.find(text, 0) === null) trivial = false;
+        }
+      }
+    }
+  }
+  info.last0 = l0;
+  info.last1 = l1;
+  info.trivial = trivial;
+  if (trivial) info.changes = 0;
+  else info.changes = (info.showFrom ? 1 : 0) | (info.showTo ? 2 : 0);
+  return info;
+}
+
+fn markIgnorable(script: Change[], files: FileData[], opts: Opts): void {
+  for (const ch of script) {
+    const one: Change[] = [ch];
+    ch.ignore = analyzeHunk(one, files, opts).trivial;
+  }
+}
+
+fn findHunk(script: Change[], idx: number, opts: Opts): number {
+  const ignorableThreshold = opts.context;
+  const nonIgnorableThreshold = opts.context * 2 + 1;
+  let cur = idx;
+  while (true) {
+    const next = cur + 1;
+    const top0 = script[cur].line0 + script[cur].deleted;
+    const thresh = (next < script.length && script[next].ignore) ? ignorableThreshold : nonIgnorableThreshold;
+    if (next >= script.length || thresh <= script[next].line0 - top0) return cur;
+    cur = next;
+  }
+  return cur;
+}
+
