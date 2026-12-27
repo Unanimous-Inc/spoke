@@ -78,8 +78,23 @@ NUL-delimited records. `tests/compat-sed.tdm` runs GNU sed 4.10 and spoke's
 exit status and edited files: 643 cases including in-place edits, backups,
 symlinks, directories, missing files, compile errors and the `l` byte escapes.
 
-All eleven earlier applets are now in the tree, covered by GNU differential
-suites; `sed` is the first tier-2 applet.
+`od` has landed as the second tier-2 applet: GNU od 9.12's option surface
+`-A -j -N -S -t -v -w --endian --traditional --help --version`, the old-style
+format flags `-a -b -c -d -D -e -f -F -h -H -i -I -l -L -o -O -s -x -X -B`,
+the format specs `a c d u o x f` with `C S I L` and numeric sizes, the `z`
+trailer, GNU's block layout and padding, `*` duplicate suppression, `-S`
+strings mode with escapes, `--endian` byte swapping, and the old-style offset
+and label operands (`+4`, `4`, `+4.`, `+4b`, `+0x10`, `--traditional FILE
+OFFSET LABEL`). Floats print the shortest `%g` precision that round-trips,
+using exact decimal conversion with ties-to-even, including 80-bit `long
+double` (`fL`) from its full 64-bit mantissa. `tests/compat-od.tdm` runs GNU
+od 9.12 and spoke's `od` on identical bytes and requires identical stdout and
+exit status: 439 cases including every format and size, multi-spec
+layouts, odd widths, skip/limit suffixes, strings, endian swaps, old-style
+operands, missing files, directories and stdin.
+
+All twelve earlier applets are now in the tree, covered by GNU differential
+suites; `sed` and `od` are the tier-2 applets.
 
 ## Layout
 
@@ -110,6 +125,8 @@ src/tee.tdm        the input copier
 tests/compat-tee.tdm the GNU differential suite for tee
 src/sed.tdm        the stream editor
 tests/compat-sed.tdm the GNU differential suite for sed
+src/od.tdm         the octal dumper
+tests/compat-od.tdm the GNU differential suite for od
 tests/pattern.tdm  the pattern engine on its own
 bench/bench.sh     grep against GNU grep on the same bytes, load-gated, ABBA medians
 bench/mkcorpus.py  the deterministic corpus the bench reads
@@ -166,6 +183,10 @@ average 0.7 to 1.1 while measuring:
 | `grep -rc class` | tree | 87 |
 | `grep -rl class` | tree | 77 |
 | `grep -rn class` | tree | 107 |
+| `od -A n -t x1 -N 4M` | big | 56 |
+| `od -t x8 -N 4M` | big | 151 |
+| `od -t fD -N 1M` | big | 785 |
+| `od --strings -N 4M` | big | 50 |
 
 The last three finish inside 140 ms, so they are path-walk bound rather than
 read bound. `grep -n` and `cut` used to append one line at a time to a class
@@ -179,6 +200,13 @@ corpus at load average 22 to 25 (other work on the box), five runs gave medians
 of 3.9 s for `sed 's/the/THE/g'` and 3.6 s for `sed -n '1,5p'`; the same
 commands used 2.3 s and 2.1 s of user CPU, so those wall times are contention
 and are not a verdict against the two-second bar. Re-measure on a quiet box.
+
+The four `od` rows were measured at load average 4 to 9, five runs per case,
+with GNU od 9.12 on the same cases at 3342 ms, 942 ms, 2272 ms and 252 ms
+respectively. The full-file `od -A n -t x1 big.txt` (104 MB in, 314 MB out)
+took 150 to 306 ms over three runs. The bounded `-N` cases are the ones in
+`bench/commands.sh`: the full-file `od -t fD` case (13 million doubles) is
+far over the bar, and the full-file `od -A n -t x1` case writes 314 MB.
 
 ## Known differences
 
@@ -194,6 +222,13 @@ and are not a verdict against the two-second bar. Re-measure on a quiet box.
   accepts `--posix` and `-u` without changing behaviour, and does not
   reproduce GNU's lazy-read quirk where `sed -n '$p' file dir` exits 0 after
   peeking at a directory.
+- `od -t fL` prints 80-bit long doubles from their full 64-bit mantissa with
+  exact decimal rounding, which matches GNU for every normal and subnormal
+  value. For pseudo-denormals (a zero exponent with the integer bit set, an
+  invalid x87 encoding real long doubles never produce) glibc's decimal
+  `printf` prints a different value than its own `%La` and `frexpl`; spoke
+  prints the mathematical value. The compat suite lists that case as a known
+  difference.
 
 ## Installing the tool names
 

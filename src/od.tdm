@@ -1,0 +1,1647 @@
+// od: write an unambiguous representation of FILE to standard output.
+// GNU-compatible: address radices, -t format specs, -j/-N, -w, -v, -S,
+// --endian, and --traditional old-style offset and label operands.
+
+import { Result } from "./grep.tdm";
+
+class Spec {
+  fmt: string = "";
+  size: number = 1;
+  fkind: string = "";
+  fieldWidth: number = 0;
+  padWidth: number = 0;
+  trailer: boolean = false;
+}
+
+class Opts {
+  radix: string = "o";
+  specs: Spec[] = [];
+  skip: number = 0;
+  limit: number = -1;
+  width: number = 0;
+  duplicates: boolean = true;
+  strings: boolean = false;
+  stringMin: number = 3;
+  traditional: boolean = false;
+  endian: string = "little";
+  files: string[] = [];
+  help: boolean = false;
+  version: boolean = false;
+  modern: boolean = false;
+  pseudoStart: number = 0;
+  hasPseudo: boolean = false;
+}
+
+class FloatParts {
+  neg: boolean = false;
+  cls: string = "finite";
+  m: number = 0;
+  e: number = 0;
+  val: number = 0;
+}
+
+fn mulChunks(chunks: number[], k: number): void {
+  let carry = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    const v = chunks[i] * k + carry;
+    chunks[i] = v % 10000000;
+    carry = Math.floor(v / 10000000);
+  }
+  while (carry > 0) {
+    chunks.push(carry % 10000000);
+    carry = Math.floor(carry / 10000000);
+  }
+}
+
+fn exactDigits(m: number, e: number): string {
+  const chunks: number[] = [];
+  let mm = m;
+  while (mm > 0) {
+    const r = mm % 10000000;
+    chunks.push(r);
+    mm = (mm - r) / 10000000;
+  }
+  if (chunks.length === 0) chunks.push(0);
+  if (e > 0) {
+    let left = e;
+    while (left >= 20) {
+      mulChunks(chunks, 1048576);
+      left -= 20;
+    }
+    while (left > 0) {
+      mulChunks(chunks, 2);
+      left -= 1;
+    }
+  } else if (e < 0) {
+    let left = -e;
+    while (left >= 12) {
+      mulChunks(chunks, 244140625);
+      left -= 12;
+    }
+    while (left > 0) {
+      mulChunks(chunks, 5);
+      left -= 1;
+    }
+  }
+  let s = String(chunks[chunks.length - 1]);
+  for (let i = chunks.length - 2; i >= 0; i--) {
+    let part = String(chunks[i]);
+    while (part.length < 7) part = "0" + part;
+    s += part;
+  }
+  return s;
+}
+
+class Rounded {
+  ds: string = "";
+  e: number = 0;
+}
+
+class LongParts {
+  neg: boolean = false;
+  cls: string = "finite";
+  hi: number = 0;
+  lo: number = 0;
+  e: number = 0;
+}
+
+fn biFromNumber(n: number): number[] {
+  const c: number[] = [];
+  let mm = n;
+  while (mm > 0) {
+    const r = mm % 10000000;
+    c.push(r);
+    mm = (mm - r) / 10000000;
+  }
+  if (c.length === 0) c.push(0);
+  return c;
+}
+
+fn biFromString(s: string): number[] {
+  const c: number[] = [];
+  let i = s.length;
+  while (i > 0) {
+    const start = i - 7;
+    const from = start < 0 ? 0 : start;
+    c.push(Number(s.substring(from, i)));
+    i = from;
+  }
+  if (c.length === 0) c.push(0);
+  return c;
+}
+
+fn biMulSmall(c: number[], k: number): number[] {
+  const out: number[] = [];
+  let carry = 0;
+  for (let i = 0; i < c.length; i++) {
+    const v = c[i] * k + carry;
+    out.push(v % 10000000);
+    carry = Math.floor(v / 10000000);
+  }
+  while (carry > 0) {
+    out.push(carry % 10000000);
+    carry = Math.floor(carry / 10000000);
+  }
+  return out;
+}
+
+fn biMulSmallInPlace(c: number[], k: number): void {
+  let carry = 0;
+  for (let i = 0; i < c.length; i++) {
+    const v = c[i] * k + carry;
+    c[i] = v % 10000000;
+    carry = Math.floor(v / 10000000);
+  }
+  while (carry > 0) {
+    c.push(carry % 10000000);
+    carry = Math.floor(carry / 10000000);
+  }
+}
+
+fn biMulPow2(c: number[], n: number): number[] {
+  const r: number[] = [];
+  for (let i = 0; i < c.length; i++) r.push(c[i]);
+  let left = n;
+  while (left >= 29) {
+    biMulSmallInPlace(r, 536870912);
+    left -= 29;
+  }
+  while (left > 0) {
+    biMulSmallInPlace(r, 2);
+    left -= 1;
+  }
+  return r;
+}
+
+fn biMulPow5InPlace(c: number[], n: number): void {
+  let left = n;
+  while (left >= 12) {
+    biMulSmallInPlace(c, 244140625);
+    left -= 12;
+  }
+  while (left > 0) {
+    biMulSmallInPlace(c, 5);
+    left -= 1;
+  }
+}
+
+fn biMulPow10(c: number[], n: number): number[] {
+  let r = c;
+  const q = Math.floor(n / 7);
+  const rem = n % 7;
+  if (rem > 0) {
+    let k = 1;
+    for (let i = 0; i < rem; i++) k *= 10;
+    r = biMulSmall(r, k);
+  }
+  if (q > 0) {
+    const out: number[] = [];
+    for (let i = 0; i < q; i++) out.push(0);
+    for (let i = 0; i < r.length; i++) out.push(r[i]);
+    r = out;
+  }
+  return r;
+}
+
+fn biAddSmall(c: number[], v: number): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < c.length; i++) out.push(c[i]);
+  let carry = v;
+  let i = 0;
+  while (carry > 0) {
+    if (i >= out.length) out.push(0);
+    const s = out[i] + (carry % 10000000);
+    out[i] = s % 10000000;
+    carry = Math.floor(carry / 10000000) + Math.floor(s / 10000000);
+    i += 1;
+  }
+  return out;
+}
+
+fn biSub(a: number[], b: number[]): number[] {
+  const out: number[] = [];
+  let borrow = 0;
+  for (let i = 0; i < a.length; i++) {
+    let v = a[i] - (i < b.length ? b[i] : 0) - borrow;
+    if (v < 0) {
+      v += 10000000;
+      borrow = 1;
+    } else {
+      borrow = 0;
+    }
+    out.push(v);
+  }
+  let n = out.length;
+  while (n > 1 && out[n - 1] === 0) n -= 1;
+  const res: number[] = [];
+  for (let i = 0; i < n; i++) res.push(out[i]);
+  return res;
+}
+
+fn biCmp(a: number[], b: number[]): number {
+  let la = a.length;
+  while (la > 1 && a[la - 1] === 0) la -= 1;
+  let lb = b.length;
+  while (lb > 1 && b[lb - 1] === 0) lb -= 1;
+  if (la !== lb) return la < lb ? -1 : 1;
+  for (let i = la - 1; i >= 0; i--) {
+    if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+fn biToString(c: number[]): string {
+  let s = String(c[c.length - 1]);
+  for (let i = c.length - 2; i >= 0; i--) {
+    let part = String(c[i]);
+    while (part.length < 7) part = "0" + part;
+    s += part;
+  }
+  return s;
+}
+
+fn roundDigits(D: string, E: number, p: number): Rounded {
+  const r = new Rounded();
+  let ds = D;
+  let e = E;
+  if (ds.length > p) {
+    const next = ds.charCodeAt(p) - 48;
+    let roundUp = false;
+    if (next > 5) roundUp = true;
+    else if (next === 5) {
+      let any = false;
+      for (let k = p + 1; k < ds.length; k++) {
+        if (ds.substring(k, k + 1) !== "0") {
+          any = true;
+          break;
+        }
+      }
+      if (any) roundUp = true;
+      else roundUp = ((ds.charCodeAt(p - 1) - 48) % 2 === 1);
+    }
+    ds = ds.substring(0, p);
+    if (roundUp) {
+      const arr: string[] = [];
+      for (let k = 0; k < ds.length; k++) arr.push(ds.substring(k, k + 1));
+      let k = arr.length - 1;
+      let carry = true;
+      while (k >= 0 && carry) {
+        if (arr[k] === "9") {
+          arr[k] = "0";
+          k -= 1;
+        } else {
+          arr[k] = String.fromCharCode(arr[k].charCodeAt(0) + 1);
+          carry = false;
+        }
+      }
+      if (carry) {
+        ds = "1" + arr.join("");
+        e += 1;
+        ds = ds.substring(0, p);
+      } else {
+        ds = arr.join("");
+      }
+    }
+  }
+  r.ds = ds;
+  r.e = e;
+  return r;
+}
+
+fn formatGFromDigits(neg: boolean, ds: string, E: number, p: number): string {
+  let out = "";
+  if (E < -4 || E >= p) {
+    let mant = ds.substring(0, 1);
+    let frac = ds.substring(1);
+    while (frac.length > 0 && frac.substring(frac.length - 1) === "0") frac = frac.substring(0, frac.length - 1);
+    if (frac.length > 0) mant += "." + frac;
+    let expStr = String(Math.abs(E));
+    if (expStr.length < 2) expStr = "0" + expStr;
+    out = mant + "e" + (E < 0 ? "-" : "+") + expStr;
+  } else if (E >= 0) {
+    let intPart = ds.substring(0, E + 1);
+    while (intPart.length < E + 1) intPart += "0";
+    let frac = ds.substring(E + 1);
+    while (frac.length > 0 && frac.substring(frac.length - 1) === "0") frac = frac.substring(0, frac.length - 1);
+    out = frac.length > 0 ? intPart + "." + frac : intPart;
+  } else {
+    let frac = ds;
+    while (frac.length > 0 && frac.substring(frac.length - 1) === "0") frac = frac.substring(0, frac.length - 1);
+    let zeros = "";
+    for (let i = 0; i < -E - 1; i++) zeros += "0";
+    out = "0." + zeros + frac;
+  }
+  return (neg ? "-" : "") + out;
+}
+
+fn digitVal(c: string): number {
+  const code = c.charCodeAt(0);
+  if (code >= 48 && code <= 57) return code - 48;
+  if (code >= 65 && code <= 70) return code - 55;
+  if (code >= 97 && code <= 102) return code - 87;
+  return -1;
+}
+
+fn powInt(base: number, exp: number): number {
+  let r = 1;
+  for (let i = 0; i < exp; i++) r *= base;
+  return r;
+}
+
+fn suffixMul(suf: string): number {
+  if (suf === "") return 1;
+  if (suf === "b") return 512;
+  const c = suf.substring(0, 1);
+  let exp = -1;
+  if (c === "K" || c === "k") exp = 1;
+  else if (c === "M" || c === "m") exp = 2;
+  else if (c === "G" || c === "g") exp = 3;
+  else if (c === "T" || c === "t") exp = 4;
+  else if (c === "P" || c === "p") exp = 5;
+  else if (c === "E" || c === "e") exp = 6;
+  else if (c === "Z" || c === "z") exp = 7;
+  else if (c === "Y" || c === "y") exp = 8;
+  else if (c === "R") exp = 9;
+  else if (c === "Q") exp = 10;
+  else return -1;
+  const rest = suf.substring(1);
+  if (rest === "") return powInt(1024, exp);
+  if (rest === "B") return powInt(1000, exp);
+  if (rest === "iB") return powInt(1024, exp);
+  return -1;
+}
+
+fn parseCount(s: string, what: string): number {
+  let t = s;
+  if (t.substring(0, 1) === "+") t = t.substring(1);
+  if (t.length === 0) throw new Error("invalid " + what + " argument '" + s + "'");
+  let base = 10;
+  let i = 0;
+  if (t.length >= 2 && (t.substring(0, 2) === "0x" || t.substring(0, 2) === "0X")) {
+    base = 16;
+    i = 2;
+  } else if (t.length >= 2 && t.substring(0, 1) === "0") {
+    base = 8;
+    i = 1;
+  }
+  let val = 0;
+  let digits = 0;
+  while (i < t.length) {
+    const d = digitVal(t.substring(i, i + 1));
+    if (d < 0 || d >= base) break;
+    val = val * base + d;
+    if (val > 9007199254740991) throw new Error("invalid " + what + " argument '" + s + "'");
+    digits += 1;
+    i += 1;
+  }
+  if (digits === 0) throw new Error("invalid " + what + " argument '" + s + "'");
+  const mul = suffixMul(t.substring(i));
+  if (mul < 0) throw new Error("invalid " + what + " argument '" + s + "'");
+  const out = val * mul;
+  if (out > 9007199254740991) throw new Error("invalid " + what + " argument '" + s + "'");
+  return out;
+}
+
+fn parseWidth(s: string): number {
+  if (s.length === 0) throw new Error("invalid -w argument '" + s + "'");
+  let val = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.substring(i, i + 1);
+    if (c < "0" || c > "9") throw new Error("invalid -w argument '" + s + "'");
+    val = val * 10 + (s.charCodeAt(i) - 48);
+    if (val > 9007199254740991) throw new Error("invalid -w argument '" + s + "'");
+  }
+  if (val === 0) throw new Error("invalid -w argument '" + s + "'");
+  return val;
+}
+
+fn intBitsStrLenBound(bits: number): number {
+  return Math.floor((bits * 146 + 484) / 485);
+}
+
+fn integralFieldWidth(fmt: string, size: number): number {
+  const bits = 8 * size;
+  if (fmt === "d") return intBitsStrLenBound(bits - 1) + 1;
+  if (fmt === "o") return Math.floor((bits + 2) / 3);
+  if (fmt === "u") return intBitsStrLenBound(bits);
+  return Math.floor((bits + 3) / 4);
+}
+
+fn decodeFormatString(s: string, o: Opts): void {
+  let i = 0;
+  while (i < s.length) {
+    const c = s.substring(i, i + 1);
+    const sp = new Spec();
+    if (c === "a") {
+      sp.fmt = "a";
+      sp.size = 1;
+      sp.fieldWidth = 3;
+      i += 1;
+    } else if (c === "c") {
+      sp.fmt = "c";
+      sp.size = 1;
+      sp.fieldWidth = 3;
+      i += 1;
+    } else if (c === "d" || c === "o" || c === "u" || c === "x") {
+      sp.fmt = c;
+      i += 1;
+      let size = 4;
+      if (i < s.length) {
+        const sc = s.substring(i, i + 1);
+        if (sc === "C") { size = 1; i += 1; }
+        else if (sc === "S") { size = 2; i += 1; }
+        else if (sc === "I") { size = 4; i += 1; }
+        else if (sc === "L") { size = 8; i += 1; }
+        else if (sc >= "0" && sc <= "9") {
+          let n = 0;
+          while (i < s.length) {
+            const d = s.substring(i, i + 1);
+            if (d < "0" || d > "9") break;
+            n = n * 10 + (s.charCodeAt(i) - 48);
+            i += 1;
+          }
+          size = n;
+        }
+      }
+      if (size !== 1 && size !== 2 && size !== 4 && size !== 8) {
+        throw new Error("invalid type string '" + s + "'; this system doesn't provide a " + String(size) + "-byte integral type");
+      }
+      sp.size = size;
+      sp.fieldWidth = integralFieldWidth(c, size);
+    } else if (c === "f") {
+      sp.fmt = "f";
+      i += 1;
+      let size = 8;
+      let kind = "D";
+      if (i < s.length) {
+        const sc = s.substring(i, i + 1);
+        if (sc === "B") { size = 2; kind = "B"; i += 1; }
+        else if (sc === "H") { size = 2; kind = "H"; i += 1; }
+        else if (sc === "F") { size = 4; kind = "F"; i += 1; }
+        else if (sc === "D") { size = 8; kind = "D"; i += 1; }
+        else if (sc === "L") { size = 16; kind = "L"; i += 1; }
+        else if (sc >= "0" && sc <= "9") {
+          let n = 0;
+          while (i < s.length) {
+            const d = s.substring(i, i + 1);
+            if (d < "0" || d > "9") break;
+            n = n * 10 + (s.charCodeAt(i) - 48);
+            i += 1;
+          }
+          size = n;
+          if (size === 2) kind = "H";
+          else if (size === 4) kind = "F";
+          else if (size === 8) kind = "D";
+          else if (size === 16) kind = "L";
+        }
+      }
+      if (size !== 2 && size !== 4 && size !== 8 && size !== 16) {
+        throw new Error("invalid type string '" + s + "'; this system doesn't provide a " + String(size) + "-byte floating point type");
+      }
+      sp.size = size;
+      sp.fkind = kind;
+      if (size === 8) sp.fieldWidth = 24;
+      else if (size === 16) sp.fieldWidth = 29;
+      else sp.fieldWidth = 15;
+    } else {
+      throw new Error("invalid character '" + c + "' in type string '" + s + "'");
+    }
+    if (i < s.length && s.substring(i, i + 1) === "z") {
+      sp.trailer = true;
+      i += 1;
+    }
+    o.specs.push(sp);
+  }
+}
+
+fn parseOldOffset(s: string): number | null {
+  let i = 0;
+  if (s.substring(0, 1) === "+") i = 1;
+  if (i >= s.length) return null;
+  const c0 = s.substring(i, i + 1);
+  if (c0 < "0" || c0 > "9") return null;
+  let rest = s.substring(i);
+  let radix = 8;
+  const dot = rest.indexOf(".");
+  let dotValid = false;
+  if (dot >= 0) {
+    const after = rest.substring(dot + 1);
+    if (after === "" || after === "b" || after === "B") dotValid = true;
+  }
+  if (dotValid) {
+    radix = 10;
+    rest = rest.substring(0, dot) + rest.substring(dot + 1);
+  } else if (rest.length >= 2 && (rest.substring(0, 2) === "0x" || rest.substring(0, 2) === "0X")) {
+    radix = 16;
+    rest = rest.substring(2);
+  }
+  let mul = 1;
+  if (rest.length > 0) {
+    const last = rest.substring(rest.length - 1);
+    if ((last === "b" || last === "B") && digitVal(last) >= radix) {
+      mul = 512;
+      rest = rest.substring(0, rest.length - 1);
+    }
+  }
+  let val = 0;
+  let digits = 0;
+  for (let k = 0; k < rest.length; k++) {
+    const d = digitVal(rest.substring(k, k + 1));
+    if (d < 0 || d >= radix) return null;
+    val = val * radix + d;
+    if (val > 9007199254740991) throw new Error("offset overflow");
+    digits += 1;
+  }
+  if (digits === 0) return null;
+  val *= mul;
+  if (val > 9007199254740991) throw new Error("offset overflow");
+  return val;
+}
+
+fn oldFormat(c: string): string {
+  if (c === "a") return "a";
+  if (c === "b") return "o1";
+  if (c === "c") return "c";
+  if (c === "D") return "u4";
+  if (c === "d") return "u2";
+  if (c === "e" || c === "F") return "fD";
+  if (c === "f") return "fF";
+  if (c === "H" || c === "X") return "x4";
+  if (c === "i") return "dI";
+  if (c === "l" || c === "I" || c === "L") return "dL";
+  if (c === "O") return "o4";
+  if (c === "o" || c === "B") return "o2";
+  if (c === "s") return "d2";
+  if (c === "h" || c === "x") return "x2";
+  return "";
+}
+
+export fn parseArgs(argv: string[]): Opts {
+  const o = new Opts();
+  let i = 0;
+  let endOpts = false;
+  while (i < argv.length) {
+    const a = argv[i];
+    if (endOpts) {
+      o.files.push(a);
+      i += 1;
+      continue;
+    }
+    if (a === "--") {
+      endOpts = true;
+      i += 1;
+      continue;
+    }
+    if (a.length > 2 && a.substring(0, 2) === "--") {
+      let name = a.substring(2);
+      let val = "";
+      let hasVal = false;
+      const eq = name.indexOf("=");
+      if (eq >= 0) {
+        val = name.substring(eq + 1);
+        name = name.substring(0, eq);
+        hasVal = true;
+      }
+      if (name === "skip-bytes") {
+        if (!hasVal) { i += 1; if (i >= argv.length) throw new Error("option '--skip-bytes' requires an argument"); val = argv[i]; }
+        o.modern = true;
+        o.skip = parseCount(val, "-j");
+      } else if (name === "address-radix") {
+        if (!hasVal) { i += 1; if (i >= argv.length) throw new Error("option '--address-radix' requires an argument"); val = argv[i]; }
+        o.modern = true;
+        setRadix(o, val);
+      } else if (name === "read-bytes") {
+        if (!hasVal) { i += 1; if (i >= argv.length) throw new Error("option '--read-bytes' requires an argument"); val = argv[i]; }
+        o.modern = true;
+        o.limit = parseCount(val, "-N");
+      } else if (name === "format") {
+        if (!hasVal) { i += 1; if (i >= argv.length) throw new Error("option '--format' requires an argument"); val = argv[i]; }
+        o.modern = true;
+        decodeFormatString(val, o);
+      } else if (name === "output-duplicates") {
+        o.modern = true;
+        o.duplicates = false;
+      } else if (name === "strings") {
+        o.modern = true;
+        o.strings = true;
+        if (hasVal) o.stringMin = parseCount(val, "-S");
+        else o.stringMin = 3;
+      } else if (name === "traditional") {
+        o.traditional = true;
+      } else if (name === "width") {
+        o.modern = true;
+        if (hasVal) o.width = parseWidth(val);
+        else o.width = 32;
+      } else if (name === "endian") {
+        if (!hasVal) { i += 1; if (i >= argv.length) throw new Error("option '--endian' requires an argument"); val = argv[i]; }
+        if (val === "big") o.endian = "big";
+        else if (val === "little") o.endian = "little";
+        else throw new Error("invalid argument '" + val + "' for '--endian'");
+      } else if (name === "help") {
+        o.help = true;
+      } else if (name === "version") {
+        o.version = true;
+      } else {
+        throw new Error("unrecognized option '--" + name + "'");
+      }
+      i += 1;
+      continue;
+    }
+    if (a.length > 1 && a.substring(0, 1) === "-") {
+      let j = 1;
+      while (j < a.length) {
+        const c = a.substring(j, j + 1);
+        if (c === "A" || c === "j" || c === "N" || c === "t" || c === "S") {
+          let val = "";
+          if (j + 1 < a.length) {
+            val = a.substring(j + 1);
+            j = a.length;
+          } else {
+            i += 1;
+            if (i >= argv.length) throw new Error("option requires an argument -- '" + c + "'");
+            val = argv[i];
+            j = a.length;
+          }
+          if (c === "A") { o.modern = true; setRadix(o, val); }
+          else if (c === "j") { o.modern = true; o.skip = parseCount(val, "-j"); }
+          else if (c === "N") { o.modern = true; o.limit = parseCount(val, "-N"); }
+          else if (c === "t") { o.modern = true; decodeFormatString(val, o); }
+          else if (c === "S") { o.modern = true; o.strings = true; o.stringMin = parseCount(val, "-S"); }
+          continue;
+        }
+        if (c === "w") {
+          o.modern = true;
+          if (j + 1 < a.length) {
+            o.width = parseWidth(a.substring(j + 1));
+            j = a.length;
+          } else {
+            o.width = 32;
+            j += 1;
+          }
+          continue;
+        }
+        if (c === "v") { o.modern = true; o.duplicates = false; j += 1; continue; }
+        const ofmt = oldFormat(c);
+        if (ofmt !== "") {
+          decodeFormatString(ofmt, o);
+          j += 1;
+          continue;
+        }
+        throw new Error("invalid option -- '" + c + "'");
+      }
+      i += 1;
+      continue;
+    }
+    o.files.push(a);
+    i += 1;
+  }
+  if (o.strings && o.specs.length > 0) {
+    throw new Error("no type may be specified when dumping strings");
+  }
+  if (!o.modern || o.traditional) {
+    const n = o.files.length;
+    if (n === 1) {
+      const f0 = o.files[0];
+      if (o.traditional || f0.substring(0, 1) === "+") {
+        const o1 = parseOldOffset(f0);
+        if (o1 !== null) {
+          o.skip = o1;
+          o.files = [];
+        }
+      }
+    } else if (n === 2) {
+      const f0 = o.files[0];
+      const f1 = o.files[1];
+      const c1 = f1.substring(0, 1);
+      if (o.traditional || c1 === "+" || (c1 >= "0" && c1 <= "9")) {
+        const o2 = parseOldOffset(f1);
+        if (o2 !== null) {
+          let o1: number | null = null;
+          if (o.traditional) o1 = parseOldOffset(f0);
+          if (o.traditional && o1 !== null) {
+            o.skip = o1;
+            o.pseudoStart = o2;
+            o.hasPseudo = true;
+            o.files = [];
+          } else {
+            o.skip = o2;
+            o.files = [f0];
+          }
+        }
+      }
+    } else if (n === 3) {
+      if (o.traditional) {
+        const o1 = parseOldOffset(o.files[1]);
+        const o2 = parseOldOffset(o.files[2]);
+        if (o1 !== null && o2 !== null) {
+          o.skip = o1;
+          o.pseudoStart = o2;
+          o.hasPseudo = true;
+          o.files = [o.files[0]];
+        }
+      }
+    }
+    if (o.traditional && o.files.length > 1) {
+      throw new Error("extra operand '" + o.files[1] + "'; compatibility mode supports at most one file");
+    }
+  }
+  return o;
+}
+
+fn setRadix(o: Opts, val: string): void {
+  const c = val.substring(0, 1);
+  if (c === "d" || c === "o" || c === "x" || c === "n") o.radix = c;
+  else throw new Error("invalid output address radix '" + c + "'; it must be one character from [doxn]");
+}
+
+fn pathErrText(e: any): string {
+  let msg = "";
+  try {
+    msg = String(e);
+  } catch (e2) {
+    msg = "I/O error";
+  }
+  if (msg.indexOf("ENOENT") >= 0) return "No such file or directory";
+  if (msg.indexOf("EACCES") >= 0) return "Permission denied";
+  if (msg.indexOf("ENOTDIR") >= 0) return "Not a directory";
+  if (msg.indexOf("ELOOP") >= 0) return "Too many levels of symbolic links";
+  if (msg.indexOf("EISDIR") >= 0) return "Is a directory";
+  return msg;
+}
+
+fn padLeft(s: string, width: number): string {
+  if (s.length >= width) return s;
+  return " ".repeat(width - s.length) + s;
+}
+
+fn padAt(fields: number, i: number, pad: number): number {
+  const m = pad % fields;
+  return Math.floor(pad / fields) * i + Math.floor(m * i / fields);
+}
+
+fn gcd(a: number, b: number): number {
+  let x = a;
+  let y = b;
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x;
+}
+
+fn lcmOf(a: number, b: number): number {
+  return Math.floor(a / gcd(a, b)) * b;
+}
+
+const charNames: string[] = [
+  "nul", "soh", "stx", "etx", "eot", "enq", "ack", "bel",
+  "bs", "ht", "nl", "vt", "ff", "cr", "so", "si",
+  "dle", "dc1", "dc2", "dc3", "dc4", "nak", "syn", "etb",
+  "can", "em", "sub", "esc", "fs", "gs", "rs", "us",
+  "sp"];
+
+class Input {
+  files: string[];
+  idx: number = 0;
+  fd: number = -1;
+  data: number[] = [];
+  pos: number = 0;
+  stdinUsed: boolean = false;
+  read: () => number[];
+  prog: string;
+  err: string = "";
+  failed: boolean = false;
+  constructor(files: string[], read: () => number[], prog: string) {
+    this.files = files;
+    this.read = read;
+    this.prog = prog;
+  }
+  closeCurrent(): void {
+    if (this.fd >= 0) {
+      try {
+        fs.close(this.fd);
+      } catch (e) {
+      }
+      this.fd = -1;
+    }
+  }
+  loadNext(): boolean {
+    while (this.pos >= this.data.length) {
+      this.closeCurrent();
+      if (this.idx >= this.files.length) return false;
+      const name = this.files[this.idx];
+      this.idx += 1;
+      if (name === "-") {
+        if (this.stdinUsed) continue;
+        this.stdinUsed = true;
+        try {
+          this.data = this.read();
+        } catch (e) {
+          this.err += this.prog + ": standard input: " + pathErrText(e) + "\n";
+          this.failed = true;
+          this.data = [];
+        }
+        this.pos = 0;
+        continue;
+      }
+      try {
+        const st: any = fs.stat(name);
+        if (st.isDirectory) {
+          this.err += this.prog + ": " + name + ": Is a directory\n";
+          this.failed = true;
+          continue;
+        }
+        this.fd = fs.open(name, "r");
+      } catch (e) {
+        this.err += this.prog + ": " + name + ": " + pathErrText(e) + "\n";
+        this.failed = true;
+        continue;
+      }
+      try {
+        this.data = fs.readBytes(this.fd, 65536);
+      } catch (e) {
+        this.err += this.prog + ": " + name + ": " + pathErrText(e) + "\n";
+        this.failed = true;
+        this.closeCurrent();
+        this.data = [];
+        continue;
+      }
+      this.pos = 0;
+    }
+    return true;
+  }
+  readByte(): number {
+    if (!this.loadNext()) return -1;
+    const b = this.data[this.pos];
+    this.pos += 1;
+    return b;
+  }
+  readBlock(n: number): number[] {
+    const out: number[] = [];
+    while (out.length < n) {
+      if (!this.loadNext()) break;
+      const take = Math.min(n - out.length, this.data.length - this.pos);
+      for (let i = 0; i < take; i++) out.push(this.data[this.pos + i]);
+      this.pos += take;
+    }
+    return out;
+  }
+  skipBytes(n: number): boolean {
+    let left = n;
+    while (left > 0) {
+      if (!this.loadNext()) return false;
+      const avail = this.data.length - this.pos;
+      const take = Math.min(left, avail);
+      this.pos += take;
+      left -= take;
+    }
+    return true;
+  }
+}
+
+class Engine {
+  o: Opts;
+  prog: string;
+  err: string = "";
+  exitStatus: number = 0;
+  bytesPerBlock: number = 16;
+  widthPerBlock: number = 0;
+  lcm: number = 1;
+  addressBase: number = 8;
+  addressPad: number = 7;
+  addressMode: string = "std";
+  pseudoOffset: number = 0;
+  out: string[] = [];
+
+  constructor(o: Opts, prog: string) {
+    this.o = o;
+    this.prog = prog;
+  }
+
+  formatAddressStd(address: number, c: string): string {
+    let s = "";
+    if (this.addressBase === 10) s = String(address);
+    else if (this.addressBase === 16) s = address.toString(16);
+    else s = address.toString(8);
+    while (s.length < this.addressPad) s = "0" + s;
+    return s + c;
+  }
+
+  formatAddress(address: number, c: string): string {
+    if (this.addressMode === "none") return "";
+    if (this.addressMode === "paren") {
+      return "(" + this.formatAddressStd(address, ")") + c;
+    }
+    if (this.addressMode === "label") {
+      return this.formatAddressStd(address, " ") + "(" + this.formatAddressStd(address + this.pseudoOffset, ")") + c;
+    }
+    return this.formatAddressStd(address, c);
+  }
+
+  u64Decimal(hi: number, lo: number): string {
+    const chunks: number[] = [];
+    let h = hi;
+    while (h > 0) {
+      chunks.push(h % 1000000);
+      h = Math.floor(h / 1000000);
+    }
+    if (chunks.length === 0) chunks.push(0);
+    let carry = lo;
+    for (let i = 0; i < chunks.length; i++) {
+      const v = chunks[i] * 4294967296 + carry;
+      chunks[i] = v % 1000000;
+      carry = Math.floor(v / 1000000);
+    }
+    while (carry > 0) {
+      chunks.push(carry % 1000000);
+      carry = Math.floor(carry / 1000000);
+    }
+    let s = String(chunks[chunks.length - 1]);
+    for (let i = chunks.length - 2; i >= 0; i--) {
+      let part = String(chunks[i]);
+      while (part.length < 6) part = "0" + part;
+      s += part;
+    }
+    return s;
+  }
+
+  u64Octal(hi: number, lo: number): string {
+    const lowPart = lo % 1073741824;
+    const highPart = hi * 4 + Math.floor(lo / 1073741824);
+    let lowStr = lowPart.toString(8);
+    while (lowStr.length < 10) lowStr = "0" + lowStr;
+    let highStr = highPart.toString(8);
+    while (highStr.length < 12) highStr = "0" + highStr;
+    return highStr + lowStr;
+  }
+
+  formatGExact(neg: boolean, m: number, e: number, p: number): string {
+    const D = exactDigits(m, e);
+    const E = D.length - 1 + (e < 0 ? e : 0);
+    const r = roundDigits(D, E, p);
+    return formatGFromDigits(neg, r.ds, r.e, p);
+  }
+
+  longDoubleDigits(mHi: number, mLo: number, e: number): string {
+    let c = biFromNumber(mHi);
+    c = biMulPow2(c, 32);
+    c = biAddSmall(c, mLo);
+    if (e > 0) c = biMulPow2(c, e);
+    else if (e < 0) biMulPow5InPlace(c, -e);
+    return biToString(c);
+  }
+
+  decodeLongDouble(block: number[], off: number): LongParts {
+    const lp = new LongParts();
+    const bs: number[] = [];
+    for (let i = 0; i < 16; i++) bs.push(block[off + i]);
+    if (this.o.endian === "big") {
+      for (let i = 0; i < 8; i++) {
+        const t = bs[i];
+        bs[i] = bs[15 - i];
+        bs[15 - i] = t;
+      }
+    }
+    const lo = bs[0] + bs[1] * 256 + bs[2] * 65536 + bs[3] * 16777216;
+    const hi = bs[4] + bs[5] * 256 + bs[6] * 65536 + bs[7] * 16777216;
+    const exp = ((bs[9] & 127) << 8) | bs[8];
+    lp.neg = (bs[9] & 128) !== 0;
+    if (exp === 32767) {
+      lp.cls = (hi === 2147483648 && lo === 0) ? "inf" : "nan";
+    } else if (exp === 0) {
+      if (hi === 0 && lo === 0) lp.cls = "zero";
+      else {
+        lp.hi = hi;
+        lp.lo = lo;
+        lp.e = -16445;
+      }
+    } else if ((hi & 2147483648) === 0) {
+      lp.cls = "nan";
+    } else {
+      lp.hi = hi;
+      lp.lo = lo;
+      lp.e = exp - 16446;
+    }
+    return lp;
+  }
+
+  longDoubleRoundtrips(s: string, neg: boolean, mHi: number, mLo: number, e: number): boolean {
+    let t = s;
+    if (t.substring(0, 1) === "-") t = t.substring(1);
+    let exp10 = 0;
+    const eIdx = t.indexOf("e");
+    if (eIdx >= 0) {
+      exp10 = Number(t.substring(eIdx + 1));
+      t = t.substring(0, eIdx);
+    }
+    let fracLen = 0;
+    const dot = t.indexOf(".");
+    if (dot >= 0) {
+      fracLen = t.length - dot - 1;
+      t = t.substring(0, dot) + t.substring(dot + 1);
+    }
+    let first = 0;
+    while (first < t.length && t.substring(first, first + 1) === "0") first += 1;
+    if (first >= t.length) return false;
+    const digits = t.substring(first);
+    const k = exp10 - fracLen;
+    const Ds = biFromString(digits);
+    let M = biFromNumber(mHi);
+    M = biMulPow2(M, 32);
+    M = biAddSmall(M, mLo);
+    let A: number[] = [];
+    let B: number[] = [];
+    let rhs: number[] = [];
+    if (k >= 0 && e >= 0) {
+      A = biMulPow10(Ds, k);
+      B = biMulPow2(M, e);
+      rhs = biMulPow2([1], e);
+    } else if (k >= 0 && e < 0) {
+      A = biMulPow10(Ds, k);
+      A = biMulPow2(A, -e);
+      B = M;
+      rhs = [1];
+    } else if (k < 0 && e >= 0) {
+      A = Ds;
+      B = biMulPow2(M, e);
+      B = biMulPow10(B, -k);
+      rhs = biMulPow2([1], e);
+      rhs = biMulPow10(rhs, -k);
+    } else {
+      A = biMulPow2(Ds, -e);
+      B = biMulPow10(M, -k);
+      rhs = biMulPow10([1], -k);
+    }
+    const diff = biCmp(A, B) >= 0 ? biSub(A, B) : biSub(B, A);
+    const diff2 = biMulSmall(diff, 2);
+    const cmp = biCmp(diff2, rhs);
+    if (cmp < 0) return true;
+    if (cmp > 0) return false;
+    return (mLo % 2) === 0;
+  }
+
+  formatLongDouble(lp: LongParts): string {
+    if (lp.cls === "nan") return lp.neg ? "-nan" : "nan";
+    if (lp.cls === "inf") return lp.neg ? "-inf" : "inf";
+    if (lp.cls === "zero") return lp.neg ? "-0" : "0";
+    const D = this.longDoubleDigits(lp.hi, lp.lo, lp.e);
+    const E = D.length - 1 + (lp.e < 0 ? lp.e : 0);
+    const subnormal = lp.e === -16445;
+    const start = subnormal ? 1 : 18;
+    const bound = 64;
+    let prec = start;
+    let s = "";
+    while (prec <= bound) {
+      const r = roundDigits(D, E, prec);
+      s = formatGFromDigits(lp.neg, r.ds, r.e, prec);
+      if (prec >= bound || this.longDoubleRoundtrips(s, lp.neg, lp.hi, lp.lo, lp.e)) return s;
+      prec += 1;
+    }
+    return s;
+  }
+
+  formatGQuick(x: number, p: number): string {
+    const raw = x.toPrecision(p);
+    let digits = "";
+    let e = 0;
+    const eIdx = raw.indexOf("e");
+    if (eIdx >= 0) {
+      const mant = raw.substring(0, eIdx);
+      e = Number(raw.substring(eIdx + 1));
+      digits = mant.replaceAll(".", "");
+    } else if (raw.substring(0, 2) === "0.") {
+      let k = 2;
+      while (k < raw.length && raw.substring(k, k + 1) === "0") k += 1;
+      digits = raw.substring(k).replaceAll(".", "");
+      e = -(k - 1);
+    } else {
+      const dot = raw.indexOf(".");
+      if (dot >= 0) {
+        digits = raw.substring(0, dot) + raw.substring(dot + 1);
+        e = dot - 1;
+      } else {
+        digits = raw;
+        e = raw.length - 1;
+      }
+    }
+    return formatGFromDigits(false, digits, e, p);
+  }
+
+  nearTie(x: number, p: number): boolean {
+    const raw = x.toPrecision(p);
+    const sVal = Number(raw);
+    const diff = x > sVal ? x - sVal : sVal - x;
+    let e = 0;
+    let lead = 0;
+    const eIdx = raw.indexOf("e");
+    if (eIdx >= 0) {
+      e = Number(raw.substring(eIdx + 1));
+      lead = Number(raw.substring(0, eIdx));
+    } else if (raw.substring(0, 2) === "0.") {
+      let k = 2;
+      while (k < raw.length && raw.substring(k, k + 1) === "0") k += 1;
+      e = -(k - 1);
+      lead = Number(raw) / Math.pow(10, e);
+    } else {
+      const dot = raw.indexOf(".");
+      if (dot >= 0) e = dot - 1;
+      else e = raw.length - 1;
+      lead = Number(raw) / Math.pow(10, e);
+    }
+    const half = x * (0.5 * Math.pow(10, 1 - p) / lead);
+    return diff >= half * (1 - 1e-9);
+  }
+
+  formatFloatAt(parts: FloatParts, prec: number): string {
+    const ax = parts.val < 0 ? -parts.val : parts.val;
+    if (this.nearTie(ax, prec)) {
+      const D = exactDigits(parts.m, parts.e);
+      const E = D.length - 1 + (parts.e < 0 ? parts.e : 0);
+      const r = roundDigits(D, E, prec);
+      return formatGFromDigits(parts.neg, r.ds, r.e, prec);
+    }
+    return (parts.neg ? "-" : "") + this.formatGQuick(ax, prec);
+  }
+
+  formatFloatParts(parts: FloatParts, isFloat32: boolean): string {
+    if (parts.cls === "nan") return parts.neg ? "-nan" : "nan";
+    if (parts.cls === "inf") return parts.neg ? "-inf" : "inf";
+    if (parts.cls === "zero") return parts.neg ? "-0" : "0";
+    const ax = parts.val < 0 ? -parts.val : parts.val;
+    const minNormal = isFloat32 ? 1.1754943508222875e-38 : 2.2250738585072014e-308;
+    const start = ax < minNormal ? 1 : (isFloat32 ? 6 : 15);
+    const bound = isFloat32 ? 9 : 17;
+    let prec = start;
+    let s = this.formatFloatAt(parts, prec);
+    while (prec < bound) {
+      const back = Number(s);
+      if (isFloat32) {
+        if (Math.fround(back) === parts.val) return s;
+      } else {
+        if (back === parts.val) return s;
+      }
+      prec += 1;
+      s = this.formatFloatAt(parts, prec);
+    }
+    return s;
+  }
+
+  decodeFloatParts(block: number[], off: number, kind: string): FloatParts {
+    const fp = new FloatParts();
+    const bs: number[] = [];
+    const n = kind === "L" ? 10 : (kind === "D" ? 8 : (kind === "F" ? 4 : 2));
+    for (let i = 0; i < n; i++) bs.push(block[off + i]);
+    if (this.o.endian === "big") {
+      for (let i = 0; i < Math.floor(n / 2); i++) {
+        const t = bs[i];
+        bs[i] = bs[n - 1 - i];
+        bs[n - 1 - i] = t;
+      }
+    }
+    if (kind === "F") {
+      const b0 = bs[0];
+      const b1 = bs[1];
+      const b2 = bs[2];
+      const b3 = bs[3];
+      fp.neg = (b3 & 128) !== 0;
+      const exp = ((b3 & 127) << 1) | (b2 >> 7);
+      const mant = ((b2 & 127) * 65536) + (b1 * 256) + b0;
+      if (exp === 255) fp.cls = mant === 0 ? "inf" : "nan";
+      else if (exp === 0) {
+        if (mant === 0) fp.cls = "zero";
+        else { fp.m = mant; fp.e = -149; }
+      } else { fp.m = 8388608 + mant; fp.e = exp - 150; }
+    } else if (kind === "D") {
+      const b0 = bs[0];
+      const b1 = bs[1];
+      const b2 = bs[2];
+      const b3 = bs[3];
+      const b4 = bs[4];
+      const b5 = bs[5];
+      const b6 = bs[6];
+      const b7 = bs[7];
+      fp.neg = (b7 & 128) !== 0;
+      const exp = ((b7 & 127) << 4) | (b6 >> 4);
+      const mant = (b6 & 15) * 281474976710656 + b5 * 1099511627776 + b4 * 4294967296 + b3 * 16777216 + b2 * 65536 + b1 * 256 + b0;
+      if (exp === 2047) fp.cls = mant === 0 ? "inf" : "nan";
+      else if (exp === 0) {
+        if (mant === 0) fp.cls = "zero";
+        else { fp.m = mant; fp.e = -1074; }
+      } else { fp.m = 4503599627370496 + mant; fp.e = exp - 1075; }
+    } else if (kind === "H") {
+      const b0 = bs[0];
+      const b1 = bs[1];
+      fp.neg = (b1 & 128) !== 0;
+      const exp = (b1 >> 2) & 31;
+      const mant = ((b1 & 3) * 256) + b0;
+      if (exp === 31) fp.cls = mant === 0 ? "inf" : "nan";
+      else if (exp === 0) {
+        if (mant === 0) fp.cls = "zero";
+        else { fp.m = mant; fp.e = -24; }
+      } else { fp.m = 1024 + mant; fp.e = exp - 25; }
+    } else if (kind === "B") {
+      const b0 = bs[0];
+      const b1 = bs[1];
+      fp.neg = (b1 & 128) !== 0;
+      const exp = ((b1 & 127) << 1) | (b0 >> 7);
+      const mant = b0 & 127;
+      if (exp === 255) fp.cls = mant === 0 ? "inf" : "nan";
+      else if (exp === 0) {
+        if (mant === 0) fp.cls = "zero";
+        else { fp.m = mant; fp.e = -133; }
+      } else { fp.m = 128 + mant; fp.e = exp - 134; }
+    } else {
+      // Long double (80-bit extended in 16 bytes), decoded through a double.
+      const lo = bs[0] + bs[1] * 256 + bs[2] * 65536 + bs[3] * 16777216;
+      const hi = bs[4] + bs[5] * 256 + bs[6] * 65536 + bs[7] * 16777216;
+      const exp = ((bs[9] & 127) << 8) | bs[8];
+      fp.neg = (bs[9] & 128) !== 0;
+      if (exp === 32767) {
+        fp.cls = (hi === 0 && lo === 0) ? "inf" : "nan";
+      } else if (exp === 0) {
+        const m = hi * 2097152 + Math.floor(lo / 2048);
+        if (m === 0) fp.cls = "zero";
+        else { fp.m = m; fp.e = -16382 - 52; }
+      } else {
+        let m = 4503599627370496 + hi * 2097152 + Math.floor(lo / 2048);
+        let e = exp - 16383 - 52;
+        if (m >= 9007199254740992) {
+          m = m / 2;
+          e += 1;
+        }
+        fp.m = m;
+        fp.e = e;
+      }
+    }
+    if (fp.cls === "finite") {
+      let v = fp.m * Math.pow(2, fp.e);
+      if (fp.neg) v = -v;
+      fp.val = v;
+    } else if (fp.cls === "zero") {
+      fp.val = fp.neg ? -0 : 0;
+    } else if (fp.cls === "inf") {
+      fp.val = fp.neg ? -Infinity : Infinity;
+    } else {
+      fp.val = NaN;
+    }
+    return fp;
+  }
+
+  formatDatum(spec: Spec, block: number[], off: number): string {
+    if (spec.fmt === "a") {
+      const m = block[off] & 127;
+      if (m === 127) return "del";
+      if (m <= 32) return charNames[m];
+      return String.fromCharCode(m);
+    }
+    if (spec.fmt === "c") {
+      const c = block[off];
+      if (c === 0) return "\\0";
+      if (c === 7) return "\\a";
+      if (c === 8) return "\\b";
+      if (c === 12) return "\\f";
+      if (c === 10) return "\\n";
+      if (c === 13) return "\\r";
+      if (c === 9) return "\\t";
+      if (c === 11) return "\\v";
+      if (c >= 32 && c <= 126) return String.fromCharCode(c);
+      let s = c.toString(8);
+      while (s.length < 3) s = "0" + s;
+      return s;
+    }
+    if (spec.fmt === "f") {
+      if (spec.fkind === "L") {
+        return this.formatLongDouble(this.decodeLongDouble(block, off));
+      }
+      const fp = this.decodeFloatParts(block, off, spec.fkind);
+      const isF32 = spec.fkind === "F" || spec.fkind === "H" || spec.fkind === "B";
+      return this.formatFloatParts(fp, isF32);
+    }
+    const size = spec.size;
+    const swap = this.o.endian === "big";
+    const bytes: number[] = [];
+    for (let i = 0; i < size; i++) bytes.push(block[off + i]);
+    if (swap) {
+      for (let i = 0; i < Math.floor(size / 2); i++) {
+        const t = bytes[i];
+        bytes[i] = bytes[size - 1 - i];
+        bytes[size - 1 - i] = t;
+      }
+    }
+    if (size === 8) {
+      const lo = bytes[0] + bytes[1] * 256 + bytes[2] * 65536 + bytes[3] * 16777216;
+      const hi = bytes[4] + bytes[5] * 256 + bytes[6] * 65536 + bytes[7] * 16777216;
+      if (spec.fmt === "x") {
+        let s = hi.toString(16);
+        while (s.length < 8) s = "0" + s;
+        let l = lo.toString(16);
+        while (l.length < 8) l = "0" + l;
+        return s + l;
+      }
+      if (spec.fmt === "o") return this.u64Octal(hi, lo);
+      if (spec.fmt === "u") return this.u64Decimal(hi, lo);
+      // signed decimal
+      if (hi >= 2147483648) {
+        let nlo = 4294967295 - lo + 1;
+        if (nlo >= 4294967296) nlo -= 4294967296;
+        let nhi = 4294967295 - hi + (lo === 0 ? 1 : 0);
+        if (nhi >= 4294967296) nhi -= 4294967296;
+        return "-" + this.u64Decimal(nhi, nlo);
+      }
+      return this.u64Decimal(hi, lo);
+    }
+    let val = 0;
+    let mul = 1;
+    for (let i = 0; i < size; i++) {
+      val += bytes[i] * mul;
+      mul *= 256;
+    }
+    if (spec.fmt === "x") {
+      let s = val.toString(16);
+      while (s.length < spec.fieldWidth) s = "0" + s;
+      return s;
+    }
+    if (spec.fmt === "o") {
+      let s = val.toString(8);
+      while (s.length < spec.fieldWidth) s = "0" + s;
+      return s;
+    }
+    if (spec.fmt === "u") return String(val);
+    // signed decimal
+    const limit = Math.pow(2, 8 * size - 1);
+    const full = Math.pow(2, 8 * size);
+    if (val >= limit) return String(val - full);
+    return String(val);
+  }
+
+  printFields(spec: Spec, block: number[], nBytes: number): string {
+    const datumWidth = spec.size;
+    const fieldsPerBlock = Math.floor(this.bytesPerBlock / datumWidth);
+    const blankFields = Math.floor((this.bytesPerBlock - nBytes) / datumWidth);
+    let s = "";
+    let padRemaining = spec.padWidth;
+    for (let i = fieldsPerBlock; blankFields < i; i--) {
+      const nextPad = padAt(fieldsPerBlock, i - 1, spec.padWidth);
+      const adjustedWidth = padRemaining - nextPad + spec.fieldWidth;
+      const off = (fieldsPerBlock - i) * datumWidth;
+      s += padLeft(this.formatDatum(spec, block, off), adjustedWidth);
+      padRemaining = nextPad;
+    }
+    if (spec.trailer) {
+      for (let f = 0; f < blankFields; f++) s += " ".repeat(spec.fieldWidth);
+      s += " ".repeat(padAt(fieldsPerBlock, blankFields, spec.padWidth));
+      s += "  >";
+      for (let i = 0; i < nBytes; i++) {
+        const b = block[i];
+        s += (b >= 32 && b <= 126) ? String.fromCharCode(b) : ".";
+      }
+      s += "<";
+    }
+    return s;
+  }
+
+  writeBlock(currentOffset: number, nBytes: number, prevBlock: number[], block: number[], first: boolean, prevPairEqual: boolean): boolean {
+    let pairEqual = prevPairEqual;
+    if (this.o.duplicates && !first && nBytes === this.bytesPerBlock && sameBytes(prevBlock, block, this.bytesPerBlock)) {
+      if (!pairEqual) {
+        this.out.push("*\n");
+        pairEqual = true;
+      }
+    } else {
+      pairEqual = false;
+      for (let i = 0; i < this.o.specs.length; i++) {
+        const spec = this.o.specs[i];
+        if (i === 0) this.out.push(this.formatAddress(currentOffset, ""));
+        else this.out.push(" ".repeat(this.addressPad));
+        this.out.push(this.printFields(spec, block, nBytes));
+        this.out.push("\n");
+      }
+    }
+    return pairEqual;
+  }
+
+  dump(input: Input): number {
+    let currentOffset = this.o.skip;
+    const endOffset = this.o.limit < 0 ? -1 : this.o.skip + this.o.limit;
+    let prevBlock: number[] = [];
+    let first = true;
+    let prevPairEqual = false;
+    while (true) {
+      let nNeeded = this.bytesPerBlock;
+      if (endOffset >= 0) {
+        const bound = endOffset - currentOffset;
+        if (bound <= 0) break;
+        if (bound < nNeeded) nNeeded = bound;
+      }
+      const block = input.readBlock(nNeeded);
+      const nRead = block.length;
+      if (nRead < this.bytesPerBlock) {
+        if (nRead > 0) {
+          const bytesToWrite = Math.ceil(nRead / this.lcm) * this.lcm;
+          while (block.length < bytesToWrite) block.push(0);
+          prevPairEqual = this.writeBlock(currentOffset, nRead, prevBlock, block, first, prevPairEqual);
+          first = false;
+          currentOffset += nRead;
+        }
+        break;
+      }
+      prevPairEqual = this.writeBlock(currentOffset, nRead, prevBlock, block, first, prevPairEqual);
+      first = false;
+      prevBlock = block;
+      currentOffset += nRead;
+    }
+    return currentOffset;
+  }
+
+  dumpStrings(input: Input): void {
+    let address = this.o.skip;
+    const endOffset = this.o.limit < 0 ? -1 : this.o.skip + this.o.limit;
+    while (true) {
+      if (endOffset >= 0 && (endOffset <= address || endOffset - address < this.o.stringMin)) break;
+      const buf: number[] = [];
+      let c = 1;
+      while (!(endOffset >= 0 && endOffset <= address)) {
+        const b = input.readByte();
+        if (b < 0) return;
+        address += 1;
+        buf.push(b);
+        c = b;
+        if (b === 0) break;
+        if (!(b >= 32 && b <= 126)) {
+          c = -1;
+          break;
+        }
+      }
+      const len = buf.length - (c === 0 ? 1 : 0);
+      if (c < 0 || len < this.o.stringMin) continue;
+      this.out.push(this.formatAddress(address - buf.length, " "));
+      for (let i = 0; i < buf.length - 1; i++) {
+        const ch = buf[i];
+        if (ch === 7) this.out.push("\\a");
+        else if (ch === 8) this.out.push("\\b");
+        else if (ch === 12) this.out.push("\\f");
+        else if (ch === 10) this.out.push("\\n");
+        else if (ch === 13) this.out.push("\\r");
+        else if (ch === 9) this.out.push("\\t");
+        else if (ch === 11) this.out.push("\\v");
+        else this.out.push(String.fromCharCode(ch));
+      }
+      this.out.push("\n");
+    }
+  }
+
+  run(read: () => number[]): Result {
+    const res = new Result();
+    if (this.o.specs.length === 0) decodeFormatString("o2", this.o);
+    if (this.o.radix === "d") {
+      this.addressBase = 10;
+      this.addressPad = 7;
+    } else if (this.o.radix === "x") {
+      this.addressBase = 16;
+      this.addressPad = 6;
+    } else {
+      this.addressBase = 8;
+      this.addressPad = 7;
+    }
+    if (this.o.hasPseudo) {
+      if (this.o.radix === "n") {
+        this.addressMode = "paren";
+      } else {
+        this.addressMode = "label";
+      }
+      this.pseudoOffset = this.o.pseudoStart - this.o.skip;
+    } else if (this.o.radix === "n") {
+      this.addressMode = "none";
+      this.addressPad = 0;
+    }
+    this.lcm = 1;
+    for (const sp of this.o.specs) this.lcm = lcmOf(this.lcm, sp.size);
+    if (this.o.width !== 0) {
+      if (this.o.width % this.lcm === 0) {
+        this.bytesPerBlock = this.o.width;
+      } else {
+        this.err += this.prog + ": warning: invalid width " + String(this.o.width) + "; using " + String(this.lcm) + " instead\n";
+        this.bytesPerBlock = this.lcm;
+      }
+    } else if (this.lcm < 16) {
+      this.bytesPerBlock = 16 - (16 % this.lcm);
+    } else {
+      this.bytesPerBlock = this.lcm;
+    }
+    this.widthPerBlock = 0;
+    for (const sp of this.o.specs) {
+      const fieldsPerBlock = Math.floor(this.bytesPerBlock / sp.size);
+      const blockWidth = (sp.fieldWidth + 1) * fieldsPerBlock;
+      if (blockWidth > this.widthPerBlock) this.widthPerBlock = blockWidth;
+    }
+    for (const sp of this.o.specs) {
+      const fieldsPerBlock = Math.floor(this.bytesPerBlock / sp.size);
+      sp.padWidth = this.widthPerBlock - sp.fieldWidth * fieldsPerBlock;
+    }
+    const names: string[] = [];
+    if (this.o.files.length === 0) names.push("-");
+    else for (const f of this.o.files) names.push(f);
+    const input = new Input(names, read, this.prog);
+    if (this.o.skip > 0) {
+      if (!input.skipBytes(this.o.skip)) {
+        this.err += input.err;
+        this.err += this.prog + ": cannot skip past end of combined input\n";
+        res.err = this.err;
+        res.code = 1;
+        return res;
+      }
+    }
+    if (this.o.strings) {
+      this.dumpStrings(input);
+    } else {
+      const finalOffset = this.dump(input);
+      if (!input.failed || finalOffset > 0) {
+        this.out.push(this.formatAddress(finalOffset, "\n"));
+      }
+    }
+    this.err += input.err;
+    if (input.failed) this.exitStatus = 1;
+    res.out = this.out.join("");
+    res.err = this.err;
+    res.code = this.exitStatus;
+    return res;
+  }
+}
+
+fn sameBytes(a: number[], b: number[], n: number): boolean {
+  if (a.length < n || b.length < n) return false;
+  for (let i = 0; i < n; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+export fn runOd(argv: string[], read: () => number[], prog: string): Result {
+  const res = new Result();
+  let o = new Opts();
+  try {
+    o = parseArgs(argv);
+  } catch (e) {
+    res.err = prog + ": " + e.message + "\n";
+    res.code = 1;
+    return res;
+  }
+  if (o.help) {
+    res.out = usageText();
+    return res;
+  }
+  if (o.version) {
+    res.out = prog + " (spoke) 0.1.0\n";
+    return res;
+  }
+  const eng = new Engine(o, prog);
+  return eng.run(read);
+}
+
+export fn usageText(): string {
+  return "Usage: od [OPTION]... [FILE]...\n" +
+    "  or:  od [-abcdfilosx]... [FILE] [[+]OFFSET[.][b]]\n" +
+    "  or:  od --traditional [OPTION]... [FILE] [[+]OFFSET[.][b] [+][LABEL[.][b]]]\n\n" +
+    "Write an unambiguous representation, octal bytes by default, of FILE to\n" +
+    "standard output. With more than one FILE argument, concatenate them in the\n" +
+    "listed order to form the input. With no FILE, or when FILE is -, read\n" +
+    "standard input.\n\n" +
+    "  -A, --address-radix=RADIX   output format for file offsets; RADIX is one\n" +
+    "                                of [doxn], for Decimal, Octal, Hex or None\n" +
+    "      --endian={big|little}   swap input bytes according the specified order\n" +
+    "  -j, --skip-bytes=BYTES      skip BYTES input bytes first\n" +
+    "  -N, --read-bytes=BYTES      limit dump to BYTES input bytes\n" +
+    "  -S BYTES, --strings[=BYTES] show only NUL terminated strings of at least\n" +
+    "                                BYTES (default 3) printable characters\n" +
+    "  -t, --format=TYPE           select output format or formats\n" +
+    "  -v, --output-duplicates     do not use * to mark line suppression\n" +
+    "  -w[BYTES], --width[=BYTES]  output BYTES bytes per output line;\n" +
+    "                                32 is implied when BYTES is not specified\n" +
+    "      --traditional           accept arguments in third form above\n" +
+    "      --help                  display this help and exit\n" +
+    "      --version               output version information and exit\n\n" +
+    "Traditional format specifications may be intermixed; they accumulate:\n" +
+    "  -a   same as -t a,  select named characters, ignoring high-order bit\n" +
+    "  -b   same as -t o1, select octal bytes\n" +
+    "  -c   same as -t c,  select printable characters or backslash escapes\n" +
+    "  -d   same as -t u2, select unsigned decimal 2-byte units\n" +
+    "  -f   same as -t fF, select floats\n" +
+    "  -i   same as -t dI, select decimal ints\n" +
+    "  -l   same as -t dL, select decimal longs\n" +
+    "  -o   same as -t o2, select octal 2-byte units\n" +
+    "  -s   same as -t d2, select decimal 2-byte units\n" +
+    "  -x   same as -t x2, select hexadecimal 2-byte units\n\n" +
+    "TYPE is made up of one or more of these specifications:\n" +
+    "  a          named character, ignoring high-order bit\n" +
+    "  c          printable character or backslash escape\n" +
+    "  d[SIZE]    signed decimal, SIZE bytes per integer\n" +
+    "  f[SIZE]    floating point, SIZE bytes per float\n" +
+    "  o[SIZE]    octal, SIZE bytes per integer\n" +
+    "  u[SIZE]    unsigned decimal, SIZE bytes per integer\n" +
+    "  x[SIZE]    hexadecimal, SIZE bytes per integer\n\n" +
+    "SIZE is a number. For TYPE in [doux], SIZE may also be C for sizeof(char),\n" +
+    "S for sizeof(short), I for sizeof(int) or L for sizeof(long). If TYPE is f,\n" +
+    "SIZE may also be B for Brain 16 bit, H for Half precision float, F for\n" +
+    "sizeof(float), D for sizeof(double), or L for sizeof(long double).\n\n" +
+    "Adding a z suffix to any type displays printable characters at the end of\n" +
+    "each output line.\n";
+}

@@ -1,0 +1,648 @@
+// The differential suite for od: every case runs real GNU od and spoke's od
+// on the same bytes and requires identical stdout and exit status.
+//
+//   tandem run tests/compat-od.tdm
+
+import { runOd } from "../src/od.tdm";
+
+class Fixture {
+  name: string;
+  content: number[];
+  constructor(name: string, content: number[]) {
+    this.name = name;
+    this.content = content;
+  }
+}
+
+class Case {
+  name: string;
+  args: string[];
+  stdin: number[] = [];
+  known: boolean = false;
+  rcOnly: boolean = false;
+  constructor(name: string, args: string[]) {
+    this.name = name;
+    this.args = args;
+  }
+  withStdin(b: number[]): Case { this.stdin = b; return this; }
+  knownDiff(): Case { this.known = true; return this; }
+  rcOnlyCase(): Case { this.rcOnly = true; return this; }
+}
+
+fn bytesOf(s: string): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < s.length; i++) out.push(s.charCodeAt(i));
+  return out;
+}
+
+fn hexVal(c: string): number {
+  const code = c.charCodeAt(0);
+  if (code >= 48 && code <= 57) return code - 48;
+  if (code >= 97 && code <= 102) return code - 87;
+  if (code >= 65 && code <= 70) return code - 55;
+  return 0;
+}
+
+fn hexBytes(s: string): number[] {
+  const out: number[] = [];
+  let i = 0;
+  while (i < s.length) {
+    const c = s.substring(i, i + 1);
+    if (c === " ") {
+      i += 1;
+      continue;
+    }
+    out.push(hexVal(c) * 16 + hexVal(s.substring(i + 1, i + 2)));
+    i += 2;
+  }
+  return out;
+}
+
+fn lcgBytes(n: number, seed: number): number[] {
+  const out: number[] = [];
+  let x = seed;
+  for (let i = 0; i < n; i++) {
+    x = (x * 48271) % 2147483647;
+    out.push(x % 256);
+  }
+  return out;
+}
+
+fn rangeBytes(n: number): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < n; i++) out.push(i % 256);
+  return out;
+}
+
+fn repeatBytes(b: number[], n: number): number[] {
+  const out: number[] = [];
+  for (let k = 0; k < n; k++) for (const x of b) out.push(x);
+  return out;
+}
+
+fn cat(a: number[], b: number[]): number[] {
+  const out: number[] = [];
+  for (const x of a) out.push(x);
+  for (const x of b) out.push(x);
+  return out;
+}
+
+fn u16le(vals: number[]): number[] {
+  const out: number[] = [];
+  for (const v of vals) {
+    out.push(v & 255);
+    out.push((v >> 8) & 255);
+  }
+  return out;
+}
+
+const F32_HEX = "00 00 00 00 00 00 00 80 00 00 80 3f 00 00 80 bf cd cc cc 3d 01 00 00 00 01 00 00 80 00 00 80 00 ff ff 7f 00 ff ff 7f 7f 00 00 80 7f 00 00 80 ff 00 00 c0 7f 00 00 c0 3f 00 00 20 40 00 00 00 3f 65 20 f1 47";
+const F64_HEX = "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 80 00 00 00 00 00 00 f0 3f 00 00 00 00 00 00 f0 bf 9a 99 99 99 99 99 b9 3f 01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 80 00 00 00 00 00 00 10 00 ff ff ff ff ff ff 0f 00 ff ff ff ff ff ff ef 7f 00 00 00 00 00 00 f0 7f 00 00 00 00 00 00 f0 ff 00 00 00 00 00 00 f8 7f 00 00 00 00 00 00 f8 3f 00 00 00 00 00 00 04 40 00 00 00 00 00 00 e0 3f c9 76 be 9f 0c 24 fe 40 7d c3 94 25 ad 49 b2 54 30 05 8e e4 2e ff 2b 2b";
+const F16_HEX = "00 00 00 80 00 3c 00 bc ff 7b 01 00 ff 03 00 7c 00 fc 00 7e 55 35 48 42 00 c0 00 04 02 00";
+const FBRAIN_HEX = "00 00 00 80 80 3f 80 bf 00 40 00 3f 7f 7f 01 00 80 7f 80 ff c0 7f 49 40 2e 3e 80 00";
+const LD_HEX = "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 80 00 00 00 00 00 00 00 00 00 00 00 00 00 80 ff 3f 00 00 00 00 00 00 00 00 00 00 00 00 00 80 ff bf 00 00 00 00 00 00 00 00 00 00 00 00 00 c0 ff 3f 00 00 00 00 00 00 35 c2 68 21 a2 da 0f c9 00 40 00 00 00 00 00 00 cd cc cc cc cc cc cc cc fb 3f 00 00 00 00 00 00 00 00 00 00 00 00 00 80 01 00 00 00 00 00 00 00 ff ff ff ff ff ff ff ff fe 7f 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ff ff ff ff ff ff ff 7f 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 80 ff 7f 00 00 00 00 00 00 00 00 00 00 00 00 00 80 ff ff 00 00 00 00 00 00 00 00 00 00 00 00 00 c0 ff 7f 00 00 00 00 00 00 00 00 00 00 00 00 00 80 00 40 00 00 00 00 00 00";
+const LDPSEUDO_HEX = "00 00 00 00 00 00 f0 bf 00 00 00 00 00 00 00 00";
+
+fn fixtures(): Fixture[] {
+  const fsx: Fixture[] = [];
+  fsx.push(new Fixture("small", bytesOf("hello world\n")));
+  fsx.push(new Fixture("empty", []));
+  fsx.push(new Fixture("zero64", repeatBytes([0], 64)));
+  fsx.push(new Fixture("rand100", lcgBytes(100, 42)));
+  fsx.push(new Fixture("rand4k", lcgBytes(4096, 7)));
+  fsx.push(new Fixture("allbytes", rangeBytes(256)));
+  fsx.push(new Fixture("all16", u16le(rangeBytes(1024))));
+  fsx.push(new Fixture("f32", hexBytes(F32_HEX)));
+  fsx.push(new Fixture("f64", hexBytes(F64_HEX)));
+  fsx.push(new Fixture("f16", hexBytes(F16_HEX)));
+  fsx.push(new Fixture("fbrain", hexBytes(FBRAIN_HEX)));
+  fsx.push(new Fixture("ld", hexBytes(LD_HEX)));
+  fsx.push(new Fixture("ldpseudo", hexBytes(LDPSEUDO_HEX)));
+  const strs = cat(
+    cat(bytesOf("abc\u0000defg\u0000hi\u0000\u0000\u0000xyz"), bytesOf("a\tb\nc\u0000")),
+    cat(bytesOf("tab\there\u0000"), bytesOf("longer string with spaces\u0000")));
+  fsx.push(new Fixture("strs", strs));
+  fsx.push(new Fixture("text", repeatBytes(bytesOf("The quick brown fox\njumps over the lazy dog\n"), 4)));
+  return fsx;
+}
+
+fn cases(): Case[] {
+  const cs: Case[] = [];
+  const add = (name: string, args: string[]): Case => {
+    const c = new Case(name, args);
+    cs.push(c);
+    return c;
+  };
+  const SMALL = bytesOf("hello world\n");
+  const RAND100 = lcgBytes(100, 42);
+  const STRS = cat(
+    cat(bytesOf("abc\u0000defg\u0000hi\u0000\u0000\u0000xyz"), bytesOf("a\tb\nc\u0000")),
+    cat(bytesOf("tab\there\u0000"), bytesOf("longer string with spaces\u0000")));
+
+  // defaults and address radices
+  add("default small", ["small"]);
+  add("default empty", ["empty"]);
+  add("default zero64", ["zero64"]);
+  add("default rand100", ["rand100"]);
+  add("default rand4k", ["rand4k"]);
+  add("A d rand100", ["-A", "d", "rand100"]);
+  add("A o rand100", ["-A", "o", "rand100"]);
+  add("A x rand100", ["-A", "x", "rand100"]);
+  add("A n rand100", ["-A", "n", "rand100"]);
+  add("A d small", ["-A", "d", "small"]);
+  add("A x small", ["-A", "x", "small"]);
+  add("A n small", ["-A", "n", "small"]);
+  add("address-radix=d", ["--address-radix=d", "rand100"]);
+  add("address-radix=x", ["--address-radix=x", "rand100"]);
+  add("address-radix=n", ["--address-radix=n", "rand100"]);
+  add("address-radix=o", ["--address-radix=o", "rand100"]);
+  add("A d zero64", ["-A", "d", "zero64"]);
+  add("A n zero64", ["-A", "n", "zero64"]);
+  add("A d rand4k", ["-A", "d", "rand4k"]);
+  add("A x rand4k", ["-A", "x", "rand4k"]);
+
+  // format specs
+  add("t a allbytes", ["-t", "a", "allbytes"]);
+  add("t c allbytes", ["-t", "c", "allbytes"]);
+  add("t c small", ["-t", "c", "small"]);
+  add("t c text", ["-t", "c", "text"]);
+  add("t d1 allbytes", ["-t", "d1", "allbytes"]);
+  add("t d2 all16", ["-t", "d2", "all16"]);
+  add("t d4 rand100", ["-t", "d4", "rand100"]);
+  add("t d8 rand100", ["-t", "d8", "rand100"]);
+  add("t u1 allbytes", ["-t", "u1", "allbytes"]);
+  add("t u2 all16", ["-t", "u2", "all16"]);
+  add("t u4 rand100", ["-t", "u4", "rand100"]);
+  add("t u8 rand100", ["-t", "u8", "rand100"]);
+  add("t o1 allbytes", ["-t", "o1", "allbytes"]);
+  add("t o2 all16", ["-t", "o2", "all16"]);
+  add("t o4 rand100", ["-t", "o4", "rand100"]);
+  add("t o8 rand100", ["-t", "o8", "rand100"]);
+  add("t x1 allbytes", ["-t", "x1", "allbytes"]);
+  add("t x2 all16", ["-t", "x2", "all16"]);
+  add("t x4 rand100", ["-t", "x4", "rand100"]);
+  add("t x8 rand100", ["-t", "x8", "rand100"]);
+  add("t dC allbytes", ["-t", "dC", "allbytes"]);
+  add("t dS all16", ["-t", "dS", "all16"]);
+  add("t dI rand100", ["-t", "dI", "rand100"]);
+  add("t dL rand100", ["-t", "dL", "rand100"]);
+  add("t uC allbytes", ["-t", "uC", "allbytes"]);
+  add("t uS all16", ["-t", "uS", "all16"]);
+  add("t uI rand100", ["-t", "uI", "rand100"]);
+  add("t uL rand100", ["-t", "uL", "rand100"]);
+  add("t oC allbytes", ["-t", "oC", "allbytes"]);
+  add("t oS all16", ["-t", "oS", "all16"]);
+  add("t oI rand100", ["-t", "oI", "rand100"]);
+  add("t oL rand100", ["-t", "oL", "rand100"]);
+  add("t xC allbytes", ["-t", "xC", "allbytes"]);
+  add("t xS all16", ["-t", "xS", "all16"]);
+  add("t xI rand100", ["-t", "xI", "rand100"]);
+  add("t xL rand100", ["-t", "xL", "rand100"]);
+  add("t d default", ["-t", "d", "rand100"]);
+  add("t o default", ["-t", "o", "rand100"]);
+  add("t u default", ["-t", "u", "rand100"]);
+  add("t x default", ["-t", "x", "rand100"]);
+  add("t f default", ["-t", "f", "f64"]);
+  add("t x1z allbytes", ["-t", "x1z", "allbytes"]);
+  add("t x1z small", ["-t", "x1z", "small"]);
+  add("t x4z rand100", ["-t", "x4z", "rand100"]);
+  add("t cz allbytes", ["-t", "cz", "allbytes"]);
+  add("t az allbytes", ["-t", "az", "allbytes"]);
+  add("t d2z all16", ["-t", "d2z", "all16"]);
+  add("t fFz f32", ["-t", "fFz", "f32"]);
+  add("t x1 x2 rand100", ["-t", "x1", "-t", "x2", "rand100"]);
+  add("t x1 d2 rand100", ["-t", "x1", "-t", "d2", "rand100"]);
+  add("t x1 x2 x4 rand100", ["-t", "x1", "-t", "x2", "-t", "x4", "rand100"]);
+  add("t x1 x2 x4 x8 rand100", ["-t", "x1", "-t", "x2", "-t", "x4", "-t", "x8", "rand100"]);
+  add("t a c rand100", ["-t", "a", "-t", "c", "rand100"]);
+  add("t x1z x2z rand100", ["-t", "x1z", "-t", "x2z", "rand100"]);
+  add("t x1 x2 x4 attached", ["-t", "x1", "-t", "x2", "-t", "x4", "rand100"]);
+  add("t x4 fF rand100", ["-t", "x4", "-t", "fF", "rand100"]);
+  add("t d1 o2 x4 rand100", ["-t", "d1", "-t", "o2", "-t", "x4", "rand100"]);
+  add("t fF f32", ["-t", "fF", "f32"]);
+  add("t fD f64", ["-t", "fD", "f64"]);
+  add("t fH f16", ["-t", "fH", "f16"]);
+  add("t fB fbrain", ["-t", "fB", "fbrain"]);
+  add("t fL ld", ["-t", "fL", "ld"]);
+  add("t f2 f16", ["-t", "f2", "f16"]);
+  add("t f4 f32", ["-t", "f4", "f32"]);
+  add("t f8 f64", ["-t", "f8", "f64"]);
+  add("t f16 ld", ["-t", "f16", "ld"]);
+  add("t fF rand4k", ["-t", "fF", "rand4k"]);
+  add("t fD rand4k", ["-t", "fD", "rand4k"]);
+  add("t fH rand4k", ["-t", "fH", "rand4k"]);
+  add("t fB rand4k", ["-t", "fB", "rand4k"]);
+  add("t fL ld w32", ["-t", "fL", "-w", "32", "ld"]);
+  add("t fL ld A x", ["-t", "fL", "-A", "x", "ld"]);
+  add("t fL ld endian big", ["-t", "fL", "--endian=big", "ld"]);
+  add("t fL ldpseudo", ["-t", "fL", "ldpseudo"]).knownDiff();
+  add("t fL ldpseudo endian big", ["-t", "fL", "--endian=big", "ldpseudo"]);
+  add("t x1z rand100", ["-t", "x1z", "rand100"]);
+  add("t x2z rand100", ["-t", "x2z", "rand100"]);
+  add("t x8z rand100", ["-t", "x8z", "rand100"]);
+  add("t cz rand100", ["-t", "cz", "rand100"]);
+  add("t az rand100", ["-t", "az", "rand100"]);
+  add("t d1z rand100", ["-t", "d1z", "rand100"]);
+  add("t fFz rand100", ["-t", "fFz", "rand100"]);
+  add("t fDz rand100", ["-t", "fDz", "rand100"]);
+  add("t fHz rand100", ["-t", "fHz", "rand100"]);
+  add("t fBz rand100", ["-t", "fBz", "rand100"]);
+  add("t fLz ld", ["-t", "fLz", "ld"]);
+
+  // old-style format flags
+  add("old -a", ["-a", "rand100"]);
+  add("old -b", ["-b", "rand100"]);
+  add("old -c", ["-c", "rand100"]);
+  add("old -d", ["-d", "rand100"]);
+  add("old -D", ["-D", "rand100"]);
+  add("old -e", ["-e", "rand100"]);
+  add("old -f", ["-f", "rand100"]);
+  add("old -F", ["-F", "rand100"]);
+  add("old -h", ["-h", "rand100"]);
+  add("old -H", ["-H", "rand100"]);
+  add("old -i", ["-i", "rand100"]);
+  add("old -I", ["-I", "rand100"]);
+  add("old -l", ["-l", "rand100"]);
+  add("old -L", ["-L", "rand100"]);
+  add("old -o", ["-o", "rand100"]);
+  add("old -O", ["-O", "rand100"]);
+  add("old -s", ["-s", "rand100"]);
+  add("old -x", ["-x", "rand100"]);
+  add("old -X", ["-X", "rand100"]);
+  add("old -B", ["-B", "rand100"]);
+  add("old -x -c", ["-x", "-c", "rand100"]);
+  add("old -b -c -x", ["-b", "-c", "-x", "rand100"]);
+  add("old -a -c", ["-a", "-c", "rand100"]);
+  add("old -x -t x1", ["-x", "-t", "x1", "rand100"]);
+
+  // width
+  add("w8 rand100", ["-w8", "rand100"]);
+  add("w16 rand100", ["-w16", "rand100"]);
+  add("w32 rand100", ["-w32", "rand100"]);
+  add("w noarg rand100", ["-w", "rand100"]);
+  add("w100 rand100", ["-w100", "rand100"]);
+  add("w8 x1 rand100", ["-w8", "-t", "x1", "rand100"]);
+  add("w8 x2 rand100", ["-w8", "-t", "x2", "rand100"]);
+  add("w8 x4 rand100", ["-w8", "-t", "x4", "rand100"]);
+  add("w8 x8 rand100", ["-w8", "-t", "x8", "rand100"]);
+  add("w16 x8 rand100", ["-w16", "-t", "x8", "rand100"]);
+  add("w24 x8 rand100", ["-w24", "-t", "x8", "rand100"]);
+  add("w32 x8 rand100", ["-w32", "-t", "x8", "rand100"]);
+  add("w40 x8 rand100", ["-w40", "-t", "x8", "rand100"]);
+  add("w12 x4 rand100", ["-w12", "-t", "x4", "rand100"]);
+  add("w12 x1 x2 rand100", ["-w12", "-t", "x1", "-t", "x2", "rand100"]);
+  add("w13 x1 x2 rand100", ["-w13", "-t", "x1", "-t", "x2", "rand100"]);
+  add("w13 x4 rand100", ["-w13", "-t", "x4", "rand100"]);
+  add("w7 x2 rand100", ["-w7", "-t", "x2", "rand100"]);
+  add("w1 x1 rand100", ["-w1", "-t", "x1", "rand100"]);
+  add("w2 x1 rand100", ["-w2", "-t", "x1", "rand100"]);
+  add("w3 x1 rand100", ["-w3", "-t", "x1", "rand100"]);
+  add("w100 x1 x8 rand100", ["-w100", "-t", "x1", "-t", "x8", "rand100"]);
+  add("w8 fD rand4k", ["-w8", "-t", "fD", "rand4k"]);
+  add("w16 fD rand4k", ["-w16", "-t", "fD", "rand4k"]);
+  add("w24 fD rand4k", ["-w24", "-t", "fD", "rand4k"]);
+  add("w32 fD rand4k", ["-w32", "-t", "fD", "rand4k"]);
+  add("w48 fD rand4k", ["-w48", "-t", "fD", "rand4k"]);
+  add("w16 fF rand4k", ["-w16", "-t", "fF", "rand4k"]);
+  add("w8 fF rand4k", ["-w8", "-t", "fF", "rand4k"]);
+  add("w4 fF rand4k", ["-w4", "-t", "fF", "rand4k"]);
+  add("w4 fD rand4k", ["-w4", "-t", "fD", "rand4k"]);
+  add("w8 fF fD rand4k", ["-w8", "-t", "fF", "-t", "fD", "rand4k"]);
+  add("width=16 rand100", ["--width=16", "rand100"]);
+  add("width=8 x2 rand100", ["--width=8", "-t", "x2", "rand100"]);
+  add("width rand100", ["--width", "rand100"]);
+  add("w0 rand100", ["-w0", "rand100"]);
+  add("w 8 rand100", ["-w", "8", "rand100"]);
+  add("w0 attached", ["-w0", "small"]);
+
+  // duplicate suppression
+  add("zero64 dup", ["zero64"]);
+  add("v zero64", ["-v", "zero64"]);
+  add("output-duplicates zero64", ["--output-duplicates", "zero64"]);
+  add("zero64 rand100", ["zero64", "rand100"]);
+  add("zero64 zero64", ["zero64", "zero64"]);
+  add("rand100 zero64", ["rand100", "zero64"]);
+  add("zero64 N32", ["-N", "32", "zero64"]);
+  add("zero64 N33", ["-N", "33", "zero64"]);
+  add("zero64 w8", ["-w8", "zero64"]);
+  add("zero64 v w8", ["-v", "-w8", "zero64"]);
+  add("zero64 x1 x2", ["-t", "x1", "-t", "x2", "zero64"]);
+  add("zero64 A n", ["-A", "n", "zero64"]);
+  add("zero64 A d", ["-A", "d", "zero64"]);
+  add("zero64 v A n", ["-v", "-A", "n", "zero64"]);
+
+  // skip and limit
+  add("j4 rand100", ["-j4", "rand100"]);
+  add("j4 N8 rand100", ["-j4", "-N8", "rand100"]);
+  add("N0 rand100", ["-N0", "rand100"]);
+  add("N8 rand100", ["-N8", "rand100"]);
+  add("N200 rand100", ["-N200", "rand100"]);
+  add("j100 rand100", ["-j100", "rand100"]);
+  add("j101 rand100", ["-j101", "rand100"]);
+  add("j4K rand100", ["-j4K", "rand100"]);
+  add("j1b rand100", ["-j1b", "rand100"]);
+  add("j0x10 rand100", ["-j0x10", "rand100"]);
+  add("j010 rand100", ["-j010", "rand100"]);
+  add("j 4 rand100", ["-j", "4", "rand100"]);
+  add("N 8 rand100", ["-N", "8", "rand100"]);
+  add("j1KB rand100", ["-j1KB", "rand100"]);
+  add("j1KiB rand100", ["-j1KiB", "rand100"]);
+  add("j1M rand100", ["-j1M", "rand100"]);
+  add("j1B rand100", ["-j1B", "rand100"]);
+  add("j1k rand100", ["-j1k", "rand100"]);
+  add("j1K rand100", ["-j1K", "rand100"]);
+  add("j1m rand100", ["-j1m", "rand100"]);
+  add("j1G rand100", ["-j1G", "rand100"]);
+  add("j1T rand100", ["-j1T", "rand100"]);
+  add("j1P rand100", ["-j1P", "rand100"]);
+  add("j1E rand100", ["-j1E", "rand100"]);
+  add("j1Z rand100", ["-j1Z", "rand100"]);
+  add("j1Y rand100", ["-j1Y", "rand100"]);
+  add("j1R rand100", ["-j1R", "rand100"]);
+  add("j1Q rand100", ["-j1Q", "rand100"]);
+  add("j1Qb rand100", ["-j1Qb", "rand100"]);
+  add("j1Ki rand100", ["-j1Ki", "rand100"]);
+  add("j1x rand100", ["-j1x", "rand100"]);
+  add("j-1 rand100", ["-j-1", "rand100"]);
+  add("N-1 rand100", ["-N-1", "rand100"]);
+  add("j0 rand100", ["-j0", "rand100"]);
+  add("j0 N0 rand100", ["-j0", "-N0", "rand100"]);
+  add("j10 N20 rand100", ["-j10", "-N20", "rand100"]);
+  add("j10 N20 small rand100", ["-j10", "-N20", "small", "rand100"]);
+  add("j10 small rand100", ["-j10", "small", "rand100"]);
+  add("j5 N5 small rand100", ["-j5", "-N5", "small", "rand100"]);
+  add("skip-bytes=4", ["--skip-bytes=4", "rand100"]);
+  add("read-bytes=8", ["--read-bytes=8", "rand100"]);
+  add("skip-bytes=4 read-bytes=8", ["--skip-bytes=4", "--read-bytes=8", "rand100"]);
+  add("j4 N8 w8", ["-j4", "-N8", "-w8", "rand100"]);
+  add("j4 N8 x1", ["-j4", "-N8", "-t", "x1", "rand100"]);
+  add("j4 N8 x4", ["-j4", "-N8", "-t", "x4", "rand100"]);
+  add("j4 N8 x8", ["-j4", "-N8", "-t", "x8", "rand100"]);
+  add("j4 N8 A n", ["-j4", "-N8", "-A", "n", "rand100"]);
+  add("j4 N8 A d", ["-j4", "-N8", "-A", "d", "rand100"]);
+  add("j4 N8 A x", ["-j4", "-N8", "-A", "x", "rand100"]);
+  add("j4 N8 fD", ["-j4", "-N8", "-t", "fD", "rand100"]);
+  add("j4 N8 fF", ["-j4", "-N8", "-t", "fF", "rand100"]);
+  add("N3 x4", ["-N3", "-t", "x4", "rand100"]);
+  add("N5 x4", ["-N5", "-t", "x4", "rand100"]);
+  add("N7 x8", ["-N7", "-t", "x8", "rand100"]);
+  add("N1 x8", ["-N1", "-t", "x8", "rand100"]);
+
+  // strings
+  add("S strs", ["-S", "strs"]);
+  add("S2 strs", ["-S2", "strs"]);
+  add("S3 strs", ["-S3", "strs"]);
+  add("S4 strs", ["-S4", "strs"]);
+  add("S5 strs", ["-S5", "strs"]);
+  add("S6 strs", ["-S6", "strs"]);
+  add("S7 strs", ["-S7", "strs"]);
+  add("S8 strs", ["-S8", "strs"]);
+  add("S9 strs", ["-S9", "strs"]);
+  add("S10 strs", ["-S10", "strs"]);
+  add("S0 strs", ["-S0", "strs"]);
+  add("S1 strs", ["-S1", "strs"]);
+  add("S 4 strs", ["-S", "4", "strs"]);
+  add("strings strs", ["--strings", "strs"]);
+  add("strings=4 strs", ["--strings=4", "strs"]);
+  add("strings=0 strs", ["--strings=0", "strs"]);
+  add("S allbytes", ["-S", "allbytes"]);
+  add("S2 allbytes", ["-S2", "allbytes"]);
+  add("S1 allbytes", ["-S1", "allbytes"]);
+  add("S rand4k", ["-S", "rand4k"]);
+  add("S4 rand4k", ["-S4", "rand4k"]);
+  add("S10 rand4k", ["-S10", "rand4k"]);
+  add("A d S rand4k", ["-A", "d", "-S", "rand4k"]);
+  add("A x S rand4k", ["-A", "x", "-S", "rand4k"]);
+  add("A n S rand4k", ["-A", "n", "-S", "rand4k"]);
+  add("w8 S rand4k", ["-w8", "-S", "rand4k"]);
+  add("S N100 rand4k", ["-S", "-N", "100", "rand4k"]);
+  add("S j100 rand4k", ["-S", "-j", "100", "rand4k"]);
+  add("S j100 N200 rand4k", ["-S", "-j", "100", "-N", "200", "rand4k"]);
+  add("v S rand4k", ["-v", "-S", "rand4k"]);
+  add("S with t", ["-S", "-t", "x1", "strs"]);
+  add("S -1 strs", ["-S-1", "strs"]);
+  add("S 1x strs", ["-S1x", "strs"]);
+  add("S small", ["-S", "small"]);
+  add("S text", ["-S", "text"]);
+  add("S N5 strs", ["-S", "-N", "5", "strs"]);
+  add("S N4 strs", ["-S", "-N", "4", "strs"]);
+  add("S N3 strs", ["-S", "-N", "3", "strs"]);
+  add("S N2 strs", ["-S", "-N", "2", "strs"]);
+  add("S N1 strs", ["-S", "-N", "1", "strs"]);
+  add("S N0 strs", ["-S", "-N", "0", "strs"]);
+  add("S j4 strs", ["-S", "-j", "4", "strs"]);
+  add("S j4 N10 strs", ["-S", "-j", "4", "-N", "10", "strs"]);
+  add("S j3 strs", ["-S", "-j", "3", "strs"]);
+  add("S j1 strs", ["-S", "-j", "1", "strs"]);
+  add("S j100 strs", ["-S", "-j", "100", "strs"]);
+  add("S j1000 strs", ["-S", "-j", "1000", "strs"]);
+  add("S2 j4 N10 strs", ["-S2", "-j", "4", "-N", "10", "strs"]);
+  add("S A d strs", ["-A", "d", "-S", "strs"]);
+  add("S A x strs", ["-A", "x", "-S", "strs"]);
+  add("S A n strs", ["-A", "n", "-S", "strs"]);
+  add("S empty", ["-S", "empty"]);
+  add("S zero64", ["-S", "zero64"]);
+  add("S0 zero64", ["-S0", "zero64"]);
+
+  // endian
+  add("endian big x2 all16", ["--endian=big", "-t", "x2", "all16"]);
+  add("endian big x4 rand100", ["--endian=big", "-t", "x4", "rand100"]);
+  add("endian big x8 rand100", ["--endian=big", "-t", "x8", "rand100"]);
+  add("endian big d2 all16", ["--endian=big", "-t", "d2", "all16"]);
+  add("endian big d4 rand100", ["--endian=big", "-t", "d4", "rand100"]);
+  add("endian big d8 rand100", ["--endian=big", "-t", "d8", "rand100"]);
+  add("endian big o8 rand100", ["--endian=big", "-t", "o8", "rand100"]);
+  add("endian big u8 rand100", ["--endian=big", "-t", "u8", "rand100"]);
+  add("endian big fF f32", ["--endian=big", "-t", "fF", "f32"]);
+  add("endian big fD f64", ["--endian=big", "-t", "fD", "f64"]);
+  add("endian big fH f16", ["--endian=big", "-t", "fH", "f16"]);
+  add("endian big fB fbrain", ["--endian=big", "-t", "fB", "fbrain"]);
+  add("endian big fL ld", ["--endian=big", "-t", "fL", "ld"]);
+  add("endian little x2 all16", ["--endian=little", "-t", "x2", "all16"]);
+  add("endian big x1 allbytes", ["--endian=big", "-t", "x1", "allbytes"]);
+  add("endian big sep x2 all16", ["--endian", "big", "-t", "x2", "all16"]);
+  add("endian big x1z allbytes", ["--endian=big", "-t", "x1z", "allbytes"]);
+  add("endian big x2 rand4k", ["--endian=big", "-t", "x2", "rand4k"]);
+  add("endian big fD rand4k", ["--endian=big", "-t", "fD", "rand4k"]);
+  add("endian big fF rand4k", ["--endian=big", "-t", "fF", "rand4k"]);
+  add("endian big d2 rand4k", ["--endian=big", "-t", "d2", "rand4k"]);
+  add("endian big o2 rand4k", ["--endian=big", "-t", "o2", "rand4k"]);
+
+  // old-style offsets and labels
+  add("old offset +4", ["rand100", "+4"]);
+  add("old offset 4", ["rand100", "4"]);
+  add("old offset +4.", ["rand100", "+4."]);
+  add("old offset +4b", ["rand100", "+4b"]);
+  add("old offset +4B", ["rand100", "+4B"]);
+  add("old offset +4.b", ["rand100", "+4.b"]);
+  add("old offset +4.B", ["rand100", "+4.B"]);
+  add("old offset +0x10", ["rand100", "+0x10"]);
+  add("old offset +010", ["rand100", "+010"]);
+  add("old offset +4.0", ["rand100", "+4.0"]);
+  add("old offset +4x", ["rand100", "+4x"]);
+  add("old offset small +4", ["small", "+4"]);
+  add("old offset small +11", ["small", "+11"]);
+  add("old offset small +12", ["small", "+12"]);
+  add("old offset +0", ["rand100", "+0"]);
+  add("old offset +4 with t", ["rand100", "+4", "-t", "x1"]);
+  add("old offset +4 with A x", ["rand100", "+4", "-A", "x"]);
+  add("old offset -x +4", ["-x", "rand100", "+4"]);
+  add("old offset -x 4", ["-x", "rand100", "4"]);
+  add("old offset -b +4", ["-b", "rand100", "+4"]);
+  add("traditional label", ["--traditional", "rand100", "+4", "+100"]);
+  add("traditional label A n", ["--traditional", "-A", "n", "rand100", "+4", "+100"]);
+  add("traditional label A d", ["--traditional", "-A", "d", "rand100", "+4", "+100"]);
+  add("traditional label A x", ["--traditional", "-A", "x", "rand100", "+4", "+100"]);
+  add("traditional offset only", ["--traditional", "rand100", "+4"]);
+  add("traditional 3 args", ["--traditional", "rand100", "4", "100"]);
+  add("traditional 4 args", ["--traditional", "rand100", "+4", "+100", "+200"]);
+  add("traditional two files", ["--traditional", "small", "small"]);
+  add("traditional label with t", ["--traditional", "rand100", "+4", "+100", "-t", "x1"]);
+  add("traditional label with j", ["--traditional", "-j", "4", "rand100", "+4", "+100"]);
+  add("traditional label +4b", ["--traditional", "rand100", "+4b", "+100"]);
+  add("traditional label +100b", ["--traditional", "rand100", "+4", "+100b"]);
+  add("traditional label +0x100", ["--traditional", "rand100", "+4", "+0x100"]);
+  add("traditional label +100.", ["--traditional", "rand100", "+4", "+100."]);
+  add("traditional label +100.b", ["--traditional", "rand100", "+4", "+100.b"]);
+  add("traditional label +100.0", ["--traditional", "rand100", "+4", "+100.0"]);
+  add("traditional label small", ["--traditional", "small", "+4", "+100"]);
+  add("traditional label small +11", ["--traditional", "small", "+4", "+11"]);
+  add("traditional label small +12", ["--traditional", "small", "+4", "+12"]);
+  add("traditional label A n small", ["--traditional", "-A", "n", "small", "+4", "+11"]);
+  add("traditional label w8", ["--traditional", "-w8", "rand100", "+4", "+100"]);
+  add("traditional label x1", ["--traditional", "-t", "x1", "rand100", "+4", "+100"]);
+  add("traditional label x4", ["--traditional", "-t", "x4", "rand100", "+4", "+100"]);
+  add("traditional label x8", ["--traditional", "-t", "x8", "rand100", "+4", "+100"]);
+  add("traditional label N20", ["--traditional", "-N", "20", "rand100", "+4", "+100"]);
+  add("traditional label j10", ["--traditional", "-j", "10", "rand100", "+4", "+100"]);
+
+  // files and stdin
+  add("missing file", ["nope"]);
+  add("missing then file", ["nope", "rand100"]);
+  add("file then missing", ["rand100", "nope"]);
+  add("two files", ["small", "rand100"]);
+  add("two files N20", ["-N", "20", "small", "rand100"]);
+  add("two files j10", ["-j", "10", "small", "rand100"]);
+  add("three files", ["small", "rand100", "zero64"]);
+  add("empty + small", ["empty", "small"]);
+  add("small + empty", ["small", "empty"]);
+  add("empty + empty", ["empty", "empty"]);
+  add("dash stdin", ["-"]).withStdin(SMALL);
+  add("no args stdin", []).withStdin(SMALL);
+  add("dash twice", ["-", "-"]).withStdin(SMALL);
+  add("small dash", ["small", "-"]).withStdin(RAND100);
+  add("dash small", ["-", "small"]).withStdin(RAND100);
+  add("dashdash small", ["--", "small"]);
+  add("dashdash dash", ["--", "-"]).withStdin(SMALL);
+  add("dir", ["sub"]);
+  add("dir + file", ["sub", "small"]);
+  add("file + dir", ["small", "sub"]);
+  add("dir + dir", ["sub", "sub"]);
+  add("missing + dir", ["nope", "sub"]);
+  add("N8 dash", ["-N", "8", "-"]).withStdin(RAND100);
+  add("j4 dash", ["-j", "4", "-"]).withStdin(RAND100);
+  add("S dash", ["-S", "-"]).withStdin(STRS);
+  add("A n dash", ["-A", "n", "-"]).withStdin(SMALL);
+  add("stdin empty", []).withStdin([]);
+  add("stdin binary", ["-t", "x1", "-"]).withStdin(RAND100);
+  add("stdin strings", ["-S", "-"]).withStdin(STRS);
+
+  // errors and invalid arguments
+  add("A q", ["-A", "q", "rand100"]);
+  add("A empty", ["-A", "", "rand100"]);
+  add("t q", ["-t", "q", "rand100"]);
+  add("t x3", ["-t", "x3", "rand100"]);
+  add("t x16", ["-t", "x16", "rand100"]);
+  add("t f3", ["-t", "f3", "rand100"]);
+  add("t f1", ["-t", "f1", "rand100"]);
+  add("t f32", ["-t", "f32", "rand100"]);
+  add("t x0", ["-t", "x0", "rand100"]);
+  add("t d3", ["-t", "d3", "rand100"]);
+  add("t empty", ["-t", "", "rand100"]);
+  add("t x1q", ["-t", "x1q", "rand100"]);
+  add("t x1zq", ["-t", "x1zq", "rand100"]);
+  add("t xz", ["-t", "xz", "rand100"]);
+  add("t z", ["-t", "z", "rand100"]);
+  add("w0", ["-w0", "rand100"]);
+  add("w-1", ["-w-1", "rand100"]);
+  add("w1x", ["-w1x", "rand100"]);
+  add("w08", ["-w08", "rand100"]);
+  add("bad option Z", ["-Z", "rand100"]);
+  add("bad long option", ["--nope", "rand100"]);
+  add("endian mid", ["--endian=mid", "rand100"]);
+  add("endian missing arg", ["--endian"]);
+  add("A missing arg", ["-A"]);
+  add("t missing arg", ["-t"]);
+  add("j missing arg", ["-j"]);
+  add("N missing arg", ["-N"]);
+  add("S missing arg", ["-S"]);
+  add("t x1 t missing arg", ["-t", "x1", "-t"]);
+  add("skip-bytes missing arg", ["--skip-bytes"]);
+  add("read-bytes missing arg", ["--read-bytes"]);
+  add("format missing arg", ["--format"]);
+  add("address-radix missing arg", ["--address-radix"]);
+  add("width=0", ["--width=0", "rand100"]);
+  add("width=8", ["--width=8", "rand100"]);
+  add("strings=4", ["--strings=4", "strs"]);
+  add("strings=0", ["--strings=0", "strs"]);
+  add("strings", ["--strings", "strs"]);
+  add("help", ["--help"]).rcOnlyCase();
+  add("version", ["--version"]).rcOnlyCase();
+  add("t x1 -t x2 -w 4", ["-t", "x1", "-t", "x2", "-w", "4", "rand100"]);
+  add("t x1 -t x2 -w 5", ["-t", "x1", "-t", "x2", "-w", "5", "rand100"]);
+  add("t x4 -w 6", ["-t", "x4", "-w", "6", "rand100"]);
+  add("t x8 -w 12", ["-t", "x8", "-w", "12", "rand100"]);
+  add("t x8 -w 20", ["-t", "x8", "-w", "20", "rand100"]);
+  add("t fL -w 16", ["-t", "fL", "-w", "16", "ld"]);
+  add("t fL -w 32", ["-t", "fL", "-w", "32", "ld"]);
+  add("t fL -w 48", ["-t", "fL", "-w", "48", "ld"]);
+  add("t fL -w 64", ["-t", "fL", "-w", "64", "ld"]);
+  add("t fL -w 80", ["-t", "fL", "-w", "80", "ld"]);
+  add("t fL -w 100", ["-t", "fL", "-w", "100", "ld"]);
+  return cs;
+}
+
+fn main(): number {
+  const base = fs.mkdtemp("/tmp/spoke-od-");
+  const repoCwd = fs.cwd();
+  const env: Record<string, string> = { LC_ALL: "C", LANG: "C", PATH: "/usr/bin:/bin" };
+  fs.mkdir(base + "/sub");
+  for (const f of fixtures()) fs.writeFile(base + "/" + f.name, f.content);
+  let failures = 0;
+  let passed = 0;
+  let known = 0;
+  for (const c of cases()) {
+    fs.writeFile(base + "/in", c.stdin);
+    const shArgs: string[] = ["-c", "exec /usr/bin/od \"$@\" < in", "sh"];
+    for (const a of c.args) shArgs.push(a);
+    const gnu = os.spawnSync("/bin/sh", shArgs, { cwd: base, env: env, maxBuffer: 0 });
+    const gnuOut: string = gnu.stdout;
+    const gnuCode: number = gnu.status === null ? 99 : gnu.status;
+    os.chdir(base);
+    const ours = runOd(c.args, () => c.stdin, "od");
+    os.chdir(repoCwd);
+    let same = false;
+    if (c.rcOnly) same = gnuCode === ours.code;
+    else same = gnuOut === ours.out && gnuCode === ours.code;
+    if (c.known) {
+      known += 1;
+      if (same) println("KNOWN-MATCH " + c.name);
+      continue;
+    }
+    if (same) {
+      passed += 1;
+    } else {
+      failures += 1;
+      println("FAIL " + c.name);
+      println("  args: " + c.args.join(" "));
+      println("  gnu  (" + gnuCode + "): " + JSON.stringify(gnuOut.substring(0, 200)));
+      println("  spoke(" + ours.code + "): " + JSON.stringify(ours.out.substring(0, 200)));
+      if (ours.err !== "") println("  spoke err: " + JSON.stringify(ours.err.substring(0, 160)));
+    }
+  }
+  fs.rm(base, { recursive: true, force: true });
+  println("compat-od: " + passed + " passed, " + failures + " failed, " + known + " known differences");
+  return failures === 0 ? 0 : 1;
+}
+
+process.exit(main());
