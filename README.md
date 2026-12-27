@@ -93,8 +93,31 @@ exit status: 439 cases including every format and size, multi-spec
 layouts, odd widths, skip/limit suffixes, strings, endian swaps, old-style
 operands, missing files, directories and stdin.
 
-All twelve earlier applets are now in the tree, covered by GNU differential
-suites; `sed` and `od` are the tier-2 applets.
+`awk` has landed as the third tier-2 applet: the POSIX awk language with GNU
+awk 5.4.2's option surface (`-f -F -v -e -E -h -V -c -P -W` and the long
+forms `--file --source --exec --field-separator --assign --include --load
+--help --version --posix --traditional` plus the other accepted no-op flags),
+a lexer and recursive-descent parser for rules, patterns, ranges, functions
+and statements, and an interpreter with awk's four value kinds
+(uninitialised, number, string, strnum), the special variables `FS RS OFS ORS
+NF NR FNR FILENAME SUBSEP CONVFMT OFMT RSTART RLENGTH ARGC ARGV ENVIRON`,
+field splitting (whitespace, single character, regex, empty and paragraph
+mode), arrays with `in`, `delete` and `for (k in a)`, user functions with
+local parameters and recursion, the builtins `length substr index split sub
+gsub match sprintf sin cos atan2 exp log sqrt int rand srand tolower toupper
+system close fflush`, `getline` in all its forms, output redirection
+`> >> |` and `/dev/stdout`, `/dev/stderr`, `/dev/null`, `next`, `nextfile`,
+`exit` and `return`, and GNU's printf conversions (`d i o u x X f F e E g G c
+s %`) with exact-decimal rounding and ties-to-even. `tests/compat-awk.tdm`
+runs GNU awk 5.4.2 and spoke's `awk` on identical inputs and requires
+identical stdout, exit status and written files: 564 cases including strnum
+comparisons, uninitialised values, field and record rebuilding, `gsub` empty
+matches, printf edge cases, getline from files and pipes, redirections,
+functions, recursion, arrays, regex classes and escapes, option parsing,
+syntax errors and exit codes. 26 cases are listed as known differences below.
+
+All fourteen applets are now in the tree, covered by GNU differential suites:
+the eleven tier-1 tools and the three tier-2 applets `sed`, `od` and `awk`.
 
 ## Layout
 
@@ -127,6 +150,10 @@ src/sed.tdm        the stream editor
 tests/compat-sed.tdm the GNU differential suite for sed
 src/od.tdm         the octal dumper
 tests/compat-od.tdm the GNU differential suite for od
+src/awk.tdm        the awk lexer, parser and interpreter
+src/awkval.tdm     awk values, numeric conversion and printf formatting
+src/decimal.tdm    exact-decimal number formatting for awk's printf
+tests/compat-awk.tdm the GNU differential suite for awk
 tests/pattern.tdm  the pattern engine on its own
 bench/bench.sh     grep against GNU grep on the same bytes, load-gated, ABBA medians
 bench/mkcorpus.py  the deterministic corpus the bench reads
@@ -208,6 +235,16 @@ took 150 to 306 ms over three runs. The bounded `-N` cases are the ones in
 `bench/commands.sh`: the full-file `od -t fD` case (13 million doubles) is
 far over the bar, and the full-file `od -A n -t x1` case writes 314 MB.
 
+`awk` was added after that table was measured. On the same 104,857,872-byte
+corpus at load average 18.4 to 19.2 (other work on the box), five runs gave
+medians of 28,915 ms for `awk '{print $1}'`, 14,109 ms for `awk
+'/class/{n++} END{print n}'` and 27,210 ms for `awk '{n+=NF} END{print n}'`;
+GNU awk 5.4.2 on the same cases took 2,426 ms, 1,970 ms and 2,509 ms. The
+interpreter walks the AST per record and looks variables up by name, so it is
+an order of magnitude behind gawk and over the two-second bar on the full
+corpus; the three cases are in `bench/commands.sh` so the table prints the
+"no" verdict rather than hiding it. Re-measure on a quiet box.
+
 ## Known differences
 
 - `--no-ignore` is the default flipped: spoke skips `.git`, `node_modules` and
@@ -222,6 +259,25 @@ far over the bar, and the full-file `od -A n -t x1` case writes 314 MB.
   accepts `--posix` and `-u` without changing behaviour, and does not
   reproduce GNU's lazy-read quirk where `sed -n '$p' file dir` exits 0 after
   peeking at a directory.
+- `awk` implements POSIX awk plus the common gawk surface, not all of gawk:
+  `--csv`, `--json` and `-k` are refused with exit 1; `FPAT`, `FIELDWIDTHS`,
+  `PROCINFO`, `RT`, `IGNORECASE`, `gensub`, `strtonum`, `asort`/`asorti`,
+  `systime`/`strftime`/`mktime`, the bitwise builtins (`and`, `or`, `xor`,
+  `compl`, `lshift`, `rshift`), indirect calls (`@g()`), true arrays of
+  arrays, `%a`/`%A` hex floats and the `-W` options are not implemented; the
+  compat suite lists each as a known difference.
+- `awk` regex alternation is leftmost-first (the tandem regex engine), not
+  POSIX leftmost-longest: `match("abc", /a|ab/)` sets `RLENGTH` to 1 where
+  gawk sets 2, and `sub(/a|ab/, "X", "abc")` gives `"Xbc"` where gawk gives
+  `"Xc"`.
+- `awk` strings are Unicode code points, not bytes: `length()` counts code
+  points, `toupper`/`tolower` are Unicode-aware, and `%c` with a code of 128
+  or more emits that code point (UTF-8) rather than a raw byte.
+- `awk`'s `rand()` uses a Lehmer generator seeded at 1, so its sequence
+  differs from gawk's; `srand()` returns the previous seed.
+- `awk` prints a NaN as `nan` where gawk prints `-nan` on this platform, and
+  accepts `--posix`, `--traditional`, `-c` and `-P` without changing
+  behaviour.
 - `od -t fL` prints 80-bit long doubles from their full 64-bit mantissa with
   exact decimal rounding, which matches GNU for every normal and subnormal
   value. For pseudo-denormals (a zero exponent with the integer bit set, an
