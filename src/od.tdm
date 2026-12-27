@@ -804,6 +804,7 @@ const charNames: string[] = [
 class Input {
   files: string[];
   idx: number = 0;
+  fd: number = -1;
   data: number[] = [];
   pos: number = 0;
   stdinUsed: boolean = false;
@@ -816,17 +817,23 @@ class Input {
     this.read = read;
     this.prog = prog;
   }
+  closeCurrent(): void {
+    if (this.fd >= 0) {
+      try {
+        fs.close(this.fd);
+      } catch (e) {
+      }
+      this.fd = -1;
+    }
+  }
   loadNext(): boolean {
     while (this.pos >= this.data.length) {
+      this.closeCurrent();
       if (this.idx >= this.files.length) return false;
       const name = this.files[this.idx];
       this.idx += 1;
       if (name === "-") {
-        if (this.stdinUsed) {
-          this.data = [];
-          this.pos = 0;
-          continue;
-        }
+        if (this.stdinUsed) continue;
         this.stdinUsed = true;
         try {
           this.data = this.read();
@@ -843,16 +850,21 @@ class Input {
         if (st.isDirectory) {
           this.err += this.prog + ": " + name + ": Is a directory\n";
           this.failed = true;
-          this.data = [];
-          this.pos = 0;
           continue;
         }
-        this.data = fs.readFileBytes(name);
+        this.fd = fs.open(name, "r");
       } catch (e) {
         this.err += this.prog + ": " + name + ": " + pathErrText(e) + "\n";
         this.failed = true;
+        continue;
+      }
+      try {
+        this.data = fs.readBytes(this.fd, 65536);
+      } catch (e) {
+        this.err += this.prog + ": " + name + ": " + pathErrText(e) + "\n";
+        this.failed = true;
+        this.closeCurrent();
         this.data = [];
-        this.pos = 0;
         continue;
       }
       this.pos = 0;
@@ -1089,6 +1101,69 @@ class Engine {
     return s;
   }
 
+  formatGQuick(x: number, p: number): string {
+    const raw = x.toPrecision(p);
+    let digits = "";
+    let e = 0;
+    const eIdx = raw.indexOf("e");
+    if (eIdx >= 0) {
+      const mant = raw.substring(0, eIdx);
+      e = Number(raw.substring(eIdx + 1));
+      digits = mant.replaceAll(".", "");
+    } else if (raw.substring(0, 2) === "0.") {
+      let k = 2;
+      while (k < raw.length && raw.substring(k, k + 1) === "0") k += 1;
+      digits = raw.substring(k).replaceAll(".", "");
+      e = -(k - 1);
+    } else {
+      const dot = raw.indexOf(".");
+      if (dot >= 0) {
+        digits = raw.substring(0, dot) + raw.substring(dot + 1);
+        e = dot - 1;
+      } else {
+        digits = raw;
+        e = raw.length - 1;
+      }
+    }
+    return formatGFromDigits(false, digits, e, p);
+  }
+
+  nearTie(x: number, p: number): boolean {
+    const raw = x.toPrecision(p);
+    const sVal = Number(raw);
+    const diff = x > sVal ? x - sVal : sVal - x;
+    let e = 0;
+    let lead = 0;
+    const eIdx = raw.indexOf("e");
+    if (eIdx >= 0) {
+      e = Number(raw.substring(eIdx + 1));
+      lead = Number(raw.substring(0, eIdx));
+    } else if (raw.substring(0, 2) === "0.") {
+      let k = 2;
+      while (k < raw.length && raw.substring(k, k + 1) === "0") k += 1;
+      e = -(k - 1);
+      lead = Number(raw) / Math.pow(10, e);
+    } else {
+      const dot = raw.indexOf(".");
+      if (dot >= 0) e = dot - 1;
+      else e = raw.length - 1;
+      lead = Number(raw) / Math.pow(10, e);
+    }
+    const half = x * (0.5 * Math.pow(10, 1 - p) / lead);
+    return diff >= half * (1 - 1e-9);
+  }
+
+  formatFloatAt(parts: FloatParts, prec: number): string {
+    const ax = parts.val < 0 ? -parts.val : parts.val;
+    if (this.nearTie(ax, prec)) {
+      const D = exactDigits(parts.m, parts.e);
+      const E = D.length - 1 + (parts.e < 0 ? parts.e : 0);
+      const r = roundDigits(D, E, prec);
+      return formatGFromDigits(parts.neg, r.ds, r.e, prec);
+    }
+    return (parts.neg ? "-" : "") + this.formatGQuick(ax, prec);
+  }
+
   formatFloatParts(parts: FloatParts, isFloat32: boolean): string {
     if (parts.cls === "nan") return parts.neg ? "-nan" : "nan";
     if (parts.cls === "inf") return parts.neg ? "-inf" : "inf";
@@ -1098,7 +1173,7 @@ class Engine {
     const start = ax < minNormal ? 1 : (isFloat32 ? 6 : 15);
     const bound = isFloat32 ? 9 : 17;
     let prec = start;
-    let s = this.formatGExact(parts.neg, parts.m, parts.e, prec);
+    let s = this.formatFloatAt(parts, prec);
     while (prec < bound) {
       const back = Number(s);
       if (isFloat32) {
@@ -1107,7 +1182,7 @@ class Engine {
         if (back === parts.val) return s;
       }
       prec += 1;
-      s = this.formatGExact(parts.neg, parts.m, parts.e, prec);
+      s = this.formatFloatAt(parts, prec);
     }
     return s;
   }
