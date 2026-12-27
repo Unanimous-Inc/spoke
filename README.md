@@ -183,6 +183,10 @@ average 0.7 to 1.1 while measuring:
 | `grep -rc class` | tree | 87 |
 | `grep -rl class` | tree | 77 |
 | `grep -rn class` | tree | 107 |
+| `od -A n -t x1 -N 4M` | big | 56 |
+| `od -t x8 -N 4M` | big | 151 |
+| `od -t fD -N 1M` | big | 785 |
+| `od --strings -N 4M` | big | 50 |
 
 The last three finish inside 140 ms, so they are path-walk bound rather than
 read bound. `grep -n` and `cut` used to append one line at a time to a class
@@ -196,6 +200,13 @@ corpus at load average 22 to 25 (other work on the box), five runs gave medians
 of 3.9 s for `sed 's/the/THE/g'` and 3.6 s for `sed -n '1,5p'`; the same
 commands used 2.3 s and 2.1 s of user CPU, so those wall times are contention
 and are not a verdict against the two-second bar. Re-measure on a quiet box.
+
+The four `od` rows were measured at load average 4 to 9, five runs per case,
+with GNU od 9.12 on the same cases at 3342 ms, 942 ms, 2272 ms and 252 ms
+respectively. The full-file `od -A n -t x1 big.txt` (104 MB in, 314 MB out)
+took 150 to 306 ms over three runs. The bounded `-N` cases are the ones in
+`bench/commands.sh`: the full-file `od -t fD` case (13 million doubles) is
+far over the bar, and the full-file `od -A n -t x1` case writes 314 MB.
 
 ## Known differences
 
