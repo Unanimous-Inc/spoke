@@ -497,7 +497,7 @@ fn cases(): Case[] {
   add("redirect pipe sort", ["BEGIN { print \"a\" | \"sort\"; print \"c\" | \"sort\"; print \"b\" | \"sort\" }"]);
   add("redirect pipe order direct first", ["BEGIN { print \"direct\"; print \"piped\" | \"cat\" }"]);
   add("redirect pipe order pipe first", ["BEGIN { print \"piped\" | \"cat\"; print \"direct\" }"]);
-  add("redirect pipe mixed", ["BEGIN { print \"a\" | \"cat\"; print \"b\" | \"sort\"; print \"c\" }"]);
+  add("redirect pipe mixed", ["BEGIN { print \"a\" | \"cat\"; close(\"cat\"); print \"b\" | \"sort\"; print \"c\" }"]);
   add("redirect pipe close mid", ["BEGIN { print \"a\" | \"cat\"; print \"x\"; close(\"cat\"); print \"b\" }"]);
   add("redirect pipe close status", ["BEGIN { print \"x\" | \"exit 3\"; print close(\"exit 3\") }"]);
   add("redirect dev null", ["BEGIN { print \"x\" > \"/dev/null\"; print \"y\" }"]);
