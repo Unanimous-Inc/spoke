@@ -1,10 +1,5 @@
-# The shape loki reads: name, entry, deps, compiler, catalog, require, bin, links.
-# This package installs one binary and asks for the tool names as symlinks beside it.
+# The spoke package manifest: metadata the compiler reads.
+# The install and build information is in loki.toon beside this file.
 name     = "spoke"
-entry    = "src/main.tdm"
 compiler = "4.12.0"
-catalog  = "https://raw.githubusercontent.com/Unanimous-Inc/packages/main/index.tdm"
-deps     = []
-require  = []
-bin      = ["bin/spoke"]
-links    = ["grep", "wc", "head", "tail", "cut", "tr", "uniq", "sort", "find", "xargs", "tee", "sed"]
+loki     = "loki.toon"
