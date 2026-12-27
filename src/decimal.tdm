@@ -1,0 +1,308 @@
+// Exact decimal conversion for number formatting: the shortest %g
+// representation that round-trips, and %e/%f/%g with ties-to-even rounding.
+
+export class Rounded {
+  ds: string = "";
+  e: number = 0;
+}
+
+export class Parts {
+  neg: boolean = false;
+  m: number = 0;
+  e: number = 0;
+}
+
+export fn decompose(x: number): Parts {
+  const p = new Parts();
+  let ax = x;
+  if (x < 0) {
+    p.neg = true;
+    ax = -x;
+  }
+  if (ax === 0) {
+    p.m = 0;
+    p.e = 0;
+    return p;
+  }
+  if (ax < 2.2250738585072014e-308) {
+    p.m = ax / 5e-324;
+    p.e = -1074;
+    return p;
+  }
+  let e = Math.floor(Math.log2(ax));
+  let scale = Math.pow(2, e);
+  while (ax / scale >= 2) {
+    e += 1;
+    scale = Math.pow(2, e);
+  }
+  while (ax / scale < 1) {
+    e -= 1;
+    scale = Math.pow(2, e);
+  }
+  p.m = ax / Math.pow(2, e - 52);
+  p.e = e - 52;
+  return p;
+}
+
+fn mulChunks(chunks: number[], k: number): void {
+  let carry = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    const v = chunks[i] * k + carry;
+    chunks[i] = v % 10000000;
+    carry = Math.floor(v / 10000000);
+  }
+  while (carry > 0) {
+    chunks.push(carry % 10000000);
+    carry = Math.floor(carry / 10000000);
+  }
+}
+
+export fn exactDigits(m: number, e: number): string {
+  const chunks: number[] = [];
+  let mm = m;
+  while (mm > 0) {
+    const r = mm % 10000000;
+    chunks.push(r);
+    mm = (mm - r) / 10000000;
+  }
+  if (chunks.length === 0) chunks.push(0);
+  if (e > 0) {
+    let left = e;
+    while (left >= 20) {
+      mulChunks(chunks, 1048576);
+      left -= 20;
+    }
+    while (left > 0) {
+      mulChunks(chunks, 2);
+      left -= 1;
+    }
+  } else if (e < 0) {
+    let left = -e;
+    while (left >= 12) {
+      mulChunks(chunks, 244140625);
+      left -= 12;
+    }
+    while (left > 0) {
+      mulChunks(chunks, 5);
+      left -= 1;
+    }
+  }
+  let s = String(chunks[chunks.length - 1]);
+  for (let i = chunks.length - 2; i >= 0; i--) {
+    let part = String(chunks[i]);
+    while (part.length < 7) part = "0" + part;
+    s += part;
+  }
+  return s;
+}
+
+export fn roundDigits(D: string, E: number, p: number): Rounded {
+  const r = new Rounded();
+  let ds = D;
+  let e = E;
+  if (ds.length > p) {
+    const next = ds.charCodeAt(p) - 48;
+    let roundUp = false;
+    if (next > 5) roundUp = true;
+    else if (next === 5) {
+      let any = false;
+      for (let k = p + 1; k < ds.length; k++) {
+        if (ds.substring(k, k + 1) !== "0") {
+          any = true;
+          break;
+        }
+      }
+      if (any) roundUp = true;
+      else roundUp = ((ds.charCodeAt(p - 1) - 48) % 2 === 1);
+    }
+    ds = ds.substring(0, p);
+    if (roundUp) {
+      const arr: string[] = [];
+      for (let k = 0; k < ds.length; k++) arr.push(ds.substring(k, k + 1));
+      let k = arr.length - 1;
+      let carry = true;
+      while (k >= 0 && carry) {
+        if (arr[k] === "9") {
+          arr[k] = "0";
+          k -= 1;
+        } else {
+          arr[k] = String.fromCharCode(arr[k].charCodeAt(0) + 1);
+          carry = false;
+        }
+      }
+      if (carry) {
+        ds = "1" + arr.join("");
+        e += 1;
+        ds = ds.substring(0, p);
+      } else {
+        ds = arr.join("");
+      }
+    }
+  }
+  r.ds = ds;
+  r.e = e;
+  return r;
+}
+
+fn padZeros(s: string, n: number): string {
+  let out = s;
+  while (out.length < n) out += "0";
+  return out;
+}
+
+fn expSuffix(e: number): string {
+  let s = String(Math.abs(e));
+  if (s.length < 2) s = "0" + s;
+  return "e" + (e < 0 ? "-" : "+") + s;
+}
+
+export fn formatGFromDigits(neg: boolean, dsIn: string, E: number, p: number, alt: boolean): string {
+  let ds = dsIn;
+  if (alt) ds = padZeros(ds, p);
+  let out = "";
+  if (E < -4 || E >= p) {
+    let mant = ds.substring(0, 1);
+    let frac = ds.substring(1);
+    if (!alt) {
+      while (frac.length > 0 && frac.substring(frac.length - 1) === "0") frac = frac.substring(0, frac.length - 1);
+    }
+    if (frac.length > 0 || alt) mant += "." + frac;
+    out = mant + expSuffix(E);
+  } else if (E >= 0) {
+    let intPart = padZeros(ds.substring(0, E + 1), E + 1);
+    let frac = ds.substring(E + 1);
+    if (!alt) {
+      while (frac.length > 0 && frac.substring(frac.length - 1) === "0") frac = frac.substring(0, frac.length - 1);
+    }
+    if (frac.length > 0 || alt) out = intPart + "." + frac;
+    else out = intPart;
+  } else {
+    let frac = ds;
+    if (!alt) {
+      while (frac.length > 0 && frac.substring(frac.length - 1) === "0") frac = frac.substring(0, frac.length - 1);
+    }
+    let zeros = "";
+    for (let i = 0; i < -E - 1; i++) zeros += "0";
+    out = "0." + zeros + frac;
+  }
+  return (neg ? "-" : "") + out;
+}
+
+export fn formatEFromDigits(neg: boolean, D: string, E: number, p: number, alt: boolean): string {
+  const r = roundDigits(D, E, p + 1);
+  const ds = padZeros(r.ds, p + 1);
+  let mant = ds.substring(0, 1);
+  if (p > 0) mant += "." + ds.substring(1, p + 1);
+  else if (alt) mant += ".";
+  return (neg ? "-" : "") + mant + expSuffix(r.e);
+}
+
+export fn formatFFromDigits(neg: boolean, D: string, E: number, p: number, alt: boolean): string {
+  let ds = D;
+  let e = E;
+  const k = E + 1 + p;
+  if (k >= D.length) {
+    ds = D;
+    e = E;
+  } else if (k > 0) {
+    const r = roundDigits(D, E, k);
+    ds = r.ds;
+    e = r.e;
+  } else {
+    let cmpExp = D.length - E - p - 2;
+    let greater = true;
+    if (cmpExp >= 0) {
+      let rhs = "5";
+      for (let i = 0; i < cmpExp; i++) rhs += "0";
+      if (D.length < rhs.length) greater = false;
+      else if (D.length === rhs.length) greater = D > rhs;
+    }
+    if (greater) {
+      ds = "1";
+      e = -p;
+    } else {
+      ds = "0";
+      e = 0;
+    }
+  }
+  let intPart = "0";
+  let frac = "";
+  if (ds === "0") {
+    for (let i = 0; i < p; i++) frac += "0";
+  } else if (e >= 0) {
+    intPart = padZeros(ds.substring(0, e + 1), e + 1);
+    frac = padZeros(ds.substring(e + 1), p);
+    if (frac.length > p) frac = frac.substring(0, p);
+  } else {
+    let zeros = "";
+    for (let i = 0; i < -e - 1; i++) zeros += "0";
+    frac = padZeros(zeros + ds, p);
+    if (frac.length > p) frac = frac.substring(0, p);
+  }
+  let out = (neg ? "-" : "") + intPart;
+  if (p > 0) out += "." + frac;
+  else if (alt) out += ".";
+  return out;
+}
+
+export fn formatG(x: number, p: number, alt: boolean): string {
+  if (x !== x) return "nan";
+  if (x === Infinity) return "inf";
+  if (x === -Infinity) return "-inf";
+  if (x === 0) {
+    const sign = (1 / x < 0) ? "-" : "";
+    if (!alt) return sign + "0";
+    let z = "";
+    for (let i = 0; i < p - 1; i++) z += "0";
+    return sign + "0." + z;
+  }
+  const parts = decompose(x);
+  const D = exactDigits(parts.m, parts.e);
+  const E = D.length - 1 + (parts.e < 0 ? parts.e : 0);
+  const r = roundDigits(D, E, p);
+  return formatGFromDigits(parts.neg, r.ds, r.e, p, alt);
+}
+
+export fn formatE(x: number, p: number, alt: boolean): string {
+  if (x !== x) return "nan";
+  if (x === Infinity) return "inf";
+  if (x === -Infinity) return "-inf";
+  if (x === 0) {
+    let zeros = "";
+    for (let i = 0; i < p; i++) zeros += "0";
+    let frac = "";
+    if (p > 0) frac = "." + zeros;
+    else if (alt) frac = ".";
+    return ((1 / x < 0) ? "-" : "") + "0" + frac + "e+00";
+  }
+  const parts = decompose(x);
+  const D = exactDigits(parts.m, parts.e);
+  const E = D.length - 1 + (parts.e < 0 ? parts.e : 0);
+  return formatEFromDigits(parts.neg, D, E, p, alt);
+}
+
+export fn formatF(x: number, p: number, alt: boolean): string {
+  if (x !== x) return "nan";
+  if (x === Infinity) return "inf";
+  if (x === -Infinity) return "-inf";
+  if (x === 0) {
+    let zeros = "";
+    for (let i = 0; i < p; i++) zeros += "0";
+    let frac = "";
+    if (p > 0) frac = "." + zeros;
+    else if (alt) frac = ".";
+    return ((1 / x < 0) ? "-" : "") + "0" + frac;
+  }
+  const parts = decompose(x);
+  const D = exactDigits(parts.m, parts.e);
+  const E = D.length - 1 + (parts.e < 0 ? parts.e : 0);
+  return formatFFromDigits(parts.neg, D, E, p, alt);
+}
+
+export fn integerDigits(x: number): string {
+  const parts = decompose(x);
+  const D = exactDigits(parts.m, parts.e);
+  let out = D;
+  if (parts.e < 0) out = D.substring(0, D.length + parts.e);
+  return (parts.neg ? "-" : "") + out;
+}
