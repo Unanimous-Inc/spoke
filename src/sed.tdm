@@ -1198,11 +1198,11 @@ class Sink {
       this.chunks.push(this.term);
       this.missing = false;
     }
-    if (text.length > 0) this.chunks.push(text);
     if (nl) {
-      this.chunks.push(this.term);
+      this.chunks.push(text + this.term);
       this.missing = false;
     } else {
+      if (text.length > 0) this.chunks.push(text);
       this.missing = true;
     }
   }
@@ -1234,28 +1234,48 @@ class Record {
 class RecordStream {
   names: string[];
   nameIdx: number = 0;
-  recs: Record[] = [];
-  recIdx: number = 0;
-  load: (name: string) => Record[] | null;
-  constructor(names: string[], load: (name: string) => Record[] | null) {
+  load: (name: string) => string | null;
+  sep: string;
+  file: string = "";
+  content: string = "";
+  pos: number = 0;
+  rec: Record = new Record("", true, "");
+  constructor(names: string[], load: (name: string) => string | null, sep: string) {
     this.names = names;
     this.load = load;
+    this.sep = sep;
   }
   hasNext(): boolean {
-    while (this.recIdx >= this.recs.length) {
+    while (this.pos >= this.content.length) {
       if (this.nameIdx >= this.names.length) return false;
       const name = this.names[this.nameIdx];
       this.nameIdx += 1;
-      const r = this.load(name);
-      this.recs = r === null ? [] : r;
-      this.recIdx = 0;
+      const c = this.load(name);
+      if (c === null || c.length === 0) {
+        this.content = "";
+        this.pos = 0;
+        continue;
+      }
+      this.content = c;
+      this.file = name;
+      this.pos = 0;
     }
     return true;
   }
   next(): Record {
-    const r = this.recs[this.recIdx];
-    this.recIdx += 1;
-    return r;
+    const idx = this.content.indexOf(this.sep, this.pos);
+    if (idx < 0) {
+      this.rec.text = this.content.substring(this.pos);
+      this.rec.chomped = false;
+      this.rec.file = this.file;
+      this.pos = this.content.length;
+    } else {
+      this.rec.text = this.content.substring(this.pos, idx);
+      this.rec.chomped = true;
+      this.rec.file = this.file;
+      this.pos = idx + this.sep.length;
+    }
+    return this.rec;
   }
 }
 
@@ -1286,21 +1306,6 @@ fn findLiteral(hay: string, needle: string, from: number, fold: boolean): number
   return h.indexOf(n, from);
 }
 
-fn splitRecords(content: string, sep: string, file: string): Record[] {
-  const recs: Record[] = [];
-  let start = 0;
-  while (start < content.length) {
-    const idx = content.indexOf(sep, start);
-    if (idx < 0) {
-      recs.push(new Record(content.substring(start), false, file));
-      break;
-    }
-    recs.push(new Record(content.substring(start, idx), true, file));
-    start = idx + sep.length;
-  }
-  return recs;
-}
-
 class Engine {
   opts: SedOpts = new SedOpts();
   cmds: Command[] = [];
@@ -1329,6 +1334,11 @@ class Engine {
   rNames: string[] = [];
   rData: string[] = [];
   rPos: number[] = [];
+  mr: MatchResult = new MatchResult();
+  am: MatchResult = new MatchResult();
+  rm: MatchResult = new MatchResult();
+  sr: SubResult = new SubResult();
+  noGroups: string[] = [];
 
   constructor(opts: SedOpts, cmds: Command[], prog: string) {
     this.opts = opts;
@@ -1405,8 +1415,31 @@ class Engine {
     return out;
   }
 
+  fastLiteral(): string[] | null {
+    if (this.cmds.length !== 1) return null;
+    const cmd = this.cmds[0];
+    if (cmd.cmd !== "s" || cmd.a1 !== null || cmd.negate || cmd.sub === null) return null;
+    const spec = cmd.sub;
+    if (spec.emptyPattern || spec.info === null || !spec.info.literal) return null;
+    if (!spec.global || spec.nth !== 0 || spec.print || spec.writeFile !== "" || spec.eval) return null;
+    if (spec.info.fold) return null;
+    const lit = spec.info.lit;
+    if (lit.length === 0 || lit.indexOf(this.sep) >= 0) return null;
+    let repl = "";
+    if (spec.repl.length === 0) repl = "";
+    else if (spec.repl.length === 1 && spec.repl[0].kind === "lit") repl = spec.repl[0].text;
+    else return null;
+    const out: string[] = [];
+    out.push(lit);
+    out.push(repl);
+    return out;
+  }
+
   substitute(spec: SubSpec, pat: string): SubResult {
-    const res = new SubResult();
+    const res = this.sr;
+    res.text = "";
+    res.changed = false;
+    res.err = "";
     let info = spec.info;
     if (spec.emptyPattern) {
       if (this.lastRe === null) {
@@ -1421,12 +1454,16 @@ class Engine {
     }
     const shadow = this.sep === "\u0000" ? pat.replaceAll("\u0000", "\n") : pat;
     const len = pat.length;
+    let plain: string | null = null;
+    if (spec.repl.length === 0) plain = "";
+    else if (spec.repl.length === 1 && spec.repl[0].kind === "lit") plain = spec.repl[0].text;
     if (!spec.global && spec.nth === 0) {
       if (info.literal) {
         const idx = findLiteral(pat, info.lit, 0, info.fold);
         if (idx < 0) { res.text = pat; return res; }
         const mt = pat.substring(idx, idx + info.lit.length);
-        res.text = pat.substring(0, idx) + this.expandReplacement(spec, [mt], mt) + pat.substring(idx + info.lit.length);
+        const rep = plain !== null ? plain : this.expandReplacement(spec, this.noGroups, mt);
+        res.text = pat.substring(0, idx) + rep + pat.substring(idx + info.lit.length);
         res.changed = true;
         return res;
       }
@@ -1437,7 +1474,8 @@ class Engine {
       const ms = m.index;
       const me = ms + m[0].length;
       const mt = pat.substring(ms, me);
-      res.text = pat.substring(0, ms) + this.expandReplacement(spec, m, mt) + pat.substring(me);
+      const rep = plain !== null ? plain : this.expandReplacement(spec, m, mt);
+      res.text = pat.substring(0, ms) + rep + pat.substring(me);
       res.changed = true;
       return res;
     }
@@ -1464,7 +1502,8 @@ class Engine {
         const should = (spec.nth === 0) || (spec.nth > 0 && (spec.global ? matchIndex >= spec.nth : matchIndex === spec.nth));
         if (should) {
           const mt = pat.substring(ms, me);
-          out += pat.substring(lastEnd, ms) + this.expandReplacement(spec, [mt], mt);
+          const rep = plain !== null ? plain : this.expandReplacement(spec, this.noGroups, mt);
+          out += pat.substring(lastEnd, ms) + rep;
           lastEnd = me;
           replaced = true;
         }
@@ -1497,7 +1536,8 @@ class Engine {
         const should = (spec.nth === 0) || (spec.nth > 0 && (spec.global ? matchIndex >= spec.nth : matchIndex === spec.nth));
         if (should) {
           const mt = pat.substring(ms, me);
-          out += pat.substring(lastEnd, ms) + this.expandReplacement(spec, m, mt);
+          const rep = plain !== null ? plain : this.expandReplacement(spec, m, mt);
+          out += pat.substring(lastEnd, ms) + rep;
           lastEnd = me;
           replaced = true;
         }
@@ -1521,7 +1561,9 @@ class Engine {
   }
 
   regexMatches(info: RegexInfo, pat: string): MatchResult {
-    const res = new MatchResult();
+    const res = this.rm;
+    res.ok = false;
+    res.err = "";
     let use = info;
     if (info.empty) {
       if (this.lastRe === null) {
@@ -1541,10 +1583,12 @@ class Engine {
     return res;
   }
 
-  addressMatches(addr: Address, lineNo: number, lastFn: () => boolean, pat: string): MatchResult {
-    const res = new MatchResult();
+  addressMatches(addr: Address, lineNo: number, stream: RecordStream, pat: string): MatchResult {
+    const res = this.am;
+    res.ok = false;
+    res.err = "";
     if (addr.kind === "line") { res.ok = lineNo === addr.num; return res; }
-    if (addr.kind === "last") { res.ok = lastFn(); return res; }
+    if (addr.kind === "last") { res.ok = !stream.hasNext(); return res; }
     if (addr.kind === "step") {
       if (addr.step === 0) { res.ok = lineNo === addr.num; return res; }
       if (lineNo < addr.num) { res.ok = false; return res; }
@@ -1560,25 +1604,45 @@ class Engine {
     return res;
   }
 
-  commandMatches(cmd: Command, pc: number, lineNo: number, lastFn: () => boolean, pat: string): MatchResult {
-    const res = new MatchResult();
+  commandMatches(cmd: Command, pc: number, lineNo: number, stream: RecordStream, pat: string): MatchResult {
+    const res = this.mr;
+    res.ok = false;
+    res.err = "";
     if (cmd.a1 === null) { res.ok = true; return res; }
     let matched = false;
     if (cmd.a2 === null) {
-      const m = this.addressMatches(cmd.a1, lineNo, lastFn, pat);
-      if (m.err !== "") { res.err = m.err; return res; }
-      matched = m.ok;
+      if (cmd.a1.kind === "line") {
+        matched = lineNo === cmd.a1.num;
+      } else if (cmd.a1.kind === "last") {
+        matched = !stream.hasNext();
+      } else {
+        const m = this.addressMatches(cmd.a1, lineNo, stream, pat);
+        if (m.err !== "") { res.err = m.err; return res; }
+        matched = m.ok;
+      }
     } else if (cmd.a1.kind === "line" && cmd.a1.num === 0) {
       if (this.rangeDone[pc]) {
         matched = false;
       } else {
         matched = true;
-        const m2 = this.addressMatches(cmd.a2, lineNo, lastFn, pat);
+        const m2 = this.addressMatches(cmd.a2, lineNo, stream, pat);
         if (m2.err !== "") { res.err = m2.err; return res; }
         if (m2.ok) this.rangeDone[pc] = true;
       }
+    } else if (cmd.a1.kind === "line" && cmd.a2.kind === "line") {
+      if (!this.rangeActive[pc]) {
+        if (lineNo === cmd.a1.num) {
+          matched = true;
+          this.rangeActive[pc] = true;
+          this.rangeStart[pc] = lineNo;
+          if (lineNo >= cmd.a2.num) this.rangeActive[pc] = false;
+        }
+      } else {
+        matched = true;
+        if (lineNo >= cmd.a2.num) this.rangeActive[pc] = false;
+      }
     } else if (!this.rangeActive[pc]) {
-      const m1 = this.addressMatches(cmd.a1, lineNo, lastFn, pat);
+      const m1 = this.addressMatches(cmd.a1, lineNo, stream, pat);
       if (m1.err !== "") { res.err = m1.err; return res; }
       if (m1.ok) {
         matched = true;
@@ -1587,7 +1651,7 @@ class Engine {
         if (cmd.a2.kind === "line") {
           if (lineNo >= cmd.a2.num) this.rangeActive[pc] = false;
         } else if (cmd.a2.kind === "last") {
-          if (lastFn()) this.rangeActive[pc] = false;
+          if (!stream.hasNext()) this.rangeActive[pc] = false;
         } else if (cmd.a2.kind === "plus") {
           this.rangeEnd[pc] = lineNo + cmd.a2.num;
           if (this.rangeEnd[pc] <= lineNo) this.rangeActive[pc] = false;
@@ -1610,11 +1674,11 @@ class Engine {
       if (cmd.a2.kind === "line") {
         if (lineNo >= cmd.a2.num) this.rangeActive[pc] = false;
       } else if (cmd.a2.kind === "last") {
-        if (lastFn()) this.rangeActive[pc] = false;
+        if (!stream.hasNext()) this.rangeActive[pc] = false;
       } else if (cmd.a2.kind === "plus" || cmd.a2.kind === "tilde") {
         if (lineNo >= this.rangeEnd[pc]) this.rangeActive[pc] = false;
       } else if (cmd.a2.kind === "regex") {
-        const m2 = this.addressMatches(cmd.a2, lineNo, lastFn, pat);
+        const m2 = this.addressMatches(cmd.a2, lineNo, stream, pat);
         if (m2.err !== "") { res.err = m2.err; return res; }
         if (m2.ok) this.rangeActive[pc] = false;
       }
@@ -1785,7 +1849,7 @@ class Engine {
       let restart = false;
       while (pc < this.cmds.length) {
         const cmd = this.cmds[pc];
-        const mr = this.commandMatches(cmd, pc, this.lineNumber, () => !stream.hasNext(), this.pat);
+        const mr = this.commandMatches(cmd, pc, this.lineNumber, stream, this.pat);
         if (mr.err !== "") {
           this.err += this.prog + ": " + mr.err + "\n";
           if (this.exitStatus < 1) this.exitStatus = 1;
@@ -2037,7 +2101,7 @@ class Engine {
     }
   }
 
-  readInputFile(name: string, stdinOnce: () => string): Record[] | null {
+  readInputFile(name: string, stdinOnce: () => string): string | null {
     let content = "";
     if (name === "-") {
       content = stdinOnce();
@@ -2063,7 +2127,7 @@ class Engine {
         return null;
       }
     }
-    return splitRecords(content, this.sep, name);
+    return content;
   }
 
   editInPlace(): void {
@@ -2101,9 +2165,14 @@ class Engine {
       }
       this.resetFileState();
       this.sink = new Sink(this.sep);
-      const recs = splitRecords(content, this.sep, file);
-      this.runRecords(new RecordStream([file], (n: string) => recs), true);
-      const outText = this.sink.text();
+      let outText = "";
+      const fast = this.fastLiteral();
+      if (fast !== null && !this.opts.quiet) {
+        outText = content.replaceAll(fast[0], fast[1].replaceAll("$", "$$$$"));
+      } else {
+        this.runRecords(new RecordStream([file], (n: string) => content, this.sep), true);
+        outText = this.sink.text();
+      }
       counter += 1;
       const tempPath = editPath + ".spoke-sed-tmp-" + String(os.getpid()) + "-" + String(counter);
       try {
@@ -2166,16 +2235,38 @@ class Engine {
     const names: string[] = [];
     if (this.opts.files.length === 0) names.push("-");
     else for (const f of this.opts.files) names.push(f);
+    const fast = this.fastLiteral();
+    if (fast !== null && !this.opts.quiet && (this.opts.files.length <= 1 || this.opts.separate)) {
+      const safeRepl = fast[1].replaceAll("$", "$$$$");
+      let out = "";
+      let missing = false;
+      for (const name of names) {
+        const content = this.readInputFile(name, stdinOnce);
+        if (content === null) continue;
+        const piece = content.replaceAll(fast[0], safeRepl);
+        if (piece.length === 0) continue;
+        if (missing) {
+          out += this.sep;
+          missing = false;
+        }
+        out += piece;
+        missing = piece.substring(piece.length - this.sep.length) !== this.sep;
+      }
+      res.out = out;
+      res.err = this.err;
+      res.code = this.exitStatus;
+      return res;
+    }
     if (this.opts.separate) {
       for (const name of names) {
         if (this.quit) break;
-        const recs = this.readInputFile(name, stdinOnce);
-        if (recs === null) continue;
+        const content = this.readInputFile(name, stdinOnce);
+        if (content === null) continue;
         this.resetFileState();
-        this.runRecords(new RecordStream([name], (n: string) => recs), true);
+        this.runRecords(new RecordStream([name], (n: string) => content, this.sep), true);
       }
     } else {
-      const stream = new RecordStream(names, (n: string) => this.readInputFile(n, stdinOnce));
+      const stream = new RecordStream(names, (n: string) => this.readInputFile(n, stdinOnce), this.sep);
       this.runRecords(stream, false);
     }
     res.out = this.sink.text();

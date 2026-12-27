@@ -508,6 +508,17 @@ fn cases(): Case[] {
   add("s flags x", ["s/a/b/ x"]).withStdin("a\n");
   add("s flags i", ["s/a/b/ i"]).withStdin("a\n");
   add("s flags w no space", ["s/a/A/w wout"]).withStdin("a\n").checks(["wout"]);
+  add("s g dollar repl", ["s/a/$&/g"]).withStdin("a\n");
+  add("s g dollar repl2", ["s/a/$$/g"]).withStdin("a\n");
+  add("s g amp repl", ["s/a/[&]/g"]).withStdin("a\n");
+  add("s g no trailing nl", ["s/a/A/g"]).withStdin("a\nb");
+  add("s g -n", ["-n", "s/a/A/g"]).withStdin("a\n");
+  add("s g -i multi", ["-i", "s/a/A/g", "f1", "f2"]).withStdin("").withFile("f1", "a\n").withFile("f2", "a").checks(["f1", "f2"]);
+  add("s g -s no nl", ["-s", "s/a/A/g", "f1", "f2"]).withStdin("").withFile("f1", "a").withFile("f2", "a\n");
+  add("s g -z", ["-z", "s/a/A/g"]).withStdin("a\u0000a\u0000");
+  add("s g regex dot", ["s/a./X/g"]).withStdin("ab ac\n");
+  add("s g fold", ["s/a/A/gI"]).withStdin("aA\n");
+  add("s g empty repl", ["s/a//g"]).withStdin("aba\n");
   add("s unterminated", ["s/a/b"]).withStdin("a\n");
   add("s unterminated2", ["s/a"]).withStdin("a\n");
   add("s unterminated3", ["s"]).withStdin("a\n");
