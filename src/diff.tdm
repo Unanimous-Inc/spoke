@@ -926,3 +926,470 @@ fn usageText(): string {
     "General help using GNU software: <https://www.gnu.org/gethelp/>\n";
 }
 
+class FileData {
+  name: string = "";
+  label: string = "";
+  exists: boolean = true;
+  isDir: boolean = false;
+  isStdin: boolean = false;
+  isSymlink: boolean = false;
+  type: string = "";
+  mtimeMs: number = 0;
+  buf: string = "";
+  missingNewline: boolean = false;
+  binary: boolean = false;
+  raw: string = "";
+  prefixEnd: number = 0;
+  suffixBegin: number = 0;
+  prefixLines: number = 0;
+  lineStarts: number[] = [];
+  lineBase: number = 0;
+  validLines: number = 0;
+  bufferedLines: number = 0;
+  equivs: number[] = [];
+  changed: boolean[] = [];
+  undiscarded: number[] = [];
+  realindexes: number[] = [];
+  nondiscarded: number = 0;
+}
+
+fn isSpaceCode(c: number): boolean {
+  return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+}
+
+fn lowerCode(c: number): number {
+  if (c >= 65 && c <= 90) return c + 32;
+  return c;
+}
+
+fn hashStep(h: number, c: number): number {
+  const v = ((h << 7) | (h >>> 25)) + c;
+  return ((v % 4294967296) + 4294967296) % 4294967296;
+}
+
+fn hashLine(f: FileData, i: number, opts: Opts): number {
+  const s = f.lineStarts[i + f.lineBase];
+  const e = f.lineStarts[i + 1 + f.lineBase];
+  const b = f.buf;
+  let h = 0;
+  const ws = opts.ignoreWhiteSpace;
+  if (ws === 5) {
+    for (let p = s; p < e; p++) {
+      let c = b.charCodeAt(p);
+      if (c === 10) break;
+      if (!isSpaceCode(c)) {
+        if (opts.ignoreCase) c = lowerCode(c);
+        h = hashStep(h, c);
+      }
+    }
+    return h;
+  }
+  if (ws === 4) {
+    let p = s;
+    while (p < e) {
+      let c = b.charCodeAt(p);
+      if (c === 10) break;
+      if (isSpaceCode(c)) {
+        while (true) {
+          p += 1;
+          c = b.charCodeAt(p);
+          if (c === 10) return h;
+          if (!isSpaceCode(c)) break;
+        }
+        h = hashStep(h, 32);
+      }
+      if (opts.ignoreCase) c = lowerCode(c);
+      h = hashStep(h, c);
+      p += 1;
+    }
+    return h;
+  }
+  if (ws === 1 || ws === 2 || ws === 3) {
+    let tab = 0;
+    let column = 0;
+    let p = s;
+    while (p < e) {
+      let c = b.charCodeAt(p);
+      if (c === 10) break;
+      let repetitions = 1;
+      if ((ws & 2) !== 0 && isSpaceCode(c)) {
+        let p1 = p;
+        while (true) {
+          p1 += 1;
+          const c1 = b.charCodeAt(p1);
+          if (c1 === 10) return h;
+          if (!isSpaceCode(c1)) break;
+        }
+      }
+      if ((ws & 1) !== 0) {
+        if (c === 8) {
+          if (column > 0) column -= 1;
+          else if (tab > 0) {
+            tab -= 1;
+            column = opts.tabsize - 1;
+          }
+        } else if (c === 9) {
+          c = 32;
+          repetitions = opts.tabsize - (column % opts.tabsize);
+          tab += Math.floor(column / opts.tabsize) + 1;
+          column = 0;
+        } else if (c === 13) {
+          tab = 0;
+          column = 0;
+        } else if (c === 0 || c === 7 || c === 12 || c === 11) {
+        } else {
+          column += 1;
+        }
+      }
+      if (opts.ignoreCase) c = lowerCode(c);
+      while (repetitions > 0) {
+        h = hashStep(h, c);
+        repetitions -= 1;
+      }
+      p += 1;
+    }
+    return h;
+  }
+  for (let p = s; p < e; p++) {
+    let c = b.charCodeAt(p);
+    if (c === 10) break;
+    if (opts.ignoreCase) c = lowerCode(c);
+    h = hashStep(h, c);
+  }
+  return h;
+}
+
+fn linesDiffer(f0: FileData, s1: number, e1: number, f1: FileData, s2: number, e2: number, opts: Opts, inc1: boolean, inc2: boolean): boolean {
+  if (inc1 !== inc2) return true;
+  const b1 = f0.buf;
+  const b2 = f1.buf;
+  let t1 = s1;
+  let t2 = s2;
+  let tab = 0;
+  let column = 0;
+  const ws = opts.ignoreWhiteSpace;
+  const tabSize = opts.tabsize;
+  while (true) {
+    let c1 = b1.charCodeAt(t1);
+    t1 += 1;
+    let c2 = b2.charCodeAt(t2);
+    t2 += 1;
+    if (c1 !== c2) {
+      if (ws === 5) {
+        while (isSpaceCode(c1) && c1 !== 10) {
+          c1 = b1.charCodeAt(t1);
+          t1 += 1;
+        }
+        while (isSpaceCode(c2) && c2 !== 10) {
+          c2 = b2.charCodeAt(t2);
+          t2 += 1;
+        }
+      } else if (ws === 4) {
+        if (isSpaceCode(c1)) {
+          while (c1 !== 10) {
+            c1 = b1.charCodeAt(t1);
+            t1 += 1;
+            if (!isSpaceCode(c1)) {
+              t1 -= 1;
+              c1 = 32;
+              break;
+            }
+          }
+        }
+        if (isSpaceCode(c2)) {
+          while (c2 !== 10) {
+            c2 = b2.charCodeAt(t2);
+            t2 += 1;
+            if (!isSpaceCode(c2)) {
+              t2 -= 1;
+              c2 = 32;
+              break;
+            }
+          }
+        }
+        if (c1 !== c2) {
+          if (c2 === 32 && c1 !== 10 && s1 + 1 < t1 && isSpaceCode(b1.charCodeAt(t1 - 2))) {
+            t1 -= 1;
+            continue;
+          }
+          if (c1 === 32 && c2 !== 10 && s2 + 1 < t2 && isSpaceCode(b2.charCodeAt(t2 - 2))) {
+            t2 -= 1;
+            continue;
+          }
+        }
+      } else if (ws === 2 || ws === 3) {
+        let skipTab = false;
+        if (isSpaceCode(c1) && isSpaceCode(c2)) {
+          let bothTrailing = true;
+          if (c1 !== 10) {
+            let p = t1;
+            let c = b1.charCodeAt(p);
+            while (c !== 10 && isSpaceCode(c)) {
+              p += 1;
+              c = b1.charCodeAt(p);
+            }
+            if (c !== 10) bothTrailing = false;
+          }
+          if (bothTrailing && c2 !== 10) {
+            let p = t2;
+            let c = b2.charCodeAt(p);
+            while (c !== 10 && isSpaceCode(c)) {
+              p += 1;
+              c = b2.charCodeAt(p);
+            }
+            if (c !== 10) bothTrailing = false;
+          }
+          if (bothTrailing) return false;
+          skipTab = true;
+        }
+        if (ws === 3 && !skipTab) {
+          if ((c1 === 32 && c2 === 9) || (c1 === 9 && c2 === 32)) {
+            let tab2 = tab;
+            let column2 = column;
+            while (true) {
+              if (c1 === 9 || (c1 === 32 && column === tabSize - 1)) {
+                tab += 1;
+                column = 0;
+              } else if (c1 === 32) {
+                column += 1;
+              } else break;
+              c1 = b1.charCodeAt(t1);
+              t1 += 1;
+            }
+            while (true) {
+              if (c2 === 9 || (c2 === 32 && column2 === tabSize - 1)) {
+                tab2 += 1;
+                column2 = 0;
+              } else if (c2 === 32) {
+                column2 += 1;
+              } else break;
+              c2 = b2.charCodeAt(t2);
+              t2 += 1;
+            }
+            if (tab !== tab2 || column !== column2) return true;
+          }
+        }
+      } else if (ws === 1) {
+        if ((c1 === 32 && c2 === 9) || (c1 === 9 && c2 === 32)) {
+          let tab2 = tab;
+          let column2 = column;
+          while (true) {
+            if (c1 === 9 || (c1 === 32 && column === tabSize - 1)) {
+              tab += 1;
+              column = 0;
+            } else if (c1 === 32) {
+              column += 1;
+            } else break;
+            c1 = b1.charCodeAt(t1);
+            t1 += 1;
+          }
+          while (true) {
+            if (c2 === 9 || (c2 === 32 && column2 === tabSize - 1)) {
+              tab2 += 1;
+              column2 = 0;
+            } else if (c2 === 32) {
+              column2 += 1;
+            } else break;
+            c2 = b2.charCodeAt(t2);
+            t2 += 1;
+          }
+          if (tab !== tab2 || column !== column2) return true;
+        }
+      }
+      if (opts.ignoreCase) {
+        c1 = lowerCode(c1);
+        c2 = lowerCode(c2);
+      }
+      if (c1 !== c2) break;
+    }
+    if (c1 === 10) return false;
+    if (c1 === 13) {
+      tab = 0;
+      column = 0;
+    } else if (c1 === 8) {
+      if (column > 0) column -= 1;
+      else if (tab > 0) {
+        tab -= 1;
+        column = tabSize - 1;
+      }
+    } else if (c1 === 0 || c1 === 7 || c1 === 12 || c1 === 11) {
+    } else if (c1 === 9) {
+      tab += 1;
+      column = 0;
+    } else {
+      if (c1 >= 32 && c1 < 127) column += 1;
+      if (column >= tabSize) {
+        tab += 1;
+        column = 0;
+      }
+    }
+  }
+  return true;
+}
+
+fn floorLog2(n: number): number {
+  let r = 0;
+  let v = n;
+  while (v > 1) {
+    v = Math.floor(v / 2);
+    r += 1;
+  }
+  return r;
+}
+
+fn countNewlines(s: string, from: number, to: number): number {
+  let n = 0;
+  let i = from;
+  while (i < to) {
+    if (s.charCodeAt(i) === 10) n += 1;
+    i += 1;
+  }
+  return n;
+}
+
+fn looksBinary(raw: string): boolean {
+  const n = raw.length < 4096 ? raw.length : 4096;
+  for (let i = 0; i < n; i++) {
+    if (raw.charCodeAt(i) === 0) return true;
+  }
+  return false;
+}
+
+fn prepareText(f: FileData, opts: Opts): void {
+  let s = f.raw;
+  if (opts.stripTrailingCr && s.indexOf("\r") >= 0) {
+    s = s.replaceAll("\r\n", "\n");
+  }
+  if (s.length !== 0 && s.charCodeAt(s.length - 1) !== 10) {
+    s += "\n";
+    f.missingNewline = true;
+  }
+  f.buf = s;
+}
+
+fn findIdenticalEnds(f0: FileData, f1: FileData, opts: Opts): void {
+  const b0 = f0.buf;
+  const b1 = f1.buf;
+  const n0 = b0.length;
+  const n1 = b1.length;
+  let p = 0;
+  const lim = n0 < n1 ? n0 : n1;
+  while (p + 65536 <= lim && b0.substring(p, p + 65536) === b1.substring(p, p + 65536)) p += 65536;
+  while (p < lim && b0.charCodeAt(p) === b1.charCodeAt(p)) p += 1;
+  if (opts.robust && ((n0 - (f0.missingNewline ? 1 : 0) < p) !== (n1 - (f1.missingNewline ? 1 : 0) < p))) p -= 1;
+  let hor = opts.horizonLines;
+  while (p !== 0) {
+    if (b0.charCodeAt(p - 1) !== 10) {
+      p -= 1;
+      continue;
+    }
+    if (hor > 0) {
+      hor -= 1;
+      p -= 1;
+      continue;
+    }
+    break;
+  }
+  f0.prefixEnd = p;
+  f1.prefixEnd = p;
+  let p0 = n0;
+  let p1 = n1;
+  if (!opts.robust || f0.missingNewline === f1.missingNewline) {
+    const end0 = n0;
+    let beg0 = f0.prefixEnd + (n0 < n1 ? 0 : n0 - n1);
+    while (p0 - beg0 >= 65536) {
+      if (b0.substring(p0 - 65536, p0) === b1.substring(p1 - 65536, p1)) {
+        p0 -= 65536;
+        p1 -= 65536;
+      } else {
+        break;
+      }
+    }
+    while (p0 !== beg0) {
+      p0 -= 1;
+      p1 -= 1;
+      if (b0.charCodeAt(p0) !== b1.charCodeAt(p1)) {
+        p0 += 1;
+        p1 += 1;
+        beg0 = p0;
+        break;
+      }
+    }
+    let i = opts.horizonLines + (((p0 === 0 || b0.charCodeAt(p0 - 1) === 10) && (p1 === 0 || b1.charCodeAt(p1 - 1) === 10)) ? 0 : 1);
+    while (i > 0 && p0 !== end0) {
+      i -= 1;
+      while (p0 < end0 && b0.charCodeAt(p0) !== 10) p0 += 1;
+      if (p0 < end0) p0 += 1;
+    }
+    p1 += p0 - beg0;
+  }
+  f0.suffixBegin = p0;
+  f1.suffixBegin = p1;
+}
+
+fn buildLines(f: FileData, opts: Opts, bufferedPrefix: number): void {
+  const b = f.buf;
+  const n = b.length;
+  const starts: number[] = [];
+  if (bufferedPrefix > 0) {
+    const pre: number[] = [];
+    let p = 0;
+    while (p < f.prefixEnd) {
+      pre.push(p);
+      const q = b.indexOf("\n", p);
+      if (q < 0 || q >= f.prefixEnd) p = f.prefixEnd;
+      else p = q + 1;
+    }
+    const from = pre.length - bufferedPrefix;
+    for (let k = from; k < pre.length; k++) starts.push(pre[k]);
+  }
+  let p = f.prefixEnd;
+  let mid = 0;
+  while (p < f.suffixBegin) {
+    starts.push(p);
+    mid += 1;
+    const q = b.indexOf("\n", p);
+    if (q < 0 || q >= f.suffixBegin) p = f.suffixBegin;
+    else p = q + 1;
+  }
+  f.bufferedLines = mid;
+  let suf = 0;
+  while (true) {
+    starts.push(p);
+    if (p >= n) {
+      if (f.missingNewline && opts.robust) starts[starts.length - 1] = n - 1;
+      break;
+    }
+    if (opts.context <= suf && opts.noDiffMeansNoOutput) break;
+    suf += 1;
+    const q = b.indexOf("\n", p);
+    if (q < 0) p = n;
+    else p = q + 1;
+  }
+  f.validLines = mid + suf;
+  f.lineBase = bufferedPrefix;
+  f.lineStarts = starts;
+}
+
+fn setupFileLines(f0: FileData, f1: FileData, opts: Opts): void {
+  findIdenticalEnds(f0, f1, opts);
+  const n0 = f0.buf.length;
+  const prefixNeeded = !(opts.noDiffMeansNoOutput && f0.prefixEnd === f0.suffixBegin && f1.prefixEnd === f1.suffixBegin);
+  let prefixLines = 0;
+  if (prefixNeeded) prefixLines = countNewlines(f0.buf, 0, f0.prefixEnd);
+  f0.prefixLines = prefixLines;
+  f1.prefixLines = prefixLines;
+  let bufferedPrefix = prefixLines;
+  if (prefixNeeded && opts.noDiffMeansNoOutput && opts.functionMatcher === null && opts.context < n0 && opts.context < prefixLines) {
+    bufferedPrefix = opts.context;
+  }
+  buildLines(f0, opts, bufferedPrefix);
+  buildLines(f1, opts, bufferedPrefix);
+}
+
+fn lineSpanEnd(f: FileData, i: number): number {
+  const e = f.lineStarts[i + 1 + f.lineBase];
+  if (f.buf.charCodeAt(e - 1) === 10) return e;
+  return e + 1;
+}
+
