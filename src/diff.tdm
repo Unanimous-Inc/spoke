@@ -1663,3 +1663,362 @@ fn discardConfusingLines(files: FileData[], equivMax: number, opts: Opts): void 
   applyDiscards(f1, disc1, opts);
 }
 
+class Partition {
+  xmid: number = 0;
+  ymid: number = 0;
+  loMinimal: boolean = false;
+  hiMinimal: boolean = false;
+}
+
+class MyersCtx {
+  xvec: number[] = [];
+  yvec: number[] = [];
+  fdiag: number[] = [];
+  bdiag: number[] = [];
+  off: number = 0;
+  tooExpensive: number = 4096;
+  heuristic: boolean = false;
+  f0: FileData = new FileData();
+  f1: FileData = new FileData();
+}
+
+fn diag(xoff: number, xlim: number, yoff: number, ylim: number, findMinimal: boolean, part: Partition, ctxt: MyersCtx): void {
+  const fd = ctxt.fdiag;
+  const bd = ctxt.bdiag;
+  const off = ctxt.off;
+  const xv = ctxt.xvec;
+  const yv = ctxt.yvec;
+  const dmin = xoff - ylim;
+  const dmax = xlim - yoff;
+  const fmid = xoff - yoff;
+  const bmid = xlim - ylim;
+  let fmin = fmid;
+  let fmax = fmid;
+  let bmin = bmid;
+  let bmax = bmid;
+  const odd = ((fmid - bmid) & 1) !== 0;
+  const offMax = 1073741823;
+  fd[fmid + off] = xoff;
+  bd[bmid + off] = xlim;
+  let c = 1;
+  while (true) {
+    let bigSnake = false;
+    if (fmin > dmin) {
+      fmin -= 1;
+      fd[fmin - 1 + off] = -1;
+    } else {
+      fmin += 1;
+    }
+    if (fmax < dmax) {
+      fmax += 1;
+      fd[fmax + 1 + off] = -1;
+    } else {
+      fmax -= 1;
+    }
+    let d = fmax;
+    while (d >= fmin) {
+      const tlo = fd[d - 1 + off];
+      const thi = fd[d + 1 + off];
+      const x0 = tlo < thi ? thi : tlo + 1;
+      let x = x0;
+      let y = x0 - d;
+      while (x < xlim && y < ylim && xv[x] === yv[y]) {
+        x += 1;
+        y += 1;
+      }
+      if (x - x0 > 20) bigSnake = true;
+      fd[d + off] = x;
+      if (odd && bmin <= d && d <= bmax && bd[d + off] <= x) {
+        part.xmid = x;
+        part.ymid = y;
+        part.loMinimal = true;
+        part.hiMinimal = true;
+        return;
+      }
+      d -= 2;
+    }
+    if (bmin > dmin) {
+      bmin -= 1;
+      bd[bmin - 1 + off] = offMax;
+    } else {
+      bmin += 1;
+    }
+    if (bmax < dmax) {
+      bmax += 1;
+      bd[bmax + 1 + off] = offMax;
+    } else {
+      bmax -= 1;
+    }
+    d = bmax;
+    while (d >= bmin) {
+      const tlo = bd[d - 1 + off];
+      const thi = bd[d + 1 + off];
+      const x0 = tlo < thi ? tlo : thi - 1;
+      let x = x0;
+      let y = x0 - d;
+      while (xoff < x && yoff < y && xv[x - 1] === yv[y - 1]) {
+        x -= 1;
+        y -= 1;
+      }
+      if (x0 - x > 20) bigSnake = true;
+      bd[d + off] = x;
+      if (!odd && fmin <= d && d <= fmax && x <= fd[d + off]) {
+        part.xmid = x;
+        part.ymid = y;
+        part.loMinimal = true;
+        part.hiMinimal = true;
+        return;
+      }
+      d -= 2;
+    }
+    if (findMinimal) {
+      c += 1;
+      continue;
+    }
+    if (200 < c && bigSnake && ctxt.heuristic) {
+      let best = 0;
+      d = fmax;
+      while (d >= fmin) {
+        const dd = d - fmid;
+        const x = fd[d + off];
+        const y = x - d;
+        const v = (x - xoff) * 2 - dd;
+        if (v > 12 * (c + (dd < 0 ? -dd : dd))) {
+          if (v > best && xoff + 20 <= x && x < xlim && yoff + 20 <= y && y < ylim) {
+            let k = 1;
+            while (xv[x - k] === yv[y - k]) {
+              if (k === 20) {
+                best = v;
+                part.xmid = x;
+                part.ymid = y;
+                break;
+              }
+              k += 1;
+            }
+          }
+        }
+        d -= 2;
+      }
+      if (best > 0) {
+        part.loMinimal = true;
+        part.hiMinimal = false;
+        return;
+      }
+      best = 0;
+      d = bmax;
+      while (d >= bmin) {
+        const dd = d - bmid;
+        const x = bd[d + off];
+        const y = x - d;
+        const v = (xlim - x) * 2 + dd;
+        if (v > 12 * (c + (dd < 0 ? -dd : dd))) {
+          if (v > best && xoff < x && x <= xlim - 20 && yoff < y && y <= ylim - 20) {
+            let k = 0;
+            while (xv[x + k] === yv[y + k]) {
+              if (k === 19) {
+                best = v;
+                part.xmid = x;
+                part.ymid = y;
+                break;
+              }
+              k += 1;
+            }
+          }
+        }
+        d -= 2;
+      }
+      if (best > 0) {
+        part.loMinimal = false;
+        part.hiMinimal = true;
+        return;
+      }
+    }
+    if (c >= ctxt.tooExpensive) {
+      let fxybest = -1;
+      let fxbest = 0;
+      d = fmax;
+      while (d >= fmin) {
+        let x = fd[d + off];
+        if (x > xlim) x = xlim;
+        let y = x - d;
+        if (ylim < y) {
+          x = ylim + d;
+          y = ylim;
+        }
+        if (fxybest < x + y) {
+          fxybest = x + y;
+          fxbest = x;
+        }
+        d -= 2;
+      }
+      let bxybest = offMax;
+      let bxbest = 0;
+      d = bmax;
+      while (d >= bmin) {
+        let x = bd[d + off];
+        if (x < xoff) x = xoff;
+        let y = x - d;
+        if (y < yoff) {
+          x = yoff + d;
+          y = yoff;
+        }
+        if (x + y < bxybest) {
+          bxybest = x + y;
+          bxbest = x;
+        }
+        d -= 2;
+      }
+      if ((xlim + ylim) - bxybest < fxybest - (xoff + yoff)) {
+        part.xmid = fxbest;
+        part.ymid = fxybest - fxbest;
+        part.loMinimal = true;
+        part.hiMinimal = false;
+      } else {
+        part.xmid = bxbest;
+        part.ymid = bxybest - bxbest;
+        part.loMinimal = false;
+        part.hiMinimal = true;
+      }
+      return;
+    }
+    c += 1;
+  }
+  return;
+}
+
+fn compareseq(xoff: number, xlim: number, yoff: number, ylim: number, findMinimal: boolean, ctxt: MyersCtx): void {
+  const xv = ctxt.xvec;
+  const yv = ctxt.yvec;
+  const ch0 = ctxt.f0.changed;
+  const ch1 = ctxt.f1.changed;
+  const ri0 = ctxt.f0.realindexes;
+  const ri1 = ctxt.f1.realindexes;
+  while (true) {
+    while (xoff < xlim && yoff < ylim && xv[xoff] === yv[yoff]) {
+      xoff += 1;
+      yoff += 1;
+    }
+    while (xoff < xlim && yoff < ylim && xv[xlim - 1] === yv[ylim - 1]) {
+      xlim -= 1;
+      ylim -= 1;
+    }
+    if (xoff === xlim) {
+      while (yoff < ylim) {
+        ch1[ri1[yoff] + 1] = true;
+        yoff += 1;
+      }
+      break;
+    }
+    if (yoff === ylim) {
+      while (xoff < xlim) {
+        ch0[ri0[xoff] + 1] = true;
+        xoff += 1;
+      }
+      break;
+    }
+    const part = new Partition();
+    diag(xoff, xlim, yoff, ylim, findMinimal, part, ctxt);
+    let xoff1 = 0;
+    let xlim1 = 0;
+    let yoff1 = 0;
+    let ylim1 = 0;
+    let xoff2 = 0;
+    let xlim2 = 0;
+    let yoff2 = 0;
+    let ylim2 = 0;
+    let fm1 = false;
+    let fm2 = false;
+    if ((xlim + ylim) - (part.xmid + part.ymid) < (part.xmid + part.ymid) - (xoff + yoff)) {
+      xoff1 = part.xmid;
+      xlim1 = xlim;
+      yoff1 = part.ymid;
+      ylim1 = ylim;
+      fm1 = part.hiMinimal;
+      xoff2 = xoff;
+      xlim2 = part.xmid;
+      yoff2 = yoff;
+      ylim2 = part.ymid;
+      fm2 = part.loMinimal;
+    } else {
+      xoff1 = xoff;
+      xlim1 = part.xmid;
+      yoff1 = yoff;
+      ylim1 = part.ymid;
+      fm1 = part.loMinimal;
+      xoff2 = part.xmid;
+      xlim2 = xlim;
+      yoff2 = part.ymid;
+      ylim2 = ylim;
+      fm2 = part.hiMinimal;
+    }
+    compareseq(xoff1, xlim1, yoff1, ylim1, fm1, ctxt);
+    xoff = xoff2;
+    xlim = xlim2;
+    yoff = yoff2;
+    ylim = ylim2;
+    findMinimal = fm2;
+  }
+}
+
+fn shiftOne(f: FileData, o: FileData): void {
+  const changed = f.changed;
+  const other = o.changed;
+  const equivs = f.equivs;
+  let i = 0;
+  let j = 0;
+  const iEnd = f.bufferedLines;
+  while (true) {
+    while (i < iEnd && !changed[i + 1]) {
+      while (other[j + 1]) j += 1;
+      j += 1;
+      i += 1;
+    }
+    if (i === iEnd) break;
+    let start = i;
+    i += 1;
+    while (changed[i + 1]) i += 1;
+    while (other[j + 1]) j += 1;
+    let runlength = 0;
+    let corresponding = 0;
+    while (true) {
+      runlength = i - start;
+      while (start !== 0 && equivs[start - 1] === equivs[i - 1]) {
+        start -= 1;
+        changed[start + 1] = true;
+        i -= 1;
+        changed[i + 1] = false;
+        while (changed[start]) start -= 1;
+        j -= 1;
+        while (other[j + 1]) j -= 1;
+      }
+      corresponding = other[j] ? i : iEnd;
+      while (i !== iEnd && equivs[start] === equivs[i]) {
+        changed[start + 1] = false;
+        start += 1;
+        changed[i + 1] = true;
+        i += 1;
+        while (changed[i + 1]) i += 1;
+        j += 1;
+        while (other[j + 1]) {
+          corresponding = i;
+          j += 1;
+        }
+      }
+      if (runlength === i - start) break;
+    }
+    while (corresponding < i) {
+      start -= 1;
+      changed[start + 1] = true;
+      i -= 1;
+      changed[i + 1] = false;
+      j -= 1;
+      while (other[j + 1]) j -= 1;
+    }
+  }
+}
+
+fn shiftBoundaries(files: FileData[]): void {
+  shiftOne(files[0], files[1]);
+  shiftOne(files[1], files[0]);
+}
+
