@@ -78,8 +78,23 @@ NUL-delimited records. `tests/compat-sed.tdm` runs GNU sed 4.10 and spoke's
 exit status and edited files: 643 cases including in-place edits, backups,
 symlinks, directories, missing files, compile errors and the `l` byte escapes.
 
-All eleven earlier applets are now in the tree, covered by GNU differential
-suites; `sed` is the first tier-2 applet.
+`od` has landed as the second tier-2 applet: GNU od 9.12's option surface
+`-A -j -N -S -t -v -w --endian --traditional --help --version`, the old-style
+format flags `-a -b -c -d -D -e -f -F -h -H -i -I -l -L -o -O -s -x -X -B`,
+the format specs `a c d u o x f` with `C S I L` and numeric sizes, the `z`
+trailer, GNU's block layout and padding, `*` duplicate suppression, `-S`
+strings mode with escapes, `--endian` byte swapping, and the old-style offset
+and label operands (`+4`, `4`, `+4.`, `+4b`, `+0x10`, `--traditional FILE
+OFFSET LABEL`). Floats print the shortest `%g` precision that round-trips,
+using exact decimal conversion with ties-to-even, including 80-bit `long
+double` (`fL`) from its full 64-bit mantissa. `tests/compat-od.tdm` runs GNU
+od 9.12 and spoke's `od` on identical bytes and requires identical stdout and
+exit status: 439 cases including every format and size, multi-spec
+layouts, odd widths, skip/limit suffixes, strings, endian swaps, old-style
+operands, missing files, directories and stdin.
+
+All twelve earlier applets are now in the tree, covered by GNU differential
+suites; `sed` and `od` are the tier-2 applets.
 
 ## Layout
 
@@ -110,6 +125,8 @@ src/tee.tdm        the input copier
 tests/compat-tee.tdm the GNU differential suite for tee
 src/sed.tdm        the stream editor
 tests/compat-sed.tdm the GNU differential suite for sed
+src/od.tdm         the octal dumper
+tests/compat-od.tdm the GNU differential suite for od
 tests/pattern.tdm  the pattern engine on its own
 bench/bench.sh     grep against GNU grep on the same bytes, load-gated, ABBA medians
 bench/mkcorpus.py  the deterministic corpus the bench reads
@@ -194,6 +211,13 @@ and are not a verdict against the two-second bar. Re-measure on a quiet box.
   accepts `--posix` and `-u` without changing behaviour, and does not
   reproduce GNU's lazy-read quirk where `sed -n '$p' file dir` exits 0 after
   peeking at a directory.
+- `od -t fL` prints 80-bit long doubles from their full 64-bit mantissa with
+  exact decimal rounding, which matches GNU for every normal and subnormal
+  value. For pseudo-denormals (a zero exponent with the integer bit set, an
+  invalid x87 encoding real long doubles never produce) glibc's decimal
+  `printf` prints a different value than its own `%La` and `frexpl`; spoke
+  prints the mathematical value. The compat suite lists those two cases as
+  known differences.
 
 ## Installing the tool names
 
