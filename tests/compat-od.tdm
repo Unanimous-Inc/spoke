@@ -236,7 +236,7 @@ fn cases(): Case[] {
   add("t fL ld A x", ["-t", "fL", "-A", "x", "ld"]);
   add("t fL ld endian big", ["-t", "fL", "--endian=big", "ld"]);
   add("t fL ldpseudo", ["-t", "fL", "ldpseudo"]).knownDiff();
-  add("t fL ldpseudo endian big", ["-t", "fL", "--endian=big", "ldpseudo"]).knownDiff();
+  add("t fL ldpseudo endian big", ["-t", "fL", "--endian=big", "ldpseudo"]);
   add("t x1z rand100", ["-t", "x1z", "rand100"]);
   add("t x2z rand100", ["-t", "x2z", "rand100"]);
   add("t x8z rand100", ["-t", "x8z", "rand100"]);

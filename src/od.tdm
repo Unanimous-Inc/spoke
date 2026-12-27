@@ -1004,6 +1004,8 @@ class Engine {
         lp.lo = lo;
         lp.e = -16445;
       }
+    } else if ((hi & 2147483648) === 0) {
+      lp.cls = "nan";
     } else {
       lp.hi = hi;
       lp.lo = lo;
@@ -1077,12 +1079,14 @@ class Engine {
     const start = subnormal ? 1 : 18;
     const bound = 64;
     let prec = start;
-    while (true) {
+    let s = "";
+    while (prec <= bound) {
       const r = roundDigits(D, E, prec);
-      const s = formatGFromDigits(lp.neg, r.ds, r.e, prec);
+      s = formatGFromDigits(lp.neg, r.ds, r.e, prec);
       if (prec >= bound || this.longDoubleRoundtrips(s, lp.neg, lp.hi, lp.lo, lp.e)) return s;
       prec += 1;
     }
+    return s;
   }
 
   formatFloatParts(parts: FloatParts, isFloat32: boolean): string {

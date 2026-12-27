@@ -216,8 +216,8 @@ and are not a verdict against the two-second bar. Re-measure on a quiet box.
   value. For pseudo-denormals (a zero exponent with the integer bit set, an
   invalid x87 encoding real long doubles never produce) glibc's decimal
   `printf` prints a different value than its own `%La` and `frexpl`; spoke
-  prints the mathematical value. The compat suite lists those two cases as
-  known differences.
+  prints the mathematical value. The compat suite lists that case as a known
+  difference.
 
 ## Installing the tool names
 
