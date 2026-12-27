@@ -1,0 +1,5 @@
+entry: src/main.tdm
+deps: []
+catalog: https://raw.githubusercontent.com/Unanimous-Inc/packages/main/index.tdm
+bin[1]: bin/spoke
+links[12]: grep,wc,head,tail,cut,tr,uniq,sort,find,xargs,tee,sed
