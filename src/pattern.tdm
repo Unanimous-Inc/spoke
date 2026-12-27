@@ -43,7 +43,8 @@ export fn posixClasses(src: string): string {
           if (end >= 0) {
             const name = src.substring(j + 2, end);
             const repl = classRange(name);
-            if (repl !== "") { inner += repl; j = end + 2; first = false; continue; }
+            if (repl === "") throw new Error("invalid character class name");
+            inner += repl; j = end + 2; first = false; continue;
           }
         }
         if (d === "]" && !first) { closed = true; j += 1; break; }
@@ -65,16 +66,109 @@ export fn posixClasses(src: string): string {
 
 // breToERE rewrites a POSIX basic regular expression into the extended syntax
 // the regex engine reads, keeping GNU's meanings for the escapes grep accepts.
+fn validateBracket(inner: string): void {
+  let i = 0;
+  if (i < inner.length && inner.substring(i, i + 1) === "^") i += 1;
+  while (i < inner.length) {
+    let startCode = -1;
+    let startClass = false;
+    const c = inner.substring(i, i + 1);
+    if (c === "[" && i + 1 < inner.length && inner.substring(i + 1, i + 2) === ":") {
+      const end = inner.indexOf(":]", i + 2);
+      if (end >= 0) {
+        startClass = true;
+        i = end + 2;
+      } else {
+        startCode = 91;
+        i += 1;
+      }
+    } else {
+      startCode = inner.charCodeAt(i);
+      i += 1;
+    }
+    if (i < inner.length && inner.substring(i, i + 1) === "-" && i + 1 < inner.length) {
+      i += 1;
+      let endCode = -1;
+      let endClass = false;
+      const d = inner.substring(i, i + 1);
+      if (d === "[" && i + 1 < inner.length && inner.substring(i + 1, i + 2) === ":") {
+        const end = inner.indexOf(":]", i + 2);
+        if (end >= 0) {
+          endClass = true;
+          i = end + 2;
+        } else {
+          endCode = 91;
+          i += 1;
+        }
+      } else {
+        endCode = inner.charCodeAt(i);
+        i += 1;
+      }
+      if (startClass || endClass) throw new Error("Invalid range end");
+      if (startCode > endCode) throw new Error("Invalid range end");
+      if (i < inner.length && inner.substring(i, i + 1) === "-" && i + 1 < inner.length) {
+        throw new Error("Invalid range end");
+      }
+    }
+  }
+}
+
+fn allDigits(s: string): boolean {
+  if (s.length === 0) return false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.substring(i, i + 1);
+    if (c < "0" || c > "9") return false;
+  }
+  return true;
+}
+
 export fn breToERE(src: string): string {
   let out = "";
   let i = 0;
+  let depth = 0;
   while (i < src.length) {
     const c = src.substring(i, i + 1);
     if (c === "\\") {
       if (i + 1 >= src.length) throw new Error("trailing backslash");
       const e = src.substring(i + 1, i + 2);
       i += 2;
-      if (e === "(" || e === ")" || e === "{" || e === "}" || e === "|" || e === "+" || e === "?") {
+      if (e === "(") {
+        depth += 1;
+        out += "(";
+      } else if (e === ")") {
+        if (depth === 0) throw new Error("Unmatched ) or \\)");
+        depth -= 1;
+        out += ")";
+      } else if (e === "{") {
+        const close = src.indexOf("\\}", i);
+        if (close < 0) throw new Error("Unmatched \\{");
+        const content = src.substring(i, close);
+        const comma = content.indexOf(",");
+        let lo = content;
+        let hi = "";
+        let ok = content.length > 0;
+        if (ok && comma >= 0) {
+          lo = content.substring(0, comma);
+          hi = content.substring(comma + 1);
+          if (hi.indexOf(",") >= 0) ok = false;
+          if (lo.length > 0 && !allDigits(lo)) ok = false;
+          if (hi.length > 0 && !allDigits(hi)) ok = false;
+        } else if (ok) {
+          if (!allDigits(lo)) ok = false;
+        }
+        if (!ok) throw new Error("Invalid content of \\{\\}");
+        const loN = lo.length === 0 ? 0 : Number(lo);
+        if (comma < 0) {
+          out += "{" + String(loN) + "}";
+        } else if (hi.length === 0) {
+          out += "{" + String(loN) + ",}";
+        } else {
+          const hiN = Number(hi);
+          if (loN > hiN) throw new Error("Invalid content of \\{\\}");
+          out += "{" + String(loN) + "," + String(hiN) + "}";
+        }
+        i = close + 2;
+      } else if (e === "}" || e === "|" || e === "+" || e === "?") {
         out += e;
       } else if (e === "<" || e === ">") {
         out += "\\b";
@@ -100,8 +194,13 @@ export fn breToERE(src: string): string {
         if (src.substring(j, j + 1) === "\\") j += 1;
         j += 1;
       }
-      if (j >= src.length) throw new Error("unmatched [");
-      let inner = src.substring(i + 1, j).replaceAll("\\", "\\\\");
+      if (j >= src.length) {
+        if (i === src.length - 1) throw new Error("invalid regular expression");
+        throw new Error("unmatched [");
+      }
+      const rawInner = src.substring(i + 1, j);
+      validateBracket(rawInner);
+      let inner = rawInner.replaceAll("\\", "\\\\");
       out += "[" + inner + "]";
       i = j + 1;
       continue;
@@ -109,6 +208,7 @@ export fn breToERE(src: string): string {
     out += c;
     i += 1;
   }
+  if (depth > 0) throw new Error("Unmatched ( or \\(");
   return out;
 }
 

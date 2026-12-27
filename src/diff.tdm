@@ -1,0 +1,4211 @@
+// diff: compare files line by line, with GNU diffutils 3.12's surface and
+// exit codes. The core is GNU's Myers implementation (diffseq.h) with the
+// same discard and boundary-shift passes, so the edit script and every output
+// format match the reference tool.
+
+import { Result } from "./grep.tdm";
+import { buildMatcher, Matcher } from "./pattern.tdm";
+
+class DErr {
+  message: string = "";
+  code: number = 2;
+  constructor(message: string, code: number) {
+    this.message = message;
+    this.code = code;
+  }
+}
+
+fn fail(msg: string): void {
+  throw new DErr(msg, 2);
+}
+
+fn fatal(msg: string): void {
+  throw new DErr(msg, 3);
+}
+
+class Opts {
+  style: string = "";
+  context: number = 0;
+  ocontext: number = -1;
+  explicitContext: boolean = false;
+  width: number = 0;
+  tabsize: number = 0;
+  expandTabs: boolean = false;
+  initialTab: boolean = false;
+  suppressBlankEmpty: boolean = false;
+  leftColumn: boolean = false;
+  suppressCommonLines: boolean = false;
+  brief: boolean = false;
+  reportIdentical: boolean = false;
+  recursive: boolean = false;
+  newFile: boolean = false;
+  unidirectionalNewFile: boolean = false;
+  noDereference: boolean = false;
+  ignoreFileNameCase: boolean = false;
+  startingFile: string = "";
+  hasStartingFile: boolean = false;
+  fromFile: string = "";
+  hasFromFile: boolean = false;
+  toFile: string = "";
+  hasToFile: boolean = false;
+  labels: string[] = [];
+  ignoreCase: boolean = false;
+  ignoreWhiteSpace: number = 0;
+  ignoreBlankLines: boolean = false;
+  ignoreRegexps: string[] = [];
+  functionRegexps: string[] = [];
+  text: boolean = false;
+  stripTrailingCr: boolean = false;
+  minimal: boolean = false;
+  speedLargeFiles: boolean = false;
+  horizonLines: number = 0;
+  ifdefName: string = "";
+  groupFormat: string[] = ["", "", "", ""];
+  groupHas: boolean[] = [false, false, false, false];
+  lineFormat: string[] = ["", "", ""];
+  lineHas: boolean[] = [false, false, false];
+  colorStyle: string = "never";
+  palette: string = "";
+  paletteErr: string = "";
+  prog: string = "diff";
+  lc: string = "";
+  rc: string = "m";
+  ec: string = "";
+  rs: string = "0";
+  hd: string = "1";
+  ad: string = "32";
+  de: string = "31";
+  ln: string = "36";
+  paginate: boolean = false;
+  binary: boolean = false;
+  noDirectory: boolean = false;
+  presumeOutputTty: boolean = false;
+  showCFunction: boolean = false;
+  switchString: string = "";
+  halfWidth: number = 0;
+  column2Offset: number = 0;
+  noDiffMeansNoOutput: boolean = true;
+  filesCanBeTreatedAsBinary: boolean = false;
+  ignoreMatcher: Matcher | null = null;
+  functionMatcher: Matcher | null = null;
+  robust: boolean = true;
+  timeFormat: string = "iso";
+  excludes: string[] = [];
+  help: boolean = false;
+  version: boolean = false;
+  sdiffMergeAssist: boolean = false;
+  prevDigit: boolean = false;
+}
+
+fn isDigitChar(c: string): boolean {
+  return c >= "0" && c <= "9";
+}
+
+fn isAlphaChar(c: string): boolean {
+  return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z");
+}
+
+fn isAlnumChar(c: string): boolean {
+  return isAlphaChar(c) || isDigitChar(c);
+}
+
+fn shellSafe(s: string): boolean {
+  if (s.length === 0) return false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.substring(i, i + 1);
+    if (isAlnumChar(c)) continue;
+    if ("%+,-./:@_]".indexOf(c) >= 0) continue;
+    if (c === "{" || c === "}") {
+      if (s.length === 1) return false;
+      continue;
+    }
+    if (c === "#" || c === "~") {
+      if (i === 0) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+fn shellCompatChar(s: string, i: number): boolean {
+  const c = s.substring(i, i + 1);
+  if (isAlnumChar(c)) return true;
+  if ("%+,-./:@_]".indexOf(c) >= 0) return true;
+  if (c === " ") return true;
+  if (c === "'") return true;
+  if (c === "{" || c === "}") return s.length !== 1;
+  if (c === "#" || c === "~") return i !== 0;
+  return false;
+}
+
+fn utf8Bytes(code: number): number[] {
+  if (code < 128) return [code];
+  if (code < 2048) return [192 | (code >> 6), 128 | (code & 63)];
+  if (code < 65536) return [224 | (code >> 12), 128 | ((code >> 6) & 63), 128 | (code & 63)];
+  return [240 | (code >> 18), 128 | ((code >> 12) & 63), 128 | ((code >> 6) & 63), 128 | (code & 63)];
+}
+
+fn ansiEscape(code: number): string {
+  if (code === 9) return "\\t";
+  if (code === 10) return "\\n";
+  if (code === 7) return "\\a";
+  if (code === 8) return "\\b";
+  if (code === 12) return "\\f";
+  if (code === 13) return "\\r";
+  if (code === 11) return "\\v";
+  let o = code.toString(8);
+  while (o.length < 3) o = "0" + o;
+  return "\\" + o;
+}
+
+fn shellQuote(s: string): string {
+  if (s.length === 0) return "''";
+  let hasCtrl = false;
+  let hasSingle = false;
+  let allCompat = true;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 32 || code === 127 || code >= 128) hasCtrl = true;
+    if (code === 39) hasSingle = true;
+    if (!shellCompatChar(s, i)) allCompat = false;
+  }
+  if (hasCtrl) {
+    let out = "'";
+    let pending = false;
+    for (let i = 0; i < s.length; i++) {
+      const code = s.charCodeAt(i);
+      if (code < 32 || code === 127 || code >= 128) {
+        if (!pending) {
+          out += "'$'";
+          pending = true;
+        }
+        for (const b of utf8Bytes(code)) out += ansiEscape(b);
+      } else if (code === 39) {
+        out += "'\\''";
+        pending = false;
+      } else {
+        if (pending) {
+          out += "''";
+          pending = false;
+        }
+        out += s.substring(i, i + 1);
+      }
+    }
+    return out + "'";
+  }
+  if (shellSafe(s)) return s;
+  if (hasSingle && allCompat) return "\"" + s + "\"";
+  return "'" + s.replaceAll("'", "'\\''") + "'";
+}
+
+fn cEscape(s: string): string {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    const c = s.substring(i, i + 1);
+    if (c === "\"") out += "\\\"";
+    else if (c === "\\") out += "\\\\";
+    else if (code === 9) out += "\\t";
+    else if (code === 10) out += "\\n";
+    else if (code === 13) out += "\\r";
+    else if (code === 7) out += "\\a";
+    else if (code === 8) out += "\\b";
+    else if (code === 12) out += "\\f";
+    else if (code === 11) out += "\\v";
+    else if (code < 32 || code === 127 || code >= 128) {
+      for (const b of utf8Bytes(code)) {
+        let o = b.toString(8);
+        while (o.length < 3) o = "0" + o;
+        out += "\\" + o;
+      }
+    }
+    else out += c;
+  }
+  return out;
+}
+
+fn cQuote(s: string, force: boolean): string {
+  let needs = force;
+  if (!needs) {
+    for (let i = 0; i < s.length; i++) {
+      const code = s.charCodeAt(i);
+      if (code < 32 || code === 127 || code === 34 || code >= 128) {
+        needs = true;
+        break;
+      }
+    }
+  }
+  if (!needs) return s;
+  return "\"" + cEscape(s) + "\"";
+}
+
+fn headerQuote(s: string): string {
+  return cQuote(s, s.indexOf(" ") >= 0);
+}
+
+fn pad2(n: number): string {
+  return n < 10 ? "0" + String(n) : String(n);
+}
+
+fn dayName(d: number): string {
+  const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  return names[d];
+}
+
+fn monthName(m: number): string {
+  const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return names[m];
+}
+
+fn formatTimestamp(ms: number, style: string): string {
+  const d = new Date(ms);
+  const year = d.getFullYear();
+  const mon = d.getMonth();
+  const day = d.getDate();
+  const hour = d.getHours();
+  const min = d.getMinutes();
+  const sec = d.getSeconds();
+  if (style === "posix") {
+    const dn = dayName(d.getDay());
+    const mn = monthName(mon);
+    const ds = day < 10 ? " " + String(day) : String(day);
+    return dn + " " + mn + " " + ds + " " + pad2(hour) + ":" + pad2(min) + ":" + pad2(sec) + " " + String(year);
+  }
+  const frac = ms - Math.floor(ms / 1000) * 1000;
+  let nanos = Math.round(frac * 1000000);
+  if (nanos < 0) nanos = 0;
+  if (nanos > 999999999) nanos = 999999999;
+  let ns = String(nanos);
+  while (ns.length < 9) ns = "0" + ns;
+  const off = -d.getTimezoneOffset();
+  const sign = off >= 0 ? "+" : "-";
+  const aoff = off >= 0 ? off : -off;
+  const oh = Math.floor(aoff / 60);
+  const om = aoff % 60;
+  return String(year) + "-" + pad2(mon + 1) + "-" + pad2(day) + " " + pad2(hour) + ":" + pad2(min) + ":" + pad2(sec) + "." + ns + " " + sign + pad2(oh) + pad2(om);
+}
+
+fn isHardLocale(): boolean {
+  const v = process.env["LC_ALL"] || process.env["LC_TIME"] || process.env["LANG"] || "";
+  if (v === "" || v === "C" || v === "POSIX") return false;
+  return true;
+}
+
+class LongOpt {
+  name: string = "";
+  arg: string = "none";
+  constructor(name: string, arg: string) {
+    this.name = name;
+    this.arg = arg;
+  }
+}
+
+fn longOpts(): LongOpt[] {
+  const l: LongOpt[] = [];
+  l.push(new LongOpt("binary", "none"));
+  l.push(new LongOpt("brief", "none"));
+  l.push(new LongOpt("changed-group-format", "required"));
+  l.push(new LongOpt("color", "optional"));
+  l.push(new LongOpt("context", "optional"));
+  l.push(new LongOpt("ed", "none"));
+  l.push(new LongOpt("exclude", "required"));
+  l.push(new LongOpt("exclude-from", "required"));
+  l.push(new LongOpt("expand-tabs", "none"));
+  l.push(new LongOpt("forward-ed", "none"));
+  l.push(new LongOpt("from-file", "required"));
+  l.push(new LongOpt("help", "none"));
+  l.push(new LongOpt("horizon-lines", "required"));
+  l.push(new LongOpt("ifdef", "required"));
+  l.push(new LongOpt("ignore-all-space", "none"));
+  l.push(new LongOpt("ignore-blank-lines", "none"));
+  l.push(new LongOpt("ignore-case", "none"));
+  l.push(new LongOpt("ignore-file-name-case", "none"));
+  l.push(new LongOpt("ignore-matching-lines", "required"));
+  l.push(new LongOpt("ignore-space-change", "none"));
+  l.push(new LongOpt("ignore-tab-expansion", "none"));
+  l.push(new LongOpt("ignore-trailing-space", "none"));
+  l.push(new LongOpt("inhibit-hunk-merge", "none"));
+  l.push(new LongOpt("initial-tab", "none"));
+  l.push(new LongOpt("label", "required"));
+  l.push(new LongOpt("left-column", "none"));
+  l.push(new LongOpt("line-format", "required"));
+  l.push(new LongOpt("minimal", "none"));
+  l.push(new LongOpt("new-file", "none"));
+  l.push(new LongOpt("new-group-format", "required"));
+  l.push(new LongOpt("new-line-format", "required"));
+  l.push(new LongOpt("no-dereference", "none"));
+  l.push(new LongOpt("no-ignore-file-name-case", "none"));
+  l.push(new LongOpt("normal", "none"));
+  l.push(new LongOpt("old-group-format", "required"));
+  l.push(new LongOpt("old-line-format", "required"));
+  l.push(new LongOpt("paginate", "none"));
+  l.push(new LongOpt("palette", "required"));
+  l.push(new LongOpt("rcs", "none"));
+  l.push(new LongOpt("recursive", "none"));
+  l.push(new LongOpt("report-identical-files", "none"));
+  l.push(new LongOpt("sdiff-merge-assist", "none"));
+  l.push(new LongOpt("show-c-function", "none"));
+  l.push(new LongOpt("show-function-line", "required"));
+  l.push(new LongOpt("side-by-side", "none"));
+  l.push(new LongOpt("speed-large-files", "none"));
+  l.push(new LongOpt("starting-file", "required"));
+  l.push(new LongOpt("strip-trailing-cr", "none"));
+  l.push(new LongOpt("suppress-blank-empty", "none"));
+  l.push(new LongOpt("suppress-common-lines", "none"));
+  l.push(new LongOpt("tabsize", "required"));
+  l.push(new LongOpt("text", "none"));
+  l.push(new LongOpt("to-file", "required"));
+  l.push(new LongOpt("unchanged-group-format", "required"));
+  l.push(new LongOpt("unchanged-line-format", "required"));
+  l.push(new LongOpt("unidirectional-new-file", "none"));
+  l.push(new LongOpt("unified", "optional"));
+  l.push(new LongOpt("version", "none"));
+  l.push(new LongOpt("width", "required"));
+  l.push(new LongOpt("-no-directory", "none"));
+  l.push(new LongOpt("-presume-output-tty", "none"));
+  return l;
+}
+
+fn parseNumArg(s: string, what: string): number {
+  if (s.length === 0) fail("invalid " + what + " '" + s + "'");
+  let i = 0;
+  let neg = false;
+  if (s.substring(0, 1) === "-") {
+    neg = true;
+    i = 1;
+  } else if (s.substring(0, 1) === "+") {
+    i = 1;
+  }
+  if (i >= s.length) fail("invalid " + what + " '" + s + "'");
+  let v = 0;
+  while (i < s.length) {
+    const c = s.substring(i, i + 1);
+    if (!isDigitChar(c)) fail("invalid " + what + " '" + s + "'");
+    v = v * 10 + (s.charCodeAt(i) - 48);
+    i += 1;
+  }
+  return neg ? -v : v;
+}
+
+fn specifyStyle(o: Opts, style: string): void {
+  if (o.style !== style) {
+    if (o.style !== "") fail("conflicting output style options");
+    o.style = style;
+  }
+}
+
+fn specifyValue(cur: string, has: boolean, value: string, option: string): string {
+  if (has && cur !== value) fail("conflicting " + option + " option value " + quoteLocale(value));
+  return value;
+}
+
+fn regexErrorText(msg: string, pat: string): string {
+  if (msg.indexOf("unmatched [") >= 0) {
+    if (pat.substring(pat.length - 1, pat.length) === "[") return "Invalid regular expression";
+    return "Unmatched [, [^, [:, [., or [=";
+  }
+  if (msg.indexOf("invalid regular expression") >= 0) return "Invalid regular expression";
+  if (msg.indexOf("trailing backslash") >= 0) return "Trailing backslash";
+  if (msg.indexOf("back-reference") >= 0) return "Invalid back reference";
+  if (msg.indexOf("Unmatched ( or") >= 0) return "Unmatched ( or \\(";
+  if (msg.indexOf("Unmatched ) or") >= 0) return "Unmatched ) or \\)";
+  if (msg.indexOf("Unmatched \\{") >= 0) return "Unmatched \\{";
+  if (msg.indexOf("Invalid content of") >= 0) return "Invalid content of \\{\\}";
+  if (msg.indexOf("invalid character class name") >= 0) return "Invalid character class name";
+  if (msg.indexOf("Range out of order") >= 0) return "Invalid range end";
+  if (msg.indexOf("range out of order") >= 0) return "Invalid range end";
+  if (msg.indexOf("Invalid range end") >= 0) return "Invalid range end";
+  return "Invalid regular expression";
+}
+
+fn compileRegexps(pats: string[]): Matcher {
+  for (const p of pats) {
+    try {
+      buildMatcher([p], false, false, false);
+    } catch (e) {
+      throw new DErr(shellQuote(p) + ": " + regexErrorText(e.message, p), 3);
+    }
+  }
+  return buildMatcher(pats, false, false, false);
+}
+
+fn addFunctionRegexp(o: Opts, pat: string): void {
+  o.functionRegexps.push(pat);
+}
+
+fn addIgnoreRegexp(o: Opts, pat: string): void {
+  o.ignoreRegexps.push(pat);
+}
+
+fn applyIfdef(o: Opts, name: string): void {
+  specifyStyle(o, "ifdef");
+  o.ifdefName = name;
+  const unch = "%=";
+  const oldf = "#ifndef " + name + "\n%<#endif /* ! " + name + " */\n";
+  const newf = "#ifdef " + name + "\n%>#endif /* " + name + " */\n";
+  const chgf = "#ifndef " + name + "\n%<#else /* " + name + " */\n%>#endif /* " + name + " */\n";
+  o.groupFormat[0] = specifyValue(o.groupFormat[0], o.groupHas[0], unch, "-D");
+  o.groupHas[0] = true;
+  o.groupFormat[1] = specifyValue(o.groupFormat[1], o.groupHas[1], oldf, "-D");
+  o.groupHas[1] = true;
+  o.groupFormat[2] = specifyValue(o.groupFormat[2], o.groupHas[2], newf, "-D");
+  o.groupHas[2] = true;
+  o.groupFormat[3] = specifyValue(o.groupFormat[3], o.groupHas[3], chgf, "-D");
+  o.groupHas[3] = true;
+}
+
+fn applyLong(o: Opts, name: string, val: string, hasVal: boolean): void {
+  if (name === "binary") { o.binary = true; return; }
+  if (name === "brief") { o.brief = true; return; }
+  if (name === "changed-group-format") { specifyStyle(o, "ifdef"); o.groupFormat[3] = specifyValue(o.groupFormat[3], o.groupHas[3], val, "--changed-group-format"); o.groupHas[3] = true; return; }
+  if (name === "color") {
+    if (!hasVal || val === "auto") o.colorStyle = "auto";
+    else if (val === "always") o.colorStyle = "always";
+    else if (val === "never") o.colorStyle = "never";
+    else fail("invalid color '" + val + "'");
+    return;
+  }
+  if (name === "context" || name === "unified") {
+    let numval = 3;
+    if (hasVal) {
+      numval = parseNumArg(val, "context length");
+      if (numval < 0) fail("invalid context length '" + val + "'");
+    }
+    specifyStyle(o, name === "unified" ? "unified" : "context");
+    if (o.context < numval) o.context = numval;
+    o.explicitContext = true;
+    return;
+  }
+  if (name === "ed") { specifyStyle(o, "ed"); return; }
+  if (name === "exclude") { o.excludes.push(val); return; }
+  if (name === "exclude-from") {
+    let text = "";
+    try {
+      text = fs.readFile(val);
+    } catch (e) {
+      throw new DErr(val + ": No such file or directory", 3);
+    }
+    for (const line of text.split("\n")) {
+      if (line.length > 0) o.excludes.push(line);
+    }
+    return;
+  }
+  if (name === "expand-tabs") { o.expandTabs = true; return; }
+  if (name === "forward-ed") { specifyStyle(o, "forward-ed"); return; }
+  if (name === "from-file") { o.fromFile = specifyValue(o.fromFile, o.hasFromFile, val, "--from-file"); o.hasFromFile = true; return; }
+  if (name === "help") { o.help = true; return; }
+  if (name === "horizon-lines") {
+    const numval = parseNumArg(val, "horizon length");
+    if (numval < 0) fail("invalid horizon length '" + val + "'");
+    if (o.horizonLines < numval) o.horizonLines = numval;
+    return;
+  }
+  if (name === "ifdef") { applyIfdef(o, val); return; }
+  if (name === "ignore-all-space") { o.ignoreWhiteSpace = 5; return; }
+  if (name === "ignore-blank-lines") { o.ignoreBlankLines = true; return; }
+  if (name === "ignore-case") { o.ignoreCase = true; return; }
+  if (name === "ignore-file-name-case") { o.ignoreFileNameCase = true; return; }
+  if (name === "ignore-matching-lines") { addIgnoreRegexp(o, val); return; }
+  if (name === "ignore-space-change") { if (o.ignoreWhiteSpace < 4) o.ignoreWhiteSpace = 4; return; }
+  if (name === "ignore-tab-expansion") { if (o.ignoreWhiteSpace < 4) o.ignoreWhiteSpace = o.ignoreWhiteSpace | 1; return; }
+  if (name === "ignore-trailing-space") { if (o.ignoreWhiteSpace < 4) o.ignoreWhiteSpace = o.ignoreWhiteSpace | 2; return; }
+  if (name === "inhibit-hunk-merge") { return; }
+  if (name === "initial-tab") { o.initialTab = true; return; }
+  if (name === "label") {
+    if (o.labels.length >= 2) fatal("too many file label options");
+    o.labels.push(val);
+    return;
+  }
+  if (name === "left-column") { o.leftColumn = true; return; }
+  if (name === "line-format") { specifyStyle(o, "ifdef"); o.lineFormat[0] = specifyValue(o.lineFormat[0], o.lineHas[0], val, "--line-format"); o.lineHas[0] = true; o.lineFormat[1] = specifyValue(o.lineFormat[1], o.lineHas[1], val, "--line-format"); o.lineHas[1] = true; o.lineFormat[2] = specifyValue(o.lineFormat[2], o.lineHas[2], val, "--line-format"); o.lineHas[2] = true; return; }
+  if (name === "minimal") { o.minimal = true; return; }
+  if (name === "new-file") { o.newFile = true; return; }
+  if (name === "new-group-format") { specifyStyle(o, "ifdef"); o.groupFormat[2] = specifyValue(o.groupFormat[2], o.groupHas[2], val, "--new-group-format"); o.groupHas[2] = true; return; }
+  if (name === "new-line-format") { specifyStyle(o, "ifdef"); o.lineFormat[2] = specifyValue(o.lineFormat[2], o.lineHas[2], val, "--new-line-format"); o.lineHas[2] = true; return; }
+  if (name === "no-dereference") { o.noDereference = true; return; }
+  if (name === "no-ignore-file-name-case") { o.ignoreFileNameCase = false; return; }
+  if (name === "normal") { specifyStyle(o, "normal"); return; }
+  if (name === "old-group-format") { specifyStyle(o, "ifdef"); o.groupFormat[1] = specifyValue(o.groupFormat[1], o.groupHas[1], val, "--old-group-format"); o.groupHas[1] = true; return; }
+  if (name === "old-line-format") { specifyStyle(o, "ifdef"); o.lineFormat[1] = specifyValue(o.lineFormat[1], o.lineHas[1], val, "--old-line-format"); o.lineHas[1] = true; return; }
+  if (name === "paginate") { o.paginate = true; return; }
+  if (name === "palette") { o.palette = val; return; }
+  if (name === "rcs") { specifyStyle(o, "rcs"); return; }
+  if (name === "recursive") { o.recursive = true; return; }
+  if (name === "report-identical-files") { o.reportIdentical = true; return; }
+  if (name === "sdiff-merge-assist") { specifyStyle(o, "sdiff"); o.sdiffMergeAssist = true; return; }
+  if (name === "show-c-function") { o.showCFunction = true; addFunctionRegexp(o, "^[[:alpha:]$_]"); return; }
+  if (name === "show-function-line") { addFunctionRegexp(o, val); return; }
+  if (name === "side-by-side") { specifyStyle(o, "sdiff"); return; }
+  if (name === "speed-large-files") { o.speedLargeFiles = true; return; }
+  if (name === "starting-file") { o.startingFile = specifyValue(o.startingFile, o.hasStartingFile, val, "-S"); o.hasStartingFile = true; return; }
+  if (name === "strip-trailing-cr") { o.stripTrailingCr = true; return; }
+  if (name === "suppress-blank-empty") { o.suppressBlankEmpty = true; return; }
+  if (name === "suppress-common-lines") { o.suppressCommonLines = true; return; }
+  if (name === "tabsize") {
+    const numval = parseNumArg(val, "tabsize");
+    if (numval <= 0) fail("invalid tabsize '" + val + "'");
+    if (o.tabsize !== numval) {
+      if (o.tabsize !== 0) fatal("conflicting tabsize options");
+      o.tabsize = numval;
+    }
+    return;
+  }
+  if (name === "text") { o.text = true; return; }
+  if (name === "to-file") { o.toFile = specifyValue(o.toFile, o.hasToFile, val, "--to-file"); o.hasToFile = true; return; }
+  if (name === "unchanged-group-format") { specifyStyle(o, "ifdef"); o.groupFormat[0] = specifyValue(o.groupFormat[0], o.groupHas[0], val, "--unchanged-group-format"); o.groupHas[0] = true; return; }
+  if (name === "unchanged-line-format") { specifyStyle(o, "ifdef"); o.lineFormat[0] = specifyValue(o.lineFormat[0], o.lineHas[0], val, "--unchanged-line-format"); o.lineHas[0] = true; return; }
+  if (name === "unidirectional-new-file") { o.unidirectionalNewFile = true; return; }
+  if (name === "version") { o.version = true; return; }
+  if (name === "width") {
+    const numval = parseNumArg(val, "width");
+    if (numval <= 0) fail("invalid width '" + val + "'");
+    if (o.width !== numval) {
+      if (o.width !== 0) fatal("conflicting width options");
+      o.width = numval;
+    }
+    return;
+  }
+  if (name === "-no-directory") { o.noDirectory = true; return; }
+  if (name === "-presume-output-tty") { o.presumeOutputTty = true; return; }
+  fail("unrecognized option '--" + name + "'");
+}
+
+fn applyShort(o: Opts, c: string, val: string, hasVal: boolean): void {
+  if (c >= "0" && c <= "9") {
+    if (o.prevDigit) {
+      o.ocontext = o.ocontext * 10 + (c.charCodeAt(0) - 48);
+    } else {
+      o.ocontext = c.charCodeAt(0) - 48;
+    }
+    o.prevDigit = true;
+    return;
+  }
+  o.prevDigit = false;
+  if (c === "a") { o.text = true; return; }
+  if (c === "b") { if (o.ignoreWhiteSpace < 4) o.ignoreWhiteSpace = 4; return; }
+  if (c === "Z") { if (o.ignoreWhiteSpace < 4) o.ignoreWhiteSpace = o.ignoreWhiteSpace | 2; return; }
+  if (c === "B") { o.ignoreBlankLines = true; return; }
+  if (c === "C" || c === "U") {
+    let numval = 3;
+    if (hasVal) {
+      numval = parseNumArg(val, "context length");
+      if (numval < 0) fail("invalid context length '" + val + "'");
+    }
+    specifyStyle(o, c === "U" ? "unified" : "context");
+    if (o.context < numval) o.context = numval;
+    o.explicitContext = true;
+    return;
+  }
+  if (c === "c") { specifyStyle(o, "context"); if (o.context < 3) o.context = 3; return; }
+  if (c === "d") { o.minimal = true; return; }
+  if (c === "D") { applyIfdef(o, val); return; }
+  if (c === "e") { specifyStyle(o, "ed"); return; }
+  if (c === "E") { if (o.ignoreWhiteSpace < 4) o.ignoreWhiteSpace = o.ignoreWhiteSpace | 1; return; }
+  if (c === "f") { specifyStyle(o, "forward-ed"); return; }
+  if (c === "F") { addFunctionRegexp(o, val); return; }
+  if (c === "h") { return; }
+  if (c === "H") { o.speedLargeFiles = true; return; }
+  if (c === "i") { o.ignoreCase = true; return; }
+  if (c === "I") { addIgnoreRegexp(o, val); return; }
+  if (c === "l") { o.paginate = true; return; }
+  if (c === "L") {
+    if (o.labels.length >= 2) fatal("too many file label options");
+    o.labels.push(val);
+    return;
+  }
+  if (c === "n") { specifyStyle(o, "rcs"); return; }
+  if (c === "N") { o.newFile = true; return; }
+  if (c === "p") { o.showCFunction = true; addFunctionRegexp(o, "^[[:alpha:]$_]"); return; }
+  if (c === "P") { o.unidirectionalNewFile = true; return; }
+  if (c === "q") { o.brief = true; return; }
+  if (c === "r") { o.recursive = true; return; }
+  if (c === "s") { o.reportIdentical = true; return; }
+  if (c === "S") { o.startingFile = specifyValue(o.startingFile, o.hasStartingFile, val, "-S"); o.hasStartingFile = true; return; }
+  if (c === "t") { o.expandTabs = true; return; }
+  if (c === "T") { o.initialTab = true; return; }
+  if (c === "u") { specifyStyle(o, "unified"); if (o.context < 3) o.context = 3; return; }
+  if (c === "v") { o.version = true; return; }
+  if (c === "w") { o.ignoreWhiteSpace = 5; return; }
+  if (c === "x") { o.excludes.push(val); return; }
+  if (c === "X") {
+    let text = "";
+    try {
+      text = fs.readFile(val);
+    } catch (e) {
+      throw new DErr(val + ": No such file or directory", 3);
+    }
+    for (const line of text.split("\n")) {
+      if (line.length > 0) o.excludes.push(line);
+    }
+    return;
+  }
+  if (c === "y") { specifyStyle(o, "sdiff"); return; }
+  if (c === "W") {
+    const numval = parseNumArg(val, "width");
+    if (numval <= 0) fail("invalid width '" + val + "'");
+    if (o.width !== numval) {
+      if (o.width !== 0) fatal("conflicting width options");
+      o.width = numval;
+    }
+    return;
+  }
+  fail("invalid option -- '" + c + "'");
+}
+
+class Parsed {
+  opts: Opts = new Opts();
+  operands: string[] = [];
+}
+
+fn parseArgs(argv: string[]): Parsed {
+  const p = new Parsed();
+  const o = p.opts;
+  const longs = longOpts();
+  const shortWithArg = "CDFILSUWxX";
+  const shortNoArg = "0123456789abBcdeEfFhHilnNpPqrsStTuvwWyZ";
+  const optArgs: string[] = [];
+  let i = 0;
+  let endOpts = false;
+  while (i < argv.length) {
+    const a = argv[i];
+    if (endOpts) {
+      p.operands.push(a);
+      i += 1;
+      continue;
+    }
+    if (a === "--") {
+      endOpts = true;
+      optArgs.push(a);
+      i += 1;
+      continue;
+    }
+    if (a.length >= 2 && a.substring(0, 2) === "--") {
+      let body = a.substring(2);
+      let val = "";
+      let hasVal = false;
+      const eq = body.indexOf("=");
+      if (eq >= 0) {
+        val = body.substring(eq + 1);
+        hasVal = true;
+        body = body.substring(0, eq);
+      }
+      let match: LongOpt | null = null;
+      let count = 0;
+      let ambiguous = "";
+      for (const lo of longs) {
+        if (lo.name === body) {
+          match = lo;
+          count = 1;
+          ambiguous = "";
+          break;
+        }
+        if (lo.name.startsWith(body)) {
+          count += 1;
+          if (count === 1) match = lo;
+          ambiguous += " '--" + lo.name + "'";
+        }
+      }
+      if (count === 0) fail("unrecognized option '--" + body + "'");
+      if (count > 1) fail("option '--" + body + "' is ambiguous; possibilities:" + ambiguous);
+      const lo = match as LongOpt;
+      if (lo.arg === "required") {
+        if (!hasVal) {
+          if (i + 1 >= argv.length) fail("option '--" + lo.name + "' requires an argument");
+          i += 1;
+          val = argv[i];
+          hasVal = true;
+        }
+      } else if (lo.arg === "none") {
+        if (hasVal) fail("option '--" + lo.name + "' doesn't allow an argument");
+      }
+      optArgs.push(a);
+      if (lo.arg === "required" && !a.includes("=")) optArgs.push(val);
+      applyLong(o, lo.name, val, hasVal);
+      i += 1;
+      continue;
+    }
+    if (a.length >= 2 && a.substring(0, 1) === "-") {
+      optArgs.push(a);
+      let j = 1;
+      while (j < a.length) {
+        const c = a.substring(j, j + 1);
+        if (shortWithArg.indexOf(c) >= 0) {
+          let val = "";
+          if (j + 1 < a.length) {
+            val = a.substring(j + 1);
+          } else {
+            if (i + 1 >= argv.length) fail("option requires an argument -- '" + c + "'");
+            i += 1;
+            val = argv[i];
+            optArgs.push(val);
+          }
+          j = a.length;
+          applyShort(o, c, val, true);
+          continue;
+        }
+        if (shortNoArg.indexOf(c) >= 0) {
+          applyShort(o, c, "", false);
+          j += 1;
+          continue;
+        }
+        fail("invalid option -- '" + c + "'");
+      }
+      i += 1;
+      continue;
+    }
+    p.operands.push(a);
+    i += 1;
+  }
+  // switch_string: shell-quoted option arguments joined with spaces, leading space
+  let sw = "";
+  for (const oa of optArgs) sw += " " + shellQuote(oa);
+  o.switchString = sw;
+  return p;
+}
+
+fn finalizeOpts(o: Opts): void {
+  if (o.colorStyle === "auto") {
+    const t = process.env["TERM"] || "";
+    if (t === "dumb") o.colorStyle = "never";
+  }
+  o.lc = String.fromCharCode(27) + "[";
+  const colorOn = o.colorStyle === "always" || (o.colorStyle === "auto" && (o.presumeOutputTty || stdoutIsTty()));
+  if (colorOn && o.palette !== "") parsePaletteInto(o, o.palette);
+  if (o.style === "") {
+    if (o.showCFunction) {
+      specifyStyle(o, "context");
+      if (o.ocontext < 0) o.context = 3;
+    } else {
+      specifyStyle(o, "normal");
+    }
+  }
+  if (o.style !== "context" || isHardLocale()) {
+    o.timeFormat = "iso";
+  } else {
+    o.timeFormat = "posix";
+  }
+  if (o.ocontext >= 0 && (o.style === "context" || o.style === "unified")) {
+    if (o.context < o.ocontext || (o.ocontext < o.context && !o.explicitContext)) {
+      o.context = o.ocontext;
+    }
+  }
+  if (o.tabsize === 0) o.tabsize = 8;
+  if (o.width === 0) o.width = 130;
+  {
+    const t = o.expandTabs ? 1 : o.tabsize;
+    const w = o.width;
+    const tPlusG = t + 3;
+    const unaligned = Math.floor(w / 2) + Math.floor(tPlusG / 2) + (w & tPlusG & 1);
+    const off = unaligned - (unaligned % t);
+    const hw = Math.min(off - 3, w - off);
+    o.halfWidth = Math.max(0, hw);
+    o.column2Offset = o.halfWidth > 0 ? off : w;
+  }
+  if (o.horizonLines < o.context) o.horizonLines = o.context;
+  if (o.style === "ifdef") {
+    for (let k = 0; k < 3; k++) {
+      if (!o.lineHas[k]) o.lineFormat[k] = "%l\n";
+    }
+    if (!o.groupHas[1]) o.groupFormat[1] = o.groupHas[3] ? o.groupFormat[3] : "%<";
+    if (!o.groupHas[2]) o.groupFormat[2] = o.groupHas[3] ? o.groupFormat[3] : "%>";
+    if (!o.groupHas[0]) o.groupFormat[0] = "%=";
+    if (!o.groupHas[3]) o.groupFormat[3] = o.groupFormat[1] + o.groupFormat[2];
+  }
+  if (o.style === "ifdef") {
+    o.noDiffMeansNoOutput = (o.groupFormat[0] === "" || (o.groupFormat[0] === "%=" && o.lineFormat[0] === ""));
+  } else {
+    o.noDiffMeansNoOutput = o.style !== "sdiff" || o.suppressCommonLines;
+  }
+  o.filesCanBeTreatedAsBinary = o.brief && o.binary && !(o.ignoreBlankLines || o.ignoreCase || o.stripTrailingCr || o.ignoreRegexps.length > 0 || o.ignoreWhiteSpace !== 0);
+  if (o.ignoreRegexps.length > 0) o.ignoreMatcher = compileRegexps(o.ignoreRegexps);
+  if (o.functionRegexps.length > 0) o.functionMatcher = compileRegexps(o.functionRegexps);
+  o.robust = o.style !== "ed" && o.style !== "forward-ed";
+}
+
+fn usageText(): string {
+  return "Usage: diff [OPTION]... FILES\n" +
+    "Compare FILES line by line.\n" +
+    "\n" +
+    "Mandatory arguments to long options are mandatory for short options too.\n" +
+    "      --normal                  output a normal diff (the default)\n" +
+    "  -q, --brief                   report only when files differ\n" +
+    "  -s, --report-identical-files  report when two files are the same\n" +
+    "  -c, -C NUM, --context[=NUM]   output NUM (default 3) lines of copied context\n" +
+    "  -u, -U NUM, --unified[=NUM]   output NUM (default 3) lines of unified context\n" +
+    "  -e, --ed                      output an ed script\n" +
+    "  -n, --rcs                     output an RCS format diff\n" +
+    "  -y, --side-by-side            output in two columns\n" +
+    "  -W, --width=NUM               output at most NUM (default 130) print columns\n" +
+    "      --left-column             output only the left column of common lines\n" +
+    "      --suppress-common-lines   do not output common lines\n" +
+    "\n" +
+    "  -p, --show-c-function         show which C function each change is in\n" +
+    "  -F, --show-function-line=RE   show the most recent line matching RE\n" +
+    "      --label LABEL             use LABEL instead of file name and timestamp\n" +
+    "                                  (can be repeated)\n" +
+    "\n" +
+    "  -t, --expand-tabs             expand tabs to spaces in output\n" +
+    "  -T, --initial-tab             make tabs line up by prepending a tab\n" +
+    "      --tabsize=NUM             tab stops every NUM (default 8) print columns\n" +
+    "      --suppress-blank-empty    suppress space or tab before empty output lines\n" +
+    "  -l, --paginate                pass output through 'pr' to paginate it\n" +
+    "\n" +
+    "  -r, --recursive                 recursively compare any subdirectories found\n" +
+    "      --no-dereference            don't follow symbolic links\n" +
+    "  -N, --new-file                  treat absent files as empty\n" +
+    "      --unidirectional-new-file   treat absent first files as empty\n" +
+    "      --ignore-file-name-case     ignore case when comparing file names\n" +
+    "      --no-ignore-file-name-case  consider case when comparing file names\n" +
+    "  -x, --exclude=PAT               exclude files that match PAT\n" +
+    "  -X, --exclude-from=FILE         exclude files that match any pattern in FILE\n" +
+    "  -S, --starting-file=FILE        start with FILE when comparing directories\n" +
+    "      --from-file=FILE1           compare FILE1 to all operands;\n" +
+    "                                    FILE1 can be a directory\n" +
+    "      --to-file=FILE2             compare all operands to FILE2;\n" +
+    "                                    FILE2 can be a directory\n" +
+    "\n" +
+    "  -i, --ignore-case               ignore case differences in file contents\n" +
+    "  -E, --ignore-tab-expansion      ignore changes due to tab expansion\n" +
+    "  -Z, --ignore-trailing-space     ignore white space at line end\n" +
+    "  -b, --ignore-space-change       ignore changes in the amount of white space\n" +
+    "  -w, --ignore-all-space          ignore all white space\n" +
+    "  -B, --ignore-blank-lines        ignore changes where lines are all blank\n" +
+    "  -I, --ignore-matching-lines=RE  ignore changes where all lines match RE\n" +
+    "\n" +
+    "  -a, --text                      treat all files as text\n" +
+    "      --strip-trailing-cr         strip trailing carriage return on input\n" +
+    "\n" +
+    "  -D, --ifdef=NAME                output merged file with '#ifdef NAME' diffs\n" +
+    "      --GTYPE-group-format=GFMT   format GTYPE input groups with GFMT\n" +
+    "      --line-format=LFMT          format all input lines with LFMT\n" +
+    "      --LTYPE-line-format=LFMT    format LTYPE input lines with LFMT\n" +
+    "  These format options provide fine-grained control over the output\n" +
+    "    of diff, generalizing -D/--ifdef.\n" +
+    "  LTYPE is 'old', 'new', or 'unchanged'.  GTYPE is LTYPE or 'changed'.\n" +
+    "  GFMT (only) may contain:\n" +
+    "    %<  lines from FILE1\n" +
+    "    %>  lines from FILE2\n" +
+    "    %=  lines common to FILE1 and FILE2\n" +
+    "    %[-][WIDTH][.[PREC]]{doxX}LETTER  printf-style spec for LETTER\n" +
+    "      LETTERs are as follows for new group, lower case for old group:\n" +
+    "        F  first line number\n" +
+    "        L  last line number\n" +
+    "        N  number of lines = L-F+1\n" +
+    "        E  F-1\n" +
+    "        M  L+1\n" +
+    "    %(A=B?T:E)  if A equals B then T else E\n" +
+    "  LFMT (only) may contain:\n" +
+    "    %L  contents of line\n" +
+    "    %l  contents of line, excluding any trailing newline\n" +
+    "    %[-][WIDTH][.[PREC]]{doxX}n  printf-style spec for input line number\n" +
+    "  Both GFMT and LFMT may contain:\n" +
+    "    %%  %\n" +
+    "    %c'C'  the single character C\n" +
+    "    %c'\\OOO'  the character with octal code OOO\n" +
+    "    C    the character C (other characters represent themselves)\n" +
+    "\n" +
+    "  -d, --minimal            try hard to find a smaller set of changes\n" +
+    "      --horizon-lines=NUM  keep NUM lines of the common prefix and suffix\n" +
+    "      --speed-large-files  assume large files and many scattered small changes\n" +
+    "      --color[=WHEN]       color output; WHEN is 'never', 'always', or 'auto';\n" +
+    "                           plain --color means --color='auto'\n" +
+    "      --palette=PALETTE    the colors to use when --color is active; PALETTE is\n" +
+    "                           a colon-separated list of terminfo capabilities\n" +
+    "\n" +
+    "      --help               display this help and exit\n" +
+    "  -v, --version            output version information and exit\n" +
+    "\n" +
+    "FILES are 'FILE1 FILE2' or 'DIR1 DIR2' or 'DIR FILE' or 'FILE DIR'.\n" +
+    "If --from-file or --to-file is given, there are no restrictions on FILE(s).\n" +
+    "If a FILE is '-', read standard input.\n" +
+    "Exit status is 0 if inputs are the same, 1 if different, 2 if trouble.\n" +
+    "\n" +
+    "Report bugs to: bug-diffutils@gnu.org\n" +
+    "GNU diffutils home page: <https://www.gnu.org/software/diffutils/>\n" +
+    "General help using GNU software: <https://www.gnu.org/gethelp/>\n";
+}
+
+class FileData {
+  name: string = "";
+  label: string = "";
+  exists: boolean = true;
+  isDir: boolean = false;
+  isStdin: boolean = false;
+  isSymlink: boolean = false;
+  type: string = "";
+  mtimeMs: number = 0;
+  buf: string = "";
+  missingNewline: boolean = false;
+  binary: boolean = false;
+  raw: string = "";
+  prefixEnd: number = 0;
+  suffixBegin: number = 0;
+  prefixLines: number = 0;
+  lineStarts: number[] = [];
+  lineBase: number = 0;
+  validLines: number = 0;
+  bufferedLines: number = 0;
+  equivs: number[] = [];
+  changed: boolean[] = [];
+  undiscarded: number[] = [];
+  realindexes: number[] = [];
+  nondiscarded: number = 0;
+}
+
+fn isSpaceCode(c: number): boolean {
+  return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+}
+
+fn lowerCode(c: number): number {
+  if (c >= 65 && c <= 90) return c + 32;
+  return c;
+}
+
+fn hashStep(h: number, c: number): number {
+  const v = ((h << 7) | (h >>> 25)) + c;
+  return ((v % 4294967296) + 4294967296) % 4294967296;
+}
+
+fn hashLine(f: FileData, i: number, opts: Opts): number {
+  const s = f.lineStarts[i + f.lineBase];
+  const e = f.lineStarts[i + 1 + f.lineBase];
+  const b = f.buf;
+  let h = 0;
+  const ws = opts.ignoreWhiteSpace;
+  if (ws === 5) {
+    for (let p = s; p < e; p++) {
+      let c = b.charCodeAt(p);
+      if (c === 10) break;
+      if (!isSpaceCode(c)) {
+        if (opts.ignoreCase) c = lowerCode(c);
+        h = hashStep(h, c);
+      }
+    }
+    return h;
+  }
+  if (ws === 4) {
+    let p = s;
+    while (p < e) {
+      let c = b.charCodeAt(p);
+      if (c === 10) break;
+      if (isSpaceCode(c)) {
+        while (true) {
+          p += 1;
+          c = b.charCodeAt(p);
+          if (c === 10) return h;
+          if (!isSpaceCode(c)) break;
+        }
+        h = hashStep(h, 32);
+      }
+      if (opts.ignoreCase) c = lowerCode(c);
+      h = hashStep(h, c);
+      p += 1;
+    }
+    return h;
+  }
+  if (ws === 1 || ws === 2 || ws === 3) {
+    let tab = 0;
+    let column = 0;
+    let p = s;
+    while (p < e) {
+      let c = b.charCodeAt(p);
+      if (c === 10) break;
+      let repetitions = 1;
+      if ((ws & 2) !== 0 && isSpaceCode(c)) {
+        let p1 = p;
+        while (true) {
+          p1 += 1;
+          const c1 = b.charCodeAt(p1);
+          if (c1 === 10) return h;
+          if (!isSpaceCode(c1)) break;
+        }
+      }
+      if ((ws & 1) !== 0) {
+        if (c === 8) {
+          if (column > 0) column -= 1;
+          else if (tab > 0) {
+            tab -= 1;
+            column = opts.tabsize - 1;
+          }
+        } else if (c === 9) {
+          c = 32;
+          repetitions = opts.tabsize - (column % opts.tabsize);
+          tab += Math.floor(column / opts.tabsize) + 1;
+          column = 0;
+        } else if (c === 13) {
+          tab = 0;
+          column = 0;
+        } else if (c === 0 || c === 7 || c === 12 || c === 11) {
+        } else {
+          column += 1;
+        }
+      }
+      if (opts.ignoreCase) c = lowerCode(c);
+      while (repetitions > 0) {
+        h = hashStep(h, c);
+        repetitions -= 1;
+      }
+      p += 1;
+    }
+    return h;
+  }
+  for (let p = s; p < e; p++) {
+    let c = b.charCodeAt(p);
+    if (c === 10) break;
+    if (opts.ignoreCase) c = lowerCode(c);
+    h = hashStep(h, c);
+  }
+  return h;
+}
+
+fn linesDiffer(f0: FileData, s1: number, e1: number, f1: FileData, s2: number, e2: number, opts: Opts, inc1: boolean, inc2: boolean): boolean {
+  if (inc1 !== inc2) return true;
+  const b1 = f0.buf;
+  const b2 = f1.buf;
+  let t1 = s1;
+  let t2 = s2;
+  let tab = 0;
+  let column = 0;
+  const ws = opts.ignoreWhiteSpace;
+  const tabSize = opts.tabsize;
+  while (true) {
+    let c1 = b1.charCodeAt(t1);
+    t1 += 1;
+    let c2 = b2.charCodeAt(t2);
+    t2 += 1;
+    if (c1 !== c2) {
+      if (ws === 5) {
+        while (isSpaceCode(c1) && c1 !== 10) {
+          c1 = b1.charCodeAt(t1);
+          t1 += 1;
+        }
+        while (isSpaceCode(c2) && c2 !== 10) {
+          c2 = b2.charCodeAt(t2);
+          t2 += 1;
+        }
+      } else if (ws === 4) {
+        if (isSpaceCode(c1)) {
+          while (c1 !== 10) {
+            c1 = b1.charCodeAt(t1);
+            t1 += 1;
+            if (!isSpaceCode(c1)) {
+              t1 -= 1;
+              c1 = 32;
+              break;
+            }
+          }
+        }
+        if (isSpaceCode(c2)) {
+          while (c2 !== 10) {
+            c2 = b2.charCodeAt(t2);
+            t2 += 1;
+            if (!isSpaceCode(c2)) {
+              t2 -= 1;
+              c2 = 32;
+              break;
+            }
+          }
+        }
+        if (c1 !== c2) {
+          if (c2 === 32 && c1 !== 10 && s1 + 1 < t1 && isSpaceCode(b1.charCodeAt(t1 - 2))) {
+            t1 -= 1;
+            continue;
+          }
+          if (c1 === 32 && c2 !== 10 && s2 + 1 < t2 && isSpaceCode(b2.charCodeAt(t2 - 2))) {
+            t2 -= 1;
+            continue;
+          }
+        }
+      } else if (ws === 2 || ws === 3) {
+        let skipTab = false;
+        if (isSpaceCode(c1) && isSpaceCode(c2)) {
+          let bothTrailing = true;
+          if (c1 !== 10) {
+            let p = t1;
+            let c = b1.charCodeAt(p);
+            while (c !== 10 && isSpaceCode(c)) {
+              p += 1;
+              c = b1.charCodeAt(p);
+            }
+            if (c !== 10) bothTrailing = false;
+          }
+          if (bothTrailing && c2 !== 10) {
+            let p = t2;
+            let c = b2.charCodeAt(p);
+            while (c !== 10 && isSpaceCode(c)) {
+              p += 1;
+              c = b2.charCodeAt(p);
+            }
+            if (c !== 10) bothTrailing = false;
+          }
+          if (bothTrailing) return false;
+          skipTab = true;
+        }
+        if (ws === 3 && !skipTab) {
+          if ((c1 === 32 && c2 === 9) || (c1 === 9 && c2 === 32)) {
+            let tab2 = tab;
+            let column2 = column;
+            while (true) {
+              if (c1 === 9 || (c1 === 32 && column === tabSize - 1)) {
+                tab += 1;
+                column = 0;
+              } else if (c1 === 32) {
+                column += 1;
+              } else break;
+              c1 = b1.charCodeAt(t1);
+              t1 += 1;
+            }
+            while (true) {
+              if (c2 === 9 || (c2 === 32 && column2 === tabSize - 1)) {
+                tab2 += 1;
+                column2 = 0;
+              } else if (c2 === 32) {
+                column2 += 1;
+              } else break;
+              c2 = b2.charCodeAt(t2);
+              t2 += 1;
+            }
+            if (tab !== tab2 || column !== column2) return true;
+          }
+        }
+      } else if (ws === 1) {
+        if ((c1 === 32 && c2 === 9) || (c1 === 9 && c2 === 32)) {
+          let tab2 = tab;
+          let column2 = column;
+          while (true) {
+            if (c1 === 9 || (c1 === 32 && column === tabSize - 1)) {
+              tab += 1;
+              column = 0;
+            } else if (c1 === 32) {
+              column += 1;
+            } else break;
+            c1 = b1.charCodeAt(t1);
+            t1 += 1;
+          }
+          while (true) {
+            if (c2 === 9 || (c2 === 32 && column2 === tabSize - 1)) {
+              tab2 += 1;
+              column2 = 0;
+            } else if (c2 === 32) {
+              column2 += 1;
+            } else break;
+            c2 = b2.charCodeAt(t2);
+            t2 += 1;
+          }
+          if (tab !== tab2 || column !== column2) return true;
+        }
+      }
+      if (opts.ignoreCase) {
+        c1 = lowerCode(c1);
+        c2 = lowerCode(c2);
+      }
+      if (c1 !== c2) break;
+    }
+    if (c1 === 10) return false;
+    if (c1 === 13) {
+      tab = 0;
+      column = 0;
+    } else if (c1 === 8) {
+      if (column > 0) column -= 1;
+      else if (tab > 0) {
+        tab -= 1;
+        column = tabSize - 1;
+      }
+    } else if (c1 === 0 || c1 === 7 || c1 === 12 || c1 === 11) {
+    } else if (c1 === 9) {
+      tab += 1;
+      column = 0;
+    } else {
+      if (c1 >= 32 && c1 < 127) column += 1;
+      if (column >= tabSize) {
+        tab += 1;
+        column = 0;
+      }
+    }
+  }
+  return true;
+}
+
+fn floorLog2(n: number): number {
+  let r = 0;
+  let v = n;
+  while (v > 1) {
+    v = Math.floor(v / 2);
+    r += 1;
+  }
+  return r;
+}
+
+fn countNewlines(s: string, from: number, to: number): number {
+  let n = 0;
+  let i = from;
+  while (i < to) {
+    if (s.charCodeAt(i) === 10) n += 1;
+    i += 1;
+  }
+  return n;
+}
+
+fn looksBinary(raw: string): boolean {
+  const n = raw.length < 4096 ? raw.length : 4096;
+  for (let i = 0; i < n; i++) {
+    if (raw.charCodeAt(i) === 0) return true;
+  }
+  return false;
+}
+
+fn prepareText(f: FileData, opts: Opts): void {
+  let s = f.raw;
+  if (opts.stripTrailingCr && s.indexOf("\r") >= 0) {
+    s = s.replaceAll("\r\n", "\n");
+  }
+  if (s.length !== 0 && s.charCodeAt(s.length - 1) !== 10) {
+    s += "\n";
+    f.missingNewline = true;
+  }
+  f.buf = s;
+}
+
+fn findIdenticalEnds(f0: FileData, f1: FileData, opts: Opts): void {
+  const b0 = f0.buf;
+  const b1 = f1.buf;
+  const n0 = b0.length;
+  const n1 = b1.length;
+  let p = 0;
+  const lim = n0 < n1 ? n0 : n1;
+  while (p + 65536 <= lim && b0.substring(p, p + 65536) === b1.substring(p, p + 65536)) p += 65536;
+  while (p < lim && b0.charCodeAt(p) === b1.charCodeAt(p)) p += 1;
+  if (opts.robust && ((n0 - (f0.missingNewline ? 1 : 0) < p) !== (n1 - (f1.missingNewline ? 1 : 0) < p))) p -= 1;
+  let hor = opts.horizonLines;
+  while (p !== 0) {
+    if (b0.charCodeAt(p - 1) !== 10) {
+      p -= 1;
+      continue;
+    }
+    if (hor > 0) {
+      hor -= 1;
+      p -= 1;
+      continue;
+    }
+    break;
+  }
+  f0.prefixEnd = p;
+  f1.prefixEnd = p;
+  let p0 = n0;
+  let p1 = n1;
+  if (!opts.robust || f0.missingNewline === f1.missingNewline) {
+    const end0 = n0;
+    let beg0 = f0.prefixEnd + (n0 < n1 ? 0 : n0 - n1);
+    while (p0 - beg0 >= 65536) {
+      if (b0.substring(p0 - 65536, p0) === b1.substring(p1 - 65536, p1)) {
+        p0 -= 65536;
+        p1 -= 65536;
+      } else {
+        break;
+      }
+    }
+    while (p0 !== beg0) {
+      p0 -= 1;
+      p1 -= 1;
+      if (b0.charCodeAt(p0) !== b1.charCodeAt(p1)) {
+        p0 += 1;
+        p1 += 1;
+        beg0 = p0;
+        break;
+      }
+    }
+    let i = opts.horizonLines + (((p0 === 0 || b0.charCodeAt(p0 - 1) === 10) && (p1 === 0 || b1.charCodeAt(p1 - 1) === 10)) ? 0 : 1);
+    while (i > 0 && p0 !== end0) {
+      i -= 1;
+      while (p0 < end0 && b0.charCodeAt(p0) !== 10) p0 += 1;
+      if (p0 < end0) p0 += 1;
+    }
+    p1 += p0 - beg0;
+  }
+  f0.suffixBegin = p0;
+  f1.suffixBegin = p1;
+}
+
+fn buildLines(f: FileData, opts: Opts, bufferedPrefix: number): void {
+  const b = f.buf;
+  const n = b.length;
+  const starts: number[] = [];
+  if (bufferedPrefix > 0) {
+    const pre: number[] = [];
+    let p = 0;
+    while (p < f.prefixEnd) {
+      pre.push(p);
+      const q = b.indexOf("\n", p);
+      if (q < 0 || q >= f.prefixEnd) p = f.prefixEnd;
+      else p = q + 1;
+    }
+    const from = pre.length - bufferedPrefix;
+    for (let k = from; k < pre.length; k++) starts.push(pre[k]);
+  }
+  let p = f.prefixEnd;
+  let mid = 0;
+  while (p < f.suffixBegin) {
+    starts.push(p);
+    mid += 1;
+    const q = b.indexOf("\n", p);
+    if (q < 0 || q >= f.suffixBegin) p = f.suffixBegin;
+    else p = q + 1;
+  }
+  f.bufferedLines = mid;
+  let suf = 0;
+  while (true) {
+    starts.push(p);
+    if (p >= n) {
+      if (f.missingNewline && opts.robust) starts[starts.length - 1] = n - 1;
+      break;
+    }
+    if (opts.context <= suf && opts.noDiffMeansNoOutput) break;
+    suf += 1;
+    const q = b.indexOf("\n", p);
+    if (q < 0) p = n;
+    else p = q + 1;
+  }
+  f.validLines = mid + suf;
+  f.lineBase = bufferedPrefix;
+  f.lineStarts = starts;
+}
+
+fn setupFileLines(f0: FileData, f1: FileData, opts: Opts): void {
+  findIdenticalEnds(f0, f1, opts);
+  const n0 = f0.buf.length;
+  const prefixNeeded = !(opts.noDiffMeansNoOutput && f0.prefixEnd === f0.suffixBegin && f1.prefixEnd === f1.suffixBegin);
+  let prefixLines = 0;
+  if (prefixNeeded) prefixLines = countNewlines(f0.buf, 0, f0.prefixEnd);
+  f0.prefixLines = prefixLines;
+  f1.prefixLines = prefixLines;
+  let bufferedPrefix = prefixLines;
+  if (prefixNeeded && opts.noDiffMeansNoOutput && opts.functionMatcher === null && opts.context < n0 && opts.context < prefixLines) {
+    bufferedPrefix = opts.context;
+  }
+  buildLines(f0, opts, bufferedPrefix);
+  buildLines(f1, opts, bufferedPrefix);
+}
+
+fn lineSpanEnd(f: FileData, i: number): number {
+  const e = f.lineStarts[i + 1 + f.lineBase];
+  if (f.buf.charCodeAt(e - 1) === 10) return e;
+  return e + 1;
+}
+
+fn assignEquivsDense(files: FileData[], opts: Opts): number {
+  const f0 = files[0];
+  const f1 = files[1];
+  const map = new Map<string, number>();
+  const mapInc = new Map<string, number>();
+  let nextClass = 1;
+  const eq0: number[] = [];
+  for (let i = 0; i < f0.bufferedLines; i++) {
+    const s = f0.lineStarts[i + f0.lineBase];
+    const spanEnd = lineSpanEnd(f0, i);
+    const key = f0.buf.substring(s, spanEnd);
+    const inc = spanEnd === f0.buf.length && f0.missingNewline && opts.robust;
+    let cls = 0;
+    if (inc) {
+      const v = mapInc.get(key);
+      if (v === undefined) {
+        cls = nextClass;
+        nextClass += 1;
+        mapInc.set(key, cls);
+      } else {
+        cls = v;
+      }
+    } else {
+      const v = map.get(key);
+      if (v === undefined) {
+        cls = nextClass;
+        nextClass += 1;
+        map.set(key, cls);
+      } else {
+        cls = v;
+      }
+    }
+    eq0.push(cls);
+  }
+  const eq1: number[] = [];
+  const b0 = f0.buf;
+  const b1 = f1.buf;
+  const n0 = f0.bufferedLines;
+  for (let i = 0; i < f1.bufferedLines; i++) {
+    const s = f1.lineStarts[i + f1.lineBase];
+    const spanEnd = lineSpanEnd(f1, i);
+    const inc = spanEnd === b1.length && f1.missingNewline && opts.robust;
+    if (i < n0) {
+      const s0 = f0.lineStarts[i + f0.lineBase];
+      const e0 = lineSpanEnd(f0, i);
+      const inc0 = e0 === b0.length && f0.missingNewline && opts.robust;
+      if (inc0 === inc && e0 - s0 === spanEnd - s && b0.startsWith(b1.substring(s, spanEnd), s0)) {
+        eq1.push(eq0[i]);
+        continue;
+      }
+    }
+    const key = b1.substring(s, spanEnd);
+    let cls = 0;
+    if (inc) {
+      const v = mapInc.get(key);
+      if (v === undefined) {
+        cls = nextClass;
+        nextClass += 1;
+        mapInc.set(key, cls);
+      } else {
+        cls = v;
+      }
+    } else {
+      const v = map.get(key);
+      if (v === undefined) {
+        cls = nextClass;
+        nextClass += 1;
+        map.set(key, cls);
+      } else {
+        cls = v;
+      }
+    }
+    eq1.push(cls);
+  }
+  f0.equivs = eq0;
+  f1.equivs = eq1;
+  return nextClass;
+}
+
+fn assignEquivs(files: FileData[], opts: Opts): number {
+  const f0 = files[0];
+  const f1 = files[1];
+  if (opts.ignoreWhiteSpace === 0 && !opts.ignoreCase) return assignEquivsDense(files, opts);
+  const total = f0.bufferedLines + f1.bufferedLines;
+  let p = 9;
+  if (total > 768) p = floorLog2(Math.floor(total / 3)) + 1;
+  if (p > 20) p = 20;
+  const nbuckets = 1 << p;
+  const buckets: number[] = [];
+  for (let i = 0; i < nbuckets + 1; i++) buckets.push(0);
+  const classFile: number[] = [0];
+  const classLine: number[] = [0];
+  const classHash: number[] = [0];
+  const classNext: number[] = [0];
+  let nextClass = 1;
+  const ws = opts.ignoreWhiteSpace;
+  const diffLengthCompareAnyway = ws !== 0;
+  const sameLengthDiffContentsCompareAnyway = ws !== 0 || opts.ignoreCase;
+  for (let fi = 0; fi < 2; fi++) {
+    const f = files[fi];
+    const eq: number[] = [];
+    for (let i = 0; i < f.bufferedLines; i++) {
+      const h = hashLine(f, i, opts);
+      const s = f.lineStarts[i + f.lineBase];
+      const spanEnd = lineSpanEnd(f, i);
+      const length = spanEnd - s;
+      let bkey = 1 + (h % nbuckets);
+      if (spanEnd === f.buf.length && f.missingNewline && opts.robust && ws < 2) bkey = 0;
+      let cls = buckets[bkey];
+      let found = 0;
+      while (cls !== 0) {
+        if (classHash[cls] === h) {
+          const rf = classFile[cls];
+          const rl = classLine[cls];
+          const rf0 = files[rf];
+          const rs = rf0.lineStarts[rl + rf0.lineBase];
+          const rspanEnd = lineSpanEnd(rf0, rl);
+          const rlen = rspanEnd - rs;
+          let equal = false;
+          if (rlen === length) {
+            if (rf0.buf.substring(rs, rspanEnd) === f.buf.substring(s, spanEnd)) equal = true;
+            else if (sameLengthDiffContentsCompareAnyway) equal = !linesDiffer(rf0, rs, rspanEnd, f, s, spanEnd, opts, false, false);
+          } else if (diffLengthCompareAnyway) {
+            equal = !linesDiffer(rf0, rs, rspanEnd, f, s, spanEnd, opts, false, false);
+          }
+          if (equal) {
+            found = cls;
+            break;
+          }
+        }
+        cls = classNext[cls];
+      }
+      if (found === 0) {
+        found = nextClass;
+        nextClass += 1;
+        classFile.push(fi);
+        classLine.push(i);
+        classHash.push(h);
+        classNext.push(buckets[bkey]);
+        buckets[bkey] = found;
+      }
+      eq.push(found);
+    }
+    f.equivs = eq;
+  }
+  return nextClass;
+}
+
+fn markDiscards(f: FileData, counts: number[], disc: number[]): void {
+  const end = f.bufferedLines;
+  let many = 5;
+  if (end >= 64) many = many << ((floorLog2(end) >> 1) - 3);
+  for (let i = 0; i < end; i++) {
+    const e = f.equivs[i];
+    if (e === 0) continue;
+    const nmatch = counts[e];
+    if (nmatch === 0) disc[i] = 1;
+    else if (nmatch > many) disc[i] = 2;
+  }
+}
+
+fn refineDiscards(f: FileData, disc: number[]): void {
+  const end = f.bufferedLines;
+  for (let i = 0; i < end; i++) {
+    if (disc[i] === 2) {
+      disc[i] = 0;
+    } else if (disc[i] !== 0) {
+      let provisional = 0;
+      let j = i;
+      while (j < end) {
+        if (disc[j] === 0) break;
+        if (disc[j] === 2) provisional += 1;
+        j += 1;
+      }
+      while (j > i && disc[j - 1] === 2) {
+        j -= 1;
+        disc[j] = 0;
+        provisional -= 1;
+      }
+      const length = j - i;
+      if ((length >> 2) < provisional) {
+        while (j > i) {
+          j -= 1;
+          if (disc[j] === 2) disc[j] = 0;
+        }
+      } else {
+        let minimum = 2;
+        if (length >= 4) minimum = (1 << ((floorLog2(length) >> 1) - 1)) + 1;
+        let consec = 0;
+        for (let k = 0; k < length; k++) {
+          if (disc[i + k] !== 2) {
+            consec = 0;
+          } else {
+            consec += 1;
+            if (minimum === consec) k -= consec;
+            else if (minimum < consec) disc[i + k] = 0;
+          }
+        }
+        consec = 0;
+        for (let k = 0; k < length; k++) {
+          if (k >= 8 && disc[i + k] === 1) break;
+          if (disc[i + k] === 2) {
+            consec = 0;
+            disc[i + k] = 0;
+          } else if (disc[i + k] === 0) {
+            consec = 0;
+          } else {
+            consec += 1;
+          }
+          if (consec === 3) break;
+        }
+        i += length - 1;
+        consec = 0;
+        for (let k = 0; k < length; k++) {
+          if (k >= 8 && disc[i - k] === 1) break;
+          if (disc[i - k] === 2) {
+            consec = 0;
+            disc[i - k] = 0;
+          } else if (disc[i - k] === 0) {
+            consec = 0;
+          } else {
+            consec += 1;
+          }
+          if (consec === 3) break;
+        }
+      }
+    }
+  }
+}
+
+fn applyDiscards(f: FileData, disc: number[], opts: Opts): void {
+  const end = f.bufferedLines;
+  const undisc: number[] = [];
+  const real: number[] = [];
+  for (let i = 0; i < end; i++) {
+    if (opts.minimal || disc[i] === 0) {
+      undisc.push(f.equivs[i]);
+      real.push(i);
+    } else {
+      f.changed[i + 1] = true;
+    }
+  }
+  f.undiscarded = undisc;
+  f.realindexes = real;
+  f.nondiscarded = real.length;
+}
+
+fn discardConfusingLines(files: FileData[], equivMax: number, opts: Opts): void {
+  const f0 = files[0];
+  const f1 = files[1];
+  const count0: number[] = [];
+  const count1: number[] = [];
+  for (let i = 0; i < equivMax; i++) {
+    count0.push(0);
+    count1.push(0);
+  }
+  for (let i = 0; i < f0.bufferedLines; i++) count0[f0.equivs[i]] += 1;
+  for (let i = 0; i < f1.bufferedLines; i++) count1[f1.equivs[i]] += 1;
+  const disc0: number[] = [];
+  const disc1: number[] = [];
+  for (let i = 0; i < f0.bufferedLines; i++) disc0.push(0);
+  for (let i = 0; i < f1.bufferedLines; i++) disc1.push(0);
+  markDiscards(f0, count1, disc0);
+  markDiscards(f1, count0, disc1);
+  refineDiscards(f0, disc0);
+  refineDiscards(f1, disc1);
+  applyDiscards(f0, disc0, opts);
+  applyDiscards(f1, disc1, opts);
+}
+
+class Partition {
+  xmid: number = 0;
+  ymid: number = 0;
+  loMinimal: boolean = false;
+  hiMinimal: boolean = false;
+}
+
+class MyersCtx {
+  xvec: number[] = [];
+  yvec: number[] = [];
+  fdiag: number[] = [];
+  bdiag: number[] = [];
+  off: number = 0;
+  tooExpensive: number = 4096;
+  heuristic: boolean = false;
+  f0: FileData = new FileData();
+  f1: FileData = new FileData();
+}
+
+fn diag(xoff: number, xlim: number, yoff: number, ylim: number, findMinimal: boolean, part: Partition, ctxt: MyersCtx): void {
+  const fd = ctxt.fdiag;
+  const bd = ctxt.bdiag;
+  const off = ctxt.off;
+  const xv = ctxt.xvec;
+  const yv = ctxt.yvec;
+  const dmin = xoff - ylim;
+  const dmax = xlim - yoff;
+  const fmid = xoff - yoff;
+  const bmid = xlim - ylim;
+  let fmin = fmid;
+  let fmax = fmid;
+  let bmin = bmid;
+  let bmax = bmid;
+  const odd = ((fmid - bmid) & 1) !== 0;
+  const offMax = 1073741823;
+  fd[fmid + off] = xoff;
+  bd[bmid + off] = xlim;
+  let c = 1;
+  while (true) {
+    let bigSnake = false;
+    if (fmin > dmin) {
+      fmin -= 1;
+      fd[fmin - 1 + off] = -1;
+    } else {
+      fmin += 1;
+    }
+    if (fmax < dmax) {
+      fmax += 1;
+      fd[fmax + 1 + off] = -1;
+    } else {
+      fmax -= 1;
+    }
+    let d = fmax;
+    while (d >= fmin) {
+      const tlo = fd[d - 1 + off];
+      const thi = fd[d + 1 + off];
+      const x0 = tlo < thi ? thi : tlo + 1;
+      let x = x0;
+      let y = x0 - d;
+      while (x < xlim && y < ylim && xv[x] === yv[y]) {
+        x += 1;
+        y += 1;
+      }
+      if (x - x0 > 20) bigSnake = true;
+      fd[d + off] = x;
+      if (odd && bmin <= d && d <= bmax && bd[d + off] <= x) {
+        part.xmid = x;
+        part.ymid = y;
+        part.loMinimal = true;
+        part.hiMinimal = true;
+        return;
+      }
+      d -= 2;
+    }
+    if (bmin > dmin) {
+      bmin -= 1;
+      bd[bmin - 1 + off] = offMax;
+    } else {
+      bmin += 1;
+    }
+    if (bmax < dmax) {
+      bmax += 1;
+      bd[bmax + 1 + off] = offMax;
+    } else {
+      bmax -= 1;
+    }
+    d = bmax;
+    while (d >= bmin) {
+      const tlo = bd[d - 1 + off];
+      const thi = bd[d + 1 + off];
+      const x0 = tlo < thi ? tlo : thi - 1;
+      let x = x0;
+      let y = x0 - d;
+      while (xoff < x && yoff < y && xv[x - 1] === yv[y - 1]) {
+        x -= 1;
+        y -= 1;
+      }
+      if (x0 - x > 20) bigSnake = true;
+      bd[d + off] = x;
+      if (!odd && fmin <= d && d <= fmax && x <= fd[d + off]) {
+        part.xmid = x;
+        part.ymid = y;
+        part.loMinimal = true;
+        part.hiMinimal = true;
+        return;
+      }
+      d -= 2;
+    }
+    if (findMinimal) {
+      c += 1;
+      continue;
+    }
+    if (200 < c && bigSnake && ctxt.heuristic) {
+      let best = 0;
+      d = fmax;
+      while (d >= fmin) {
+        const dd = d - fmid;
+        const x = fd[d + off];
+        const y = x - d;
+        const v = (x - xoff) * 2 - dd;
+        if (v > 12 * (c + (dd < 0 ? -dd : dd))) {
+          if (v > best && xoff + 20 <= x && x < xlim && yoff + 20 <= y && y < ylim) {
+            let k = 1;
+            while (xv[x - k] === yv[y - k]) {
+              if (k === 20) {
+                best = v;
+                part.xmid = x;
+                part.ymid = y;
+                break;
+              }
+              k += 1;
+            }
+          }
+        }
+        d -= 2;
+      }
+      if (best > 0) {
+        part.loMinimal = true;
+        part.hiMinimal = false;
+        return;
+      }
+      best = 0;
+      d = bmax;
+      while (d >= bmin) {
+        const dd = d - bmid;
+        const x = bd[d + off];
+        const y = x - d;
+        const v = (xlim - x) * 2 + dd;
+        if (v > 12 * (c + (dd < 0 ? -dd : dd))) {
+          if (v > best && xoff < x && x <= xlim - 20 && yoff < y && y <= ylim - 20) {
+            let k = 0;
+            while (xv[x + k] === yv[y + k]) {
+              if (k === 19) {
+                best = v;
+                part.xmid = x;
+                part.ymid = y;
+                break;
+              }
+              k += 1;
+            }
+          }
+        }
+        d -= 2;
+      }
+      if (best > 0) {
+        part.loMinimal = false;
+        part.hiMinimal = true;
+        return;
+      }
+    }
+    if (c >= ctxt.tooExpensive) {
+      let fxybest = -1;
+      let fxbest = 0;
+      d = fmax;
+      while (d >= fmin) {
+        let x = fd[d + off];
+        if (x > xlim) x = xlim;
+        let y = x - d;
+        if (ylim < y) {
+          x = ylim + d;
+          y = ylim;
+        }
+        if (fxybest < x + y) {
+          fxybest = x + y;
+          fxbest = x;
+        }
+        d -= 2;
+      }
+      let bxybest = offMax;
+      let bxbest = 0;
+      d = bmax;
+      while (d >= bmin) {
+        let x = bd[d + off];
+        if (x < xoff) x = xoff;
+        let y = x - d;
+        if (y < yoff) {
+          x = yoff + d;
+          y = yoff;
+        }
+        if (x + y < bxybest) {
+          bxybest = x + y;
+          bxbest = x;
+        }
+        d -= 2;
+      }
+      if ((xlim + ylim) - bxybest < fxybest - (xoff + yoff)) {
+        part.xmid = fxbest;
+        part.ymid = fxybest - fxbest;
+        part.loMinimal = true;
+        part.hiMinimal = false;
+      } else {
+        part.xmid = bxbest;
+        part.ymid = bxybest - bxbest;
+        part.loMinimal = false;
+        part.hiMinimal = true;
+      }
+      return;
+    }
+    c += 1;
+  }
+  return;
+}
+
+fn compareseq(xoff: number, xlim: number, yoff: number, ylim: number, findMinimal: boolean, ctxt: MyersCtx): void {
+  const xv = ctxt.xvec;
+  const yv = ctxt.yvec;
+  const ch0 = ctxt.f0.changed;
+  const ch1 = ctxt.f1.changed;
+  const ri0 = ctxt.f0.realindexes;
+  const ri1 = ctxt.f1.realindexes;
+  while (true) {
+    while (xoff < xlim && yoff < ylim && xv[xoff] === yv[yoff]) {
+      xoff += 1;
+      yoff += 1;
+    }
+    while (xoff < xlim && yoff < ylim && xv[xlim - 1] === yv[ylim - 1]) {
+      xlim -= 1;
+      ylim -= 1;
+    }
+    if (xoff === xlim) {
+      while (yoff < ylim) {
+        ch1[ri1[yoff] + 1] = true;
+        yoff += 1;
+      }
+      break;
+    }
+    if (yoff === ylim) {
+      while (xoff < xlim) {
+        ch0[ri0[xoff] + 1] = true;
+        xoff += 1;
+      }
+      break;
+    }
+    const part = new Partition();
+    diag(xoff, xlim, yoff, ylim, findMinimal, part, ctxt);
+    let xoff1 = 0;
+    let xlim1 = 0;
+    let yoff1 = 0;
+    let ylim1 = 0;
+    let xoff2 = 0;
+    let xlim2 = 0;
+    let yoff2 = 0;
+    let ylim2 = 0;
+    let fm1 = false;
+    let fm2 = false;
+    if ((xlim + ylim) - (part.xmid + part.ymid) < (part.xmid + part.ymid) - (xoff + yoff)) {
+      xoff1 = part.xmid;
+      xlim1 = xlim;
+      yoff1 = part.ymid;
+      ylim1 = ylim;
+      fm1 = part.hiMinimal;
+      xoff2 = xoff;
+      xlim2 = part.xmid;
+      yoff2 = yoff;
+      ylim2 = part.ymid;
+      fm2 = part.loMinimal;
+    } else {
+      xoff1 = xoff;
+      xlim1 = part.xmid;
+      yoff1 = yoff;
+      ylim1 = part.ymid;
+      fm1 = part.loMinimal;
+      xoff2 = part.xmid;
+      xlim2 = xlim;
+      yoff2 = part.ymid;
+      ylim2 = ylim;
+      fm2 = part.hiMinimal;
+    }
+    compareseq(xoff1, xlim1, yoff1, ylim1, fm1, ctxt);
+    xoff = xoff2;
+    xlim = xlim2;
+    yoff = yoff2;
+    ylim = ylim2;
+    findMinimal = fm2;
+  }
+}
+
+fn shiftOne(f: FileData, o: FileData): void {
+  const changed = f.changed;
+  const other = o.changed;
+  const equivs = f.equivs;
+  let i = 0;
+  let j = 0;
+  const iEnd = f.bufferedLines;
+  while (true) {
+    while (i < iEnd && !changed[i + 1]) {
+      while (other[j + 1]) j += 1;
+      j += 1;
+      i += 1;
+    }
+    if (i === iEnd) break;
+    let start = i;
+    i += 1;
+    while (changed[i + 1]) i += 1;
+    while (other[j + 1]) j += 1;
+    let runlength = 0;
+    let corresponding = 0;
+    while (true) {
+      runlength = i - start;
+      while (start !== 0 && equivs[start - 1] === equivs[i - 1]) {
+        start -= 1;
+        changed[start + 1] = true;
+        i -= 1;
+        changed[i + 1] = false;
+        while (changed[start]) start -= 1;
+        j -= 1;
+        while (other[j + 1]) j -= 1;
+      }
+      corresponding = other[j] ? i : iEnd;
+      while (i !== iEnd && equivs[start] === equivs[i]) {
+        changed[start + 1] = false;
+        start += 1;
+        changed[i + 1] = true;
+        i += 1;
+        while (changed[i + 1]) i += 1;
+        j += 1;
+        while (other[j + 1]) {
+          corresponding = i;
+          j += 1;
+        }
+      }
+      if (runlength === i - start) break;
+    }
+    while (corresponding < i) {
+      start -= 1;
+      changed[start + 1] = true;
+      i -= 1;
+      changed[i + 1] = false;
+      j -= 1;
+      while (other[j + 1]) j -= 1;
+    }
+  }
+}
+
+fn shiftBoundaries(files: FileData[]): void {
+  shiftOne(files[0], files[1]);
+  shiftOne(files[1], files[0]);
+}
+
+class Change {
+  line0: number = 0;
+  line1: number = 0;
+  deleted: number = 0;
+  inserted: number = 0;
+  ignore: boolean = false;
+}
+
+fn chgAt(c: boolean[], i: number): boolean {
+  if (i < 0) return false;
+  return c[i + 1];
+}
+
+fn buildScript(files: FileData[]): Change[] {
+  const c0 = files[0].changed;
+  const c1 = files[1].changed;
+  const out: Change[] = [];
+  let i0 = files[0].bufferedLines;
+  let i1 = files[1].bufferedLines;
+  while (i0 >= 0 || i1 >= 0) {
+    if (chgAt(c0, i0 - 1) || chgAt(c1, i1 - 1)) {
+      const line0 = i0;
+      const line1 = i1;
+      while (chgAt(c0, i0 - 1)) i0 -= 1;
+      while (chgAt(c1, i1 - 1)) i1 -= 1;
+      const ch = new Change();
+      ch.line0 = i0;
+      ch.line1 = i1;
+      ch.deleted = line0 - i0;
+      ch.inserted = line1 - i1;
+      out.push(ch);
+    }
+    i0 -= 1;
+    i1 -= 1;
+  }
+  out.reverse();
+  return out;
+}
+
+fn buildReverseScript(files: FileData[]): Change[] {
+  const c0 = files[0].changed;
+  const c1 = files[1].changed;
+  const out: Change[] = [];
+  const len0 = files[0].bufferedLines;
+  const len1 = files[1].bufferedLines;
+  let i0 = 0;
+  let i1 = 0;
+  while (i0 < len0 || i1 < len1) {
+    if (c0[i0 + 1] || c1[i1 + 1]) {
+      const line0 = i0;
+      const line1 = i1;
+      while (c0[i0 + 1]) i0 += 1;
+      while (c1[i1 + 1]) i1 += 1;
+      const ch = new Change();
+      ch.line0 = line0;
+      ch.line1 = line1;
+      ch.deleted = i0 - line0;
+      ch.inserted = i1 - line1;
+      out.push(ch);
+    }
+    i0 += 1;
+    i1 += 1;
+  }
+  out.reverse();
+  return out;
+}
+
+class HunkInfo {
+  trivial: boolean = false;
+  first0: number = 0;
+  last0: number = 0;
+  first1: number = 0;
+  last1: number = 0;
+  showFrom: number = 0;
+  showTo: number = 0;
+  changes: number = 0;
+}
+
+fn analyzeHunk(hunk: Change[], files: FileData[], opts: Opts): HunkInfo {
+  const info = new HunkInfo();
+  let trivial = opts.ignoreBlankLines || opts.ignoreMatcher !== null;
+  const trivialLength = opts.ignoreBlankLines ? 0 : -1;
+  const skipWhiteSpace = opts.ignoreBlankLines && opts.ignoreWhiteSpace >= 2;
+  const skipLeadingWhiteSpace = skipWhiteSpace && opts.ignoreWhiteSpace >= 4;
+  const f0 = files[0];
+  const f1 = files[1];
+  const im = opts.ignoreMatcher;
+  info.first0 = hunk[0].line0;
+  info.first1 = hunk[0].line1;
+  let l0 = 0;
+  let l1 = 0;
+  for (const ch of hunk) {
+    l0 = ch.line0 + ch.deleted - 1;
+    l1 = ch.line1 + ch.inserted - 1;
+    info.showFrom += ch.deleted;
+    info.showTo += ch.inserted;
+    for (let i = ch.line0; i <= l0 && trivial; i++) {
+      const s = f0.lineStarts[i + f0.lineBase];
+      const e = f0.lineStarts[i + 1 + f0.lineBase];
+      const nl = f0.buf.charCodeAt(e - 1) === 10;
+      const newline = nl ? e - 1 : e;
+      let p = s;
+      if (skipWhiteSpace) {
+        while (p < newline) {
+          if (!isSpaceCode(f0.buf.charCodeAt(p))) {
+            if (!skipLeadingWhiteSpace) p = s;
+            break;
+          }
+          p += 1;
+        }
+      }
+      if (newline - p !== trivialLength) {
+        if (im === null) {
+          trivial = false;
+        } else {
+          const text = f0.buf.substring(s, newline);
+          if (im.find(text, 0) === null) trivial = false;
+        }
+      }
+    }
+    for (let i = ch.line1; i <= l1 && trivial; i++) {
+      const s = f1.lineStarts[i + f1.lineBase];
+      const e = f1.lineStarts[i + 1 + f1.lineBase];
+      const nl = f1.buf.charCodeAt(e - 1) === 10;
+      const newline = nl ? e - 1 : e;
+      let p = s;
+      if (skipWhiteSpace) {
+        while (p < newline) {
+          if (!isSpaceCode(f1.buf.charCodeAt(p))) {
+            if (!skipLeadingWhiteSpace) p = s;
+            break;
+          }
+          p += 1;
+        }
+      }
+      if (newline - p !== trivialLength) {
+        if (im === null) {
+          trivial = false;
+        } else {
+          const text = f1.buf.substring(s, newline);
+          if (im.find(text, 0) === null) trivial = false;
+        }
+      }
+    }
+  }
+  info.last0 = l0;
+  info.last1 = l1;
+  info.trivial = trivial;
+  if (trivial) info.changes = 0;
+  else info.changes = (info.showFrom ? 1 : 0) | (info.showTo ? 2 : 0);
+  return info;
+}
+
+fn markIgnorable(script: Change[], files: FileData[], opts: Opts): void {
+  for (const ch of script) {
+    const one: Change[] = [ch];
+    ch.ignore = analyzeHunk(one, files, opts).trivial;
+  }
+}
+
+fn findHunk(script: Change[], idx: number, opts: Opts): number {
+  const ignorableThreshold = opts.context;
+  const nonIgnorableThreshold = opts.context * 2 + 1;
+  let cur = idx;
+  while (true) {
+    const next = cur + 1;
+    const top0 = script[cur].line0 + script[cur].deleted;
+    const thresh = (next < script.length && script[next].ignore) ? ignorableThreshold : nonIgnorableThreshold;
+    if (next >= script.length || thresh <= script[next].line0 - top0) return cur;
+    cur = next;
+  }
+  return cur;
+}
+
+class Group {
+  file: FileData = new FileData();
+  from: number = 0;
+  upto: number = 0;
+}
+
+fn funkyString(s: string, pos: number, equalsEnd: boolean): any {
+  let p = pos;
+  let out = "";
+  while (p < s.length) {
+    const c = s.substring(p, p + 1);
+    if (c === ":" || c === "\u0000") break;
+    if (c === "=" && equalsEnd) break;
+    if (c === "\\") {
+      p += 1;
+      if (p >= s.length) return [-1, ""];
+      const d = s.substring(p, p + 1);
+      if (d >= "0" && d <= "7") {
+        let num = 0;
+        while (p < s.length) {
+          const e = s.substring(p, p + 1);
+          if (e < "0" || e > "7") break;
+          num = ((num << 3) + (s.charCodeAt(p) - 48)) & 255;
+          p += 1;
+        }
+        out += String.fromCharCode(num);
+        continue;
+      }
+      if (d === "x" || d === "X") {
+        p += 1;
+        let num = 0;
+        while (p < s.length) {
+          const code = s.charCodeAt(p);
+          let v = -1;
+          if (code >= 48 && code <= 57) v = code - 48;
+          else if (code >= 97 && code <= 102) v = code - 87;
+          else if (code >= 65 && code <= 70) v = code - 55;
+          if (v < 0) break;
+          num = ((num << 4) + v) & 255;
+          p += 1;
+        }
+        out += String.fromCharCode(num);
+        continue;
+      }
+      p += 1;
+      if (d === "a") out += String.fromCharCode(7);
+      else if (d === "b") out += String.fromCharCode(8);
+      else if (d === "e") out += String.fromCharCode(27);
+      else if (d === "f") out += String.fromCharCode(12);
+      else if (d === "n") out += String.fromCharCode(10);
+      else if (d === "r") out += String.fromCharCode(13);
+      else if (d === "t") out += String.fromCharCode(9);
+      else if (d === "v") out += String.fromCharCode(11);
+      else if (d === "?") out += String.fromCharCode(127);
+      else if (d === "_") out += " ";
+      else out += d;
+      continue;
+    }
+    if (c === "^") {
+      p += 1;
+      if (p >= s.length) return [-1, ""];
+      const code = s.charCodeAt(p);
+      if (code >= 64 && code <= 126) out += String.fromCharCode(code & 31);
+      else if (code === 63) out += String.fromCharCode(127);
+      else return [-1, ""];
+      p += 1;
+      continue;
+    }
+    out += c;
+    p += 1;
+  }
+  return [p, out];
+}
+
+fn parsePaletteInto(o: Opts, pal: string): void {
+  let p = 0;
+  let err = "";
+  let failed = false;
+  while (p < pal.length) {
+    const c = pal.substring(p, p + 1);
+    if (c === ":") {
+      p += 1;
+      continue;
+    }
+    if (c === "*") {
+      p += 1;
+      const r = funkyString(pal, p, true);
+      if (r[0] < 0) {
+        failed = true;
+        break;
+      }
+      p = r[0];
+      if (p >= pal.length || pal.substring(p, p + 1) !== "=") {
+        failed = true;
+        break;
+      }
+      p += 1;
+      const r2 = funkyString(pal, p, false);
+      if (r2[0] < 0) {
+        failed = true;
+        break;
+      }
+      p = r2[0];
+      continue;
+    }
+    if (p + 1 >= pal.length) {
+      failed = true;
+      break;
+    }
+    const label = pal.substring(p, p + 2);
+    p += 2;
+    if (p >= pal.length || pal.substring(p, p + 1) !== "=") {
+      failed = true;
+      break;
+    }
+    p += 1;
+    const r = funkyString(pal, p, false);
+    if (r[0] < 0) {
+      failed = true;
+      break;
+    }
+    p = r[0];
+    const val = r[1];
+    if (label === "lc") o.lc = val;
+    else if (label === "rc") o.rc = val;
+    else if (label === "ec") o.ec = val;
+    else if (label === "rs") o.rs = val;
+    else if (label === "hd") o.hd = val;
+    else if (label === "ad") o.ad = val;
+    else if (label === "de") o.de = val;
+    else if (label === "ln") o.ln = val;
+    else {
+      err += o.prog + ": unrecognized prefix: " + label + "\n";
+      failed = true;
+      break;
+    }
+  }
+  if (failed) err += o.prog + ": unparsable value for --palette\n";
+  o.paletteErr = err;
+}
+
+class Printer {
+  opts: Opts = new Opts();
+  files: FileData[] = [new FileData(), new FileData()];
+  out: string = "";
+  err: string = "";
+  color: boolean = false;
+  lastContext: string = "reset";
+  recursive: boolean = false;
+  names: string[] = ["", ""];
+  started: boolean = false;
+  findFunctionLastSearch: number = 0;
+  findFunctionLastMatch: number = -1;
+  nextLine0: number = 0;
+  nextLine1: number = 0;
+  next0: number = 0;
+  next1: number = 0;
+  setup(opts: Opts, files: FileData[], recursive: boolean): void {
+    this.opts = opts;
+    this.files = files;
+    this.recursive = recursive;
+    const n0 = opts.labels.length > 0 ? opts.labels[0] : files[0].name;
+    const n1 = opts.labels.length > 1 ? opts.labels[1] : files[1].name;
+    this.names[0] = headerQuote(n0);
+    this.names[1] = headerQuote(n1);
+  }
+
+  setColor(ctx: string): void {
+    if (!this.color || this.lastContext === ctx) return;
+    const o = this.opts;
+    this.out += o.lc;
+    if (ctx === "header") this.out += o.hd;
+    else if (ctx === "line") this.out += o.ln;
+    else if (ctx === "add") this.out += o.ad;
+    else if (ctx === "delete") this.out += o.de;
+    else if (ctx === "reset") {
+      if (o.ec !== "") {
+        this.out += o.ec;
+        this.lastContext = ctx;
+        return;
+      }
+      this.out += o.rs;
+    }
+    this.out += o.rc;
+    this.lastContext = ctx;
+  }
+
+  beginOutput(): void {
+    if (this.started) return;
+    this.started = true;
+    const o = this.opts;
+    if (o.colorStyle === "always") this.color = true;
+    else if (o.colorStyle === "auto") {
+      this.color = o.presumeOutputTty || (!o.paginate && stdoutIsTty());
+    } else this.color = false;
+    if (o.paletteErr !== "") {
+      this.err += o.paletteErr;
+      o.paletteErr = "";
+      this.color = false;
+    }
+    if (this.recursive && !o.paginate) {
+      this.out += "diff" + o.switchString + " " + this.names[0] + " " + this.names[1] + "\n";
+    }
+    if (o.style === "context" || o.style === "unified") {
+      this.printContextHeader(o.style === "unified");
+    }
+  }
+
+  printContextLabel(mark: string, inf: FileData, name: string, label: string): void {
+    this.setColor("header");
+    if (label !== "") {
+      this.out += mark + " " + label;
+    } else {
+      let ts = inf.mtimeMs;
+      if (inf.isStdin) ts = Date.now();
+      this.out += mark + " " + name + "\t" + formatTimestamp(ts, this.opts.timeFormat);
+    }
+    this.setColor("reset");
+    this.out += "\n";
+  }
+
+  printContextHeader(unidiff: boolean): void {
+    const l0 = this.opts.labels.length > 0 ? this.opts.labels[0] : "";
+    const l1 = this.opts.labels.length > 1 ? this.opts.labels[1] : "";
+    if (unidiff) {
+      this.printContextLabel("---", this.files[0], this.names[0], l0);
+      this.printContextLabel("+++", this.files[1], this.names[1], l1);
+    } else {
+      this.printContextLabel("***", this.files[0], this.names[0], l0);
+      this.printContextLabel("---", this.files[1], this.names[1], l1);
+    }
+  }
+
+  output1Line(f: FileData, base: number, limit: number, flagFormat: string, flag: string): void {
+    const b = f.buf;
+    if (!this.opts.expandTabs) {
+      if (limit > base) this.out += b.substring(base, limit);
+      return;
+    }
+    const tabSize = this.opts.tabsize;
+    let tab = 0;
+    let column = 0;
+    let t = base;
+    while (t < limit) {
+      const c = b.charCodeAt(t);
+      if (c === 9) {
+        t += 1;
+        while (true) {
+          this.out += " ";
+          column += 1;
+          if (column >= tabSize) break;
+        }
+        tab += 1;
+        column = 0;
+      } else if (c === 13) {
+        t += 1;
+        this.out += "\r";
+        if (flagFormat !== "" && t < limit && b.charCodeAt(t) !== 10) {
+          this.out += flag + flagFormat;
+        }
+        tab = 0;
+        column = 0;
+      } else if (c === 8) {
+        t += 1;
+        if (column > 0) column -= 1;
+        else if (tab > 0) {
+          tab -= 1;
+          column = tabSize - 1;
+        } else {
+          continue;
+        }
+        this.out += "\b";
+      } else {
+        if ((c >= 32 && c < 127) || c >= 128) column += 1;
+        tab += Math.floor(column / tabSize);
+        column = column % tabSize;
+        this.out += b.substring(t, t + 1);
+        t += 1;
+      }
+    }
+  }
+
+  print1LineNl(flag: string | null, f: FileData, i: number, skipNl: boolean): void {
+    const b = f.buf;
+    const base = f.lineStarts[i + f.lineBase];
+    const limit = f.lineStarts[i + 1 + f.lineBase];
+    let flagFormat = "";
+    if (flag !== null && flag !== "") {
+      flagFormat = this.opts.initialTab ? "\t" : " ";
+      let flagOut = flag;
+      if (this.opts.suppressBlankEmpty && b.charCodeAt(base) === 10) {
+        flagFormat = "";
+        if (flag.substring(0, 1) === " ") flagOut = flag.substring(1);
+      }
+      this.out += flagOut + flagFormat;
+    }
+    let lim = limit;
+    if (skipNl && b.charCodeAt(limit - 1) === 10) lim = limit - 1;
+    this.output1Line(f, base, lim, flagFormat, flag === null ? "" : flag);
+    if ((flag === null || flag.length > 0) && b.charCodeAt(limit - 1) !== 10) {
+      this.setColor("reset");
+      this.out += "\n\\ No newline at end of file\n";
+    }
+  }
+
+  print1Line(flag: string | null, f: FileData, i: number): void {
+    this.print1LineNl(flag, f, i, false);
+  }
+
+  translateLineNumber(f: FileData, i: number): number {
+    return i + f.prefixLines + 1;
+  }
+
+  printNumberRange(sep: string, f: FileData, a: number, b: number): void {
+    const transA = this.translateLineNumber(f, a - 1) + 1;
+    const transB = this.translateLineNumber(f, b + 1) - 1;
+    if (transB > transA) this.out += String(transA) + sep + String(transB);
+    else this.out += String(transB);
+  }
+
+  printContextNumberRange(f: FileData, a: number, b: number): void {
+    const transA = this.translateLineNumber(f, a - 1) + 1;
+    const transB = this.translateLineNumber(f, b + 1) - 1;
+    if (transB <= transA) this.out += String(transB);
+    else this.out += String(transA) + "," + String(transB);
+  }
+
+  printUnidiffNumberRange(f: FileData, a: number, b: number): void {
+    const transA = this.translateLineNumber(f, a - 1) + 1;
+    const transB = this.translateLineNumber(f, b + 1) - 1;
+    if (transB <= transA) {
+      if (transB < transA) this.out += String(transB) + ",0";
+      else this.out += String(transB);
+    } else {
+      this.out += String(transA) + "," + String(transB - transA + 1);
+    }
+  }
+
+  printNormalHunk(hunk: Change[]): void {
+    const info = analyzeHunk(hunk, this.files, this.opts);
+    if (info.changes === 0) return;
+    this.beginOutput();
+    const letters = ["", "d", "a", "c"];
+    this.setColor("line");
+    this.printNumberRange(",", this.files[0], info.first0, info.last0);
+    this.out += letters[info.changes];
+    this.printNumberRange(",", this.files[1], info.first1, info.last1);
+    this.setColor("reset");
+    this.out += "\n";
+    if ((info.changes & 1) !== 0) {
+      for (let i = info.first0; i <= info.last0; i++) {
+        this.setColor("delete");
+        this.print1LineNl("<", this.files[0], i, true);
+        this.setColor("reset");
+        if (this.files[0].buf.charCodeAt(this.files[0].lineStarts[i + 1 + this.files[0].lineBase] - 1) === 10) this.out += "\n";
+      }
+    }
+    if (info.changes === 3) this.out += "---\n";
+    if ((info.changes & 2) !== 0) {
+      for (let i = info.first1; i <= info.last1; i++) {
+        this.setColor("add");
+        this.print1LineNl(">", this.files[1], i, true);
+        this.setColor("reset");
+        if (this.files[1].buf.charCodeAt(this.files[1].lineStarts[i + 1 + this.files[1].lineBase] - 1) === 10) this.out += "\n";
+      }
+    }
+  }
+
+  printNormalScript(script: Change[]): void {
+    for (const ch of script) {
+      const one: Change[] = [ch];
+      this.printNormalHunk(one);
+    }
+  }
+
+  printEdHunk(hunk: Change[]): void {
+    const info = analyzeHunk(hunk, this.files, this.opts);
+    if (info.changes === 0) return;
+    this.beginOutput();
+    const letters = ["", "d", "a", "c"];
+    this.printNumberRange(",", this.files[0], info.first0, info.last0);
+    this.out += letters[info.changes] + "\n";
+    if (info.changes !== 1) {
+      let insertMode = true;
+      const f1 = this.files[1];
+      for (let i = info.first1; i <= info.last1; i++) {
+        if (!insertMode) {
+          this.out += "a\n";
+          insertMode = true;
+        }
+        const s = f1.lineStarts[i + f1.lineBase];
+        if (f1.buf.charCodeAt(s) === 46 && f1.buf.charCodeAt(s + 1) === 10) {
+          this.out += "..\n.\ns/.//\n";
+          insertMode = false;
+        } else {
+          this.print1Line("", f1, i);
+        }
+      }
+      if (insertMode) this.out += ".\n";
+    }
+  }
+
+  printEdScript(script: Change[]): void {
+    for (const ch of script) {
+      const one: Change[] = [ch];
+      this.printEdHunk(one);
+    }
+  }
+
+  printForwardEdHunk(hunk: Change[]): void {
+    const info = analyzeHunk(hunk, this.files, this.opts);
+    if (info.changes === 0) return;
+    this.beginOutput();
+    const letters = ["", "d", "a", "c"];
+    this.out += letters[info.changes];
+    this.printNumberRange(" ", this.files[0], info.first0, info.last0);
+    this.out += "\n";
+    if (info.changes === 1) return;
+    for (let i = info.first1; i <= info.last1; i++) this.print1Line("", this.files[1], i);
+    this.out += ".\n";
+  }
+
+  printForwardEdScript(script: Change[]): void {
+    for (const ch of script) {
+      const one: Change[] = [ch];
+      this.printForwardEdHunk(one);
+    }
+  }
+
+  printRcsHunk(hunk: Change[]): void {
+    const info = analyzeHunk(hunk, this.files, this.opts);
+    if (info.changes === 0) return;
+    this.beginOutput();
+    const f0 = this.files[0];
+    const f1 = this.files[1];
+    const tf0 = this.translateLineNumber(f0, info.first0 - 1) + 1;
+    const tl0 = this.translateLineNumber(f0, info.last0 + 1) - 1;
+    if ((info.changes & 1) !== 0) {
+      this.out += "d" + String(tf0) + " " + String(tf0 <= tl0 ? tl0 - tf0 + 1 : 1) + "\n";
+    }
+    if ((info.changes & 2) !== 0) {
+      const tf1 = this.translateLineNumber(f1, info.first1 - 1) + 1;
+      const tl1 = this.translateLineNumber(f1, info.last1 + 1) - 1;
+      this.out += "a" + String(tl0) + " " + String(tf1 <= tl1 ? tl1 - tf1 + 1 : 1) + "\n";
+      for (let i = info.first1; i <= info.last1; i++) this.print1Line("", f1, i);
+    }
+  }
+
+  printRcsScript(script: Change[]): void {
+    for (const ch of script) {
+      const one: Change[] = [ch];
+      this.printRcsHunk(one);
+    }
+  }
+
+  printContextFunction(fname: string): void {
+    this.out += " ";
+    let i = 0;
+    while (i < fname.length && isSpaceCode(fname.charCodeAt(i)) && fname.charCodeAt(i) !== 10) i += 1;
+    let j = i;
+    while (j < i + 40 && j < fname.length && fname.charCodeAt(j) !== 10) j += 1;
+    while (i < j && isSpaceCode(fname.charCodeAt(j - 1))) j -= 1;
+    this.out += fname.substring(i, j);
+  }
+
+  findFunction(f: FileData, linenum: number): string | null {
+    let i = linenum;
+    const last = this.findFunctionLastSearch;
+    this.findFunctionLastSearch = i;
+    const m = this.opts.functionMatcher;
+    if (m === null) return null;
+    while (true) {
+      i -= 1;
+      if (last > i) break;
+      const s = f.lineStarts[i + f.lineBase];
+      const e = f.lineStarts[i + 1 + f.lineBase];
+      const nl = f.buf.charCodeAt(e - 1) === 10;
+      const text = f.buf.substring(s, nl ? e - 1 : e);
+      if (m.find(text, 0) !== null) {
+        this.findFunctionLastMatch = i;
+        return text;
+      }
+    }
+    if (this.findFunctionLastMatch !== -1) {
+      const s = f.lineStarts[this.findFunctionLastMatch + f.lineBase];
+      const e = f.lineStarts[this.findFunctionLastMatch + 1 + f.lineBase];
+      const nl = f.buf.charCodeAt(e - 1) === 10;
+      return f.buf.substring(s, nl ? e - 1 : e);
+    }
+    return null;
+  }
+
+  printContextHunk(hunk: Change[]): void {
+    const info = analyzeHunk(hunk, this.files, this.opts);
+    if (info.changes === 0) return;
+    const o = this.opts;
+    const f0 = this.files[0];
+    const f1 = this.files[1];
+    const minusPrefix = -f0.prefixLines;
+    const first0 = Math.max(info.first0 - o.context, minusPrefix);
+    const first1 = Math.max(info.first1 - o.context, minusPrefix);
+    const last0 = info.last0 < f0.validLines - o.context ? info.last0 + o.context : f0.validLines - 1;
+    const last1 = info.last1 < f1.validLines - o.context ? info.last1 + o.context : f1.validLines - 1;
+    let fname: string | null = null;
+    if (o.functionMatcher !== null) fname = this.findFunction(f0, first0);
+    this.beginOutput();
+    this.out += "***************";
+    if (fname !== null) this.printContextFunction(fname);
+    this.out += "\n";
+    this.setColor("line");
+    this.out += "*** ";
+    this.printContextNumberRange(f0, first0, last0);
+    this.out += " ****";
+    this.setColor("reset");
+    this.out += "\n";
+    if ((info.changes & 1) !== 0) {
+      let next = 0;
+      for (let i = first0; i <= last0; i++) {
+        this.setColor("delete");
+        while (next < hunk.length && hunk[next].line0 + hunk[next].deleted <= i) next += 1;
+        let prefix = " ";
+        if (next < hunk.length && hunk[next].line0 <= i) {
+          prefix = hunk[next].inserted > 0 ? "!" : "-";
+        }
+        this.print1LineNl(prefix, f0, i, true);
+        this.setColor("reset");
+        if (f0.buf.charCodeAt(f0.lineStarts[i + 1 + f0.lineBase] - 1) === 10) this.out += "\n";
+      }
+    }
+    this.setColor("line");
+    this.out += "--- ";
+    this.printContextNumberRange(f1, first1, last1);
+    this.out += " ----";
+    this.setColor("reset");
+    this.out += "\n";
+    if ((info.changes & 2) !== 0) {
+      let next = 0;
+      for (let i = first1; i <= last1; i++) {
+        this.setColor("add");
+        while (next < hunk.length && hunk[next].line1 + hunk[next].inserted <= i) next += 1;
+        let prefix = " ";
+        if (next < hunk.length && hunk[next].line1 <= i) {
+          prefix = hunk[next].deleted > 0 ? "!" : "+";
+        }
+        this.print1LineNl(prefix, f1, i, true);
+        this.setColor("reset");
+        if (f1.buf.charCodeAt(f1.lineStarts[i + 1 + f1.lineBase] - 1) === 10) this.out += "\n";
+      }
+    }
+  }
+
+  printUnidiffHunk(hunk: Change[]): void {
+    const info = analyzeHunk(hunk, this.files, this.opts);
+    if (info.changes === 0) return;
+    const o = this.opts;
+    const f0 = this.files[0];
+    const f1 = this.files[1];
+    const minusPrefix = -f0.prefixLines;
+    const first0 = Math.max(info.first0 - o.context, minusPrefix);
+    const first1 = Math.max(info.first1 - o.context, minusPrefix);
+    const last0 = info.last0 < f0.validLines - o.context ? info.last0 + o.context : f0.validLines - 1;
+    const last1 = info.last1 < f1.validLines - o.context ? info.last1 + o.context : f1.validLines - 1;
+    let fname: string | null = null;
+    if (o.functionMatcher !== null) fname = this.findFunction(f0, first0);
+    this.beginOutput();
+    this.setColor("line");
+    this.out += "@@ -";
+    this.printUnidiffNumberRange(f0, first0, last0);
+    this.out += " +";
+    this.printUnidiffNumberRange(f1, first1, last1);
+    this.out += " @@";
+    this.setColor("reset");
+    if (fname !== null) this.printContextFunction(fname);
+    this.out += "\n";
+    let next = 0;
+    let i = first0;
+    let j = first1;
+    while (i <= last0 || j <= last1) {
+      if (next >= hunk.length || i < hunk[next].line0) {
+        const s0 = f0.lineStarts[i + f0.lineBase];
+        if (!(o.suppressBlankEmpty && f0.buf.charCodeAt(s0) === 10)) this.out += o.initialTab ? "\t" : " ";
+        this.print1Line(null, f0, i);
+        i += 1;
+        j += 1;
+      } else {
+        let k = hunk[next].deleted;
+        while (k > 0) {
+          const s0 = f0.lineStarts[i + f0.lineBase];
+          this.setColor("delete");
+          this.out += "-";
+          if (o.initialTab && !(o.suppressBlankEmpty && f0.buf.charCodeAt(s0) === 10)) this.out += "\t";
+          this.print1LineNl(null, f0, i, true);
+          this.setColor("reset");
+          if (f0.buf.charCodeAt(f0.lineStarts[i + 1 + f0.lineBase] - 1) === 10) this.out += "\n";
+          i += 1;
+          k -= 1;
+        }
+        k = hunk[next].inserted;
+        while (k > 0) {
+          const s1 = f1.lineStarts[j + f1.lineBase];
+          this.setColor("add");
+          this.out += "+";
+          if (o.initialTab && !(o.suppressBlankEmpty && f1.buf.charCodeAt(s1) === 10)) this.out += "\t";
+          this.print1LineNl(null, f1, j, true);
+          this.setColor("reset");
+          if (f1.buf.charCodeAt(f1.lineStarts[j + 1 + f1.lineBase] - 1) === 10) this.out += "\n";
+          j += 1;
+          k -= 1;
+        }
+        next += 1;
+      }
+    }
+  }
+
+  printContextScript(script: Change[], unidiff: boolean): void {
+    const o = this.opts;
+    if (o.ignoreBlankLines || o.ignoreMatcher !== null) markIgnorable(script, this.files, o);
+    else for (const ch of script) ch.ignore = false;
+    this.findFunctionLastSearch = -this.files[0].prefixLines;
+    this.findFunctionLastMatch = -1;
+    let idx = 0;
+    while (idx < script.length) {
+      const end = findHunk(script, idx, o);
+      const hunk = script.slice(idx, end + 1);
+      if (unidiff) this.printUnidiffHunk(hunk);
+      else this.printContextHunk(hunk);
+      idx = end + 1;
+    }
+  }
+
+  groupsLetterValue(g0: Group, g1: Group, letter: string): number {
+    let g = g0;
+    let l = letter;
+    if (letter === "E") {
+      l = "e";
+      g = g1;
+    } else if (letter === "F") {
+      l = "f";
+      g = g1;
+    } else if (letter === "L") {
+      l = "l";
+      g = g1;
+    } else if (letter === "M") {
+      l = "m";
+      g = g1;
+    } else if (letter === "N") {
+      l = "n";
+      g = g1;
+    }
+    if (l === "e") return this.translateLineNumber(g.file, g.from) - 1;
+    if (l === "f") return this.translateLineNumber(g.file, g.from);
+    if (l === "l") return this.translateLineNumber(g.file, g.upto) - 1;
+    if (l === "m") return this.translateLineNumber(g.file, g.upto);
+    if (l === "n") return g.upto - g.from;
+    return -1;
+  }
+
+  formatIfdef(format: string, beg0: number, end0: number, beg1: number, end1: number): void {
+    const g0 = new Group();
+    g0.file = this.files[0];
+    g0.from = beg0;
+    g0.upto = end0;
+    const g1 = new Group();
+    g1.file = this.files[1];
+    g1.from = beg1;
+    g1.upto = end1;
+    this.formatGroup(format, 0, "", g0, g1, true);
+  }
+
+  formatGroup(format: string, pos: number, endchar: string, g0: Group, g1: Group, emit: boolean): number {
+    let f = pos;
+    while (f < format.length) {
+      const c = format.substring(f, f + 1);
+      if (c === endchar) break;
+      f += 1;
+      if (c === "%") {
+        const f1 = f;
+        if (f >= format.length) {
+          if (emit) this.out += "%";
+          break;
+        }
+        const d = format.substring(f, f + 1);
+        f += 1;
+        if (d === "%") {
+          if (emit) this.out += "%";
+          continue;
+        }
+        if (d === "(") {
+          const vals: number[] = [0, 0];
+          let bad = false;
+          for (let i = 0; i < 2; i++) {
+            if (f < format.length && isDigitChar(format.substring(f, f + 1))) {
+              let v = 0;
+              while (f < format.length && isDigitChar(format.substring(f, f + 1))) {
+                v = v * 10 + (format.charCodeAt(f) - 48);
+                f += 1;
+              }
+              vals[i] = v;
+            } else {
+              if (f >= format.length) {
+                bad = true;
+                break;
+              }
+              const v = this.groupsLetterValue(g0, g1, format.substring(f, f + 1));
+              if (v < 0) {
+                bad = true;
+                break;
+              }
+              vals[i] = v;
+              f += 1;
+            }
+            const expect = i === 0 ? "=" : "?";
+            if (f >= format.length || format.substring(f, f + 1) !== expect) {
+              bad = true;
+              break;
+            }
+            f += 1;
+          }
+          if (bad) {
+            if (emit) this.out += "%";
+            f = f1;
+            continue;
+          }
+          const equal = vals[0] === vals[1];
+          f = this.formatGroup(format, f, ":", g0, g1, emit && equal);
+          if (f < format.length) {
+            f = this.formatGroup(format, f + 1, ")", g0, g1, emit && !equal);
+            if (f < format.length) f += 1;
+          }
+          continue;
+        }
+        if (d === "<") {
+          this.printIfdefLines(this.opts.lineFormat[1], g0, emit);
+          continue;
+        }
+        if (d === "=") {
+          this.printIfdefLines(this.opts.lineFormat[0], g0, emit);
+          continue;
+        }
+        if (d === ">") {
+          this.printIfdefLines(this.opts.lineFormat[2], g1, emit);
+          continue;
+        }
+        const r = this.doPrintfSpec(format, f - 2, null, 0, g0, g1, emit);
+        if (r >= 0) {
+          f = r;
+          continue;
+        }
+        if (emit) this.out += "%";
+        f = f1;
+        continue;
+      }
+      if (emit) this.out += c;
+    }
+    return f;
+  }
+
+  printIfdefLines(format: string, group: Group, emit: boolean): void {
+    if (!emit) return;
+    const f = group.file;
+    const from = group.from;
+    const upto = group.upto;
+    if (!this.opts.expandTabs && format.substring(0, 1) === "%") {
+      if (format === "%l\n" && from < upto) {
+        const s = f.lineStarts[from + f.lineBase];
+        let e = f.lineStarts[upto + f.lineBase];
+        if (f.buf.charCodeAt(e - 1) !== 10) e += 1;
+        this.out += f.buf.substring(s, e);
+        return;
+      }
+      if (format === "%L") {
+        const s = f.lineStarts[from + f.lineBase];
+        const e = f.lineStarts[upto + f.lineBase];
+        this.out += f.buf.substring(s, e);
+        return;
+      }
+    }
+    for (let n = from; n < upto; n++) {
+      let p = 0;
+      while (p < format.length) {
+        const c = format.substring(p, p + 1);
+        p += 1;
+        if (c === "%") {
+          const p1 = p;
+          if (p >= format.length) {
+            this.out += "%";
+            break;
+          }
+          const d = format.substring(p, p + 1);
+          p += 1;
+          if (d === "%") {
+            this.out += "%";
+            continue;
+          }
+          if (d === "l") {
+            const s = f.lineStarts[n + f.lineBase];
+            const e = f.lineStarts[n + 1 + f.lineBase];
+            const lim = f.buf.charCodeAt(e - 1) === 10 ? e - 1 : e;
+            this.output1Line(f, s, lim, "", "");
+            continue;
+          }
+          if (d === "L") {
+            const s = f.lineStarts[n + f.lineBase];
+            const e = f.lineStarts[n + 1 + f.lineBase];
+            this.output1Line(f, s, e, "", "");
+            continue;
+          }
+          const r = this.doPrintfSpec(format, p - 2, f, n, null, null, true);
+          if (r >= 0) {
+            p = r;
+            continue;
+          }
+          this.out += "%";
+          p = p1;
+          continue;
+        }
+        this.out += c;
+      }
+    }
+  }
+
+  doPrintfSpec(format: string, specStart: number, file: FileData | null, n: number, g0: Group | null, g1: Group | null, emit: boolean): number {
+    let f = specStart + 1;
+    let flags = "";
+    while (f < format.length) {
+      const c = format.substring(f, f + 1);
+      if (c === "-" || c === "'" || c === "0") {
+        flags += c;
+        f += 1;
+      } else break;
+    }
+    let width = "";
+    while (f < format.length && isDigitChar(format.substring(f, f + 1))) {
+      width += format.substring(f, f + 1);
+      f += 1;
+    }
+    let prec = "";
+    if (f < format.length && format.substring(f, f + 1) === ".") {
+      f += 1;
+      while (f < format.length && isDigitChar(format.substring(f, f + 1))) {
+        prec += format.substring(f, f + 1);
+        f += 1;
+      }
+    }
+    if (f >= format.length) return -1;
+    const conv = format.substring(f, f + 1);
+    f += 1;
+    if (f >= format.length) return -1;
+    const c1 = format.substring(f, f + 1);
+    f += 1;
+    if (conv === "c") {
+      if (c1 !== "'") return -1;
+      if (f >= format.length) return -1;
+      const ch = format.substring(f, f + 1);
+      if (ch === "'" || ch === "\u0000") return -1;
+      if (ch === "\\") {
+        f += 1;
+        let value = 0;
+        let digits = 0;
+        while (f < format.length && format.substring(f, f + 1) !== "'") {
+          const d = format.substring(f, f + 1);
+          if (d < "0" || d > "7") return -1;
+          value = value * 8 + (format.charCodeAt(f) - 48);
+          f += 1;
+          digits += 1;
+        }
+        if (f >= format.length) return -1;
+        if (digits < 1 || digits > 3) return -1;
+        f += 1;
+        if (emit) this.out += String.fromCharCode(value & 255);
+        return f;
+      }
+      f += 1;
+      if (f >= format.length || format.substring(f, f + 1) !== "'") return -1;
+      f += 1;
+      if (emit) this.out += ch;
+      return f;
+    }
+    if (conv === "d" || conv === "o" || conv === "x" || conv === "X") {
+      let value = 0;
+      if (file !== null) {
+        if (c1 !== "n") return -1;
+        value = this.translateLineNumber(file, n);
+      } else {
+        if (g0 === null || g1 === null) return -1;
+        value = this.groupsLetterValue(g0, g1, c1);
+        if (value < 0) return -1;
+      }
+      if (emit) this.out += formatInt(value, flags, width, prec, conv);
+      return f;
+    }
+    return -1;
+  }
+
+  printIfdefScript(script: Change[]): void {
+    this.nextLine0 = -this.files[0].prefixLines;
+    this.nextLine1 = -this.files[0].prefixLines;
+    for (const ch of script) {
+      const one: Change[] = [ch];
+      this.printIfdefHunk(one);
+    }
+    if (this.nextLine0 < this.files[0].validLines || this.nextLine1 < this.files[1].validLines) {
+      this.beginOutput();
+      this.formatIfdef(this.opts.groupFormat[0], this.nextLine0, this.files[0].validLines, this.nextLine1, this.files[1].validLines);
+    }
+  }
+
+  printIfdefHunk(hunk: Change[]): void {
+    const info = analyzeHunk(hunk, this.files, this.opts);
+    if (info.changes === 0) return;
+    this.beginOutput();
+    if (this.nextLine0 < info.first0 || this.nextLine1 < info.first1) {
+      this.formatIfdef(this.opts.groupFormat[0], this.nextLine0, info.first0, this.nextLine1, info.first1);
+    }
+    this.nextLine0 = info.last0 + 1;
+    this.nextLine1 = info.last1 + 1;
+    this.formatIfdef(this.opts.groupFormat[info.changes], info.first0, this.nextLine0, info.first1, this.nextLine1);
+  }
+
+  tabFromTo(from: number, to: number): number {
+    let f = from;
+    if (!this.opts.expandTabs) {
+      const tabSize = this.opts.tabsize;
+      let tab = f + tabSize - (f % tabSize);
+      while (tab <= to) {
+        this.out += "\t";
+        f = tab;
+        tab += tabSize;
+      }
+    }
+    while (f < to) {
+      this.out += " ";
+      f += 1;
+    }
+    return to;
+  }
+
+  printHalfLine(f: FileData, i: number, indent: number, outBound: number): number {
+    const b = f.buf;
+    const tabSize = this.opts.tabsize;
+    let inPos = 0;
+    let outPos = 0;
+    let tp = f.lineStarts[i + f.lineBase];
+    const limit = f.lineStarts[i + 1 + f.lineBase];
+    while (tp < limit) {
+      const c = b.charCodeAt(tp);
+      tp += 1;
+      if (c === 9) {
+        const spaces = tabSize - (inPos % tabSize);
+        let tabstop = inPos + spaces;
+        if (inPos === outPos) {
+          if (this.opts.expandTabs) {
+            if (outBound < tabstop) tabstop = outBound;
+            while (outPos < tabstop) {
+              this.out += " ";
+              outPos += 1;
+            }
+          } else if (tabstop < outBound) {
+            outPos = tabstop;
+            this.out += "\t";
+          }
+        }
+        inPos = tabstop;
+      } else if (c === 13) {
+        this.out += "\r";
+        this.tabFromTo(0, indent);
+        inPos = 0;
+        outPos = 0;
+      } else if (c === 8) {
+        if (inPos !== 0) {
+          inPos -= 1;
+          if (inPos < outBound) {
+            if (outPos <= inPos) {
+              while (outPos < inPos) {
+                this.out += " ";
+                outPos += 1;
+              }
+            } else {
+              outPos = inPos;
+              this.out += "\b";
+            }
+          }
+        }
+      } else if (c === 10) {
+        return outPos;
+      } else if (c === 0 || c === 7 || c === 12 || c === 11) {
+        if (inPos <= outBound) this.out += b.substring(tp - 1, tp);
+      } else {
+        let width = 0;
+        if (c >= 32 && c < 127) width = 1;
+        else if (c >= 128) width = 1;
+        if (width > 0) inPos += width;
+        if (inPos <= outBound) {
+          outPos = inPos;
+          this.out += b.substring(tp - 1, tp);
+        }
+      }
+    }
+    return outPos;
+  }
+
+  print1SdiffLine(left: FileData | null, li: number, sepIn: string, right: FileData | null, ri: number): void {
+    const hw = this.opts.halfWidth;
+    const c2o = this.opts.column2Offset;
+    let col = 0;
+    let putNewline = false;
+    let colorToReset = false;
+    let sep = sepIn;
+    if (sep === "<") {
+      this.setColor("delete");
+      colorToReset = true;
+    } else if (sep === ">") {
+      this.setColor("add");
+      colorToReset = true;
+    }
+    if (left !== null) {
+      if (left.buf.charCodeAt(left.lineStarts[li + 1 + left.lineBase] - 1) === 10) putNewline = true;
+      col = this.printHalfLine(left, li, 0, hw);
+    }
+    if (sep !== " ") {
+      col = this.tabFromTo(col, Math.floor((hw + c2o - 1) / 2)) + 1;
+      if (sep === "|" && right !== null) {
+        const rnl = right.buf.charCodeAt(right.lineStarts[ri + 1 + right.lineBase] - 1) === 10;
+        if (putNewline !== rnl) sep = putNewline ? "/" : "\\";
+      }
+      this.out += sep;
+    }
+    if (right !== null) {
+      if (right.buf.charCodeAt(right.lineStarts[ri + 1 + right.lineBase] - 1) === 10) putNewline = true;
+      const rs = right.lineStarts[ri + right.lineBase];
+      if (right.buf.charCodeAt(rs) !== 10) {
+        col = this.tabFromTo(col, c2o);
+        this.printHalfLine(right, ri, col, hw);
+      }
+    }
+    if (putNewline) this.out += "\n";
+    if (colorToReset) this.setColor("reset");
+  }
+
+  printSdiffCommonLines(limit0: number, limit1: number): void {
+    let i0 = this.next0;
+    let i1 = this.next1;
+    const o = this.opts;
+    if (!o.suppressCommonLines && (i0 !== limit0 || i1 !== limit1)) {
+      if (o.sdiffMergeAssist) this.out += "i" + String(limit0 - i0) + "," + String(limit1 - i1) + "\n";
+      if (!o.leftColumn) {
+        while (i0 !== limit0 && i1 !== limit1) {
+          this.print1SdiffLine(this.files[0], i0, " ", this.files[1], i1);
+          i0 += 1;
+          i1 += 1;
+        }
+        while (i1 !== limit1) {
+          this.print1SdiffLine(null, 0, ")", this.files[1], i1);
+          i1 += 1;
+        }
+      }
+      while (i0 !== limit0) {
+        this.print1SdiffLine(this.files[0], i0, "(", null, 0);
+        i0 += 1;
+      }
+    }
+    this.next0 = limit0;
+    this.next1 = limit1;
+  }
+
+  printSdiffHunk(hunk: Change[]): void {
+    const info = analyzeHunk(hunk, this.files, this.opts);
+    if (info.changes === 0) return;
+    this.printSdiffCommonLines(info.first0, info.first1);
+    if (this.opts.sdiffMergeAssist) {
+      this.out += "c" + String(info.last0 - info.first0 + 1) + "," + String(info.last1 - info.first1 + 1) + "\n";
+    }
+    let changes = info.changes;
+    let first0 = info.first0;
+    let first1 = info.first1;
+    if (changes === 3) {
+      let i = first0;
+      let j = first1;
+      while (i <= info.last0 && j <= info.last1) {
+        this.print1SdiffLine(this.files[0], i, "|", this.files[1], j);
+        i += 1;
+        j += 1;
+      }
+      changes = (i <= info.last0 ? 1 : 0) + (j <= info.last1 ? 2 : 0);
+      this.next0 = i;
+      first0 = i;
+      this.next1 = j;
+      first1 = j;
+    }
+    if ((changes & 2) !== 0) {
+      let j = first1;
+      while (j <= info.last1) {
+        this.print1SdiffLine(null, 0, ">", this.files[1], j);
+        j += 1;
+      }
+      this.next1 = j;
+    }
+    if ((changes & 1) !== 0) {
+      let i = first0;
+      while (i <= info.last0) {
+        this.print1SdiffLine(this.files[0], i, "<", null, 0);
+        i += 1;
+      }
+      this.next0 = i;
+    }
+  }
+
+  printSdiffScript(script: Change[]): void {
+    this.beginOutput();
+    this.next0 = -this.files[0].prefixLines;
+    this.next1 = -this.files[0].prefixLines;
+    for (const ch of script) {
+      const one: Change[] = [ch];
+      this.printSdiffHunk(one);
+    }
+    this.printSdiffCommonLines(this.files[0].validLines, this.files[1].validLines);
+  }
+
+  printScript(script: Change[]): void {
+    const style = this.opts.style;
+    if (style === "normal") this.printNormalScript(script);
+    else if (style === "unified") this.printContextScript(script, true);
+    else if (style === "context") this.printContextScript(script, false);
+    else if (style === "ed") this.printEdScript(script);
+    else if (style === "forward-ed") this.printForwardEdScript(script);
+    else if (style === "rcs") this.printRcsScript(script);
+    else if (style === "ifdef") this.printIfdefScript(script);
+    else if (style === "sdiff") this.printSdiffScript(script);
+  }
+}
+
+fn stdoutIsTty(): boolean {
+  return process.stdout.isTTY === true;
+}
+
+fn formatInt(value: number, flags: string, widthStr: string, precStr: string, conv: string): string {
+  const neg = value < 0;
+  let v = neg ? -value : value;
+  const base = conv === "o" ? 8 : (conv === "x" || conv === "X") ? 16 : 10;
+  const upper = conv === "X";
+  let digits = "";
+  if (v === 0) {
+    if (precStr !== "0") digits = "0";
+  } else {
+    while (v > 0) {
+      const d = v % base;
+      v = Math.floor(v / base);
+      if (d < 10) digits = String.fromCharCode(48 + d) + digits;
+      else digits = String.fromCharCode((upper ? 55 : 87) + d) + digits;
+    }
+  }
+  let prec = -1;
+  if (precStr !== "") {
+    prec = 0;
+    for (let i = 0; i < precStr.length; i++) prec = prec * 10 + (precStr.charCodeAt(i) - 48);
+  }
+  if (prec >= 0) {
+    while (digits.length < prec) digits = "0" + digits;
+  }
+  let width = 0;
+  if (widthStr !== "") {
+    for (let i = 0; i < widthStr.length; i++) width = width * 10 + (widthStr.charCodeAt(i) - 48);
+  }
+  const left = flags.indexOf("-") >= 0;
+  const zero = flags.indexOf("0") >= 0 && !left && prec < 0;
+  const sign = neg ? "-" : "";
+  let s = sign + digits;
+  if (s.length < width) {
+    const pad = width - s.length;
+    if (left) s = s + " ".repeat(pad);
+    else if (zero) s = sign + "0".repeat(pad) + digits;
+    else s = " ".repeat(pad) + s;
+  }
+  return s;
+}
+
+let gStdinReader: (() => string) | null = null;
+let gStdinData: string = "";
+let gStdinRead: boolean = false;
+
+fn readStdinOnce(): string {
+  if (gStdinRead) return gStdinData;
+  gStdinRead = true;
+  if (gStdinReader !== null) gStdinData = gStdinReader();
+  return gStdinData;
+}
+
+fn errnoText(e: any): string {
+  let msg = "";
+  try {
+    msg = String(e);
+  } catch (e2) {
+    msg = "I/O error";
+  }
+  if (msg.indexOf("ENOENT") >= 0) return "No such file or directory";
+  if (msg.indexOf("EACCES") >= 0) return "Permission denied";
+  if (msg.indexOf("ENOTDIR") >= 0) return "Not a directory";
+  if (msg.indexOf("ELOOP") >= 0) return "Too many levels of symbolic links";
+  if (msg.indexOf("EISDIR") >= 0) return "Is a directory";
+  if (msg.indexOf("ENAMETOOLONG") >= 0) return "File name too long";
+  return msg;
+}
+
+fn quoteLocale(s: string): string {
+  let out = "'";
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    const c = s.substring(i, i + 1);
+    if (c === "'") out += "\\'";
+    else if (c === "\\") out += "\\\\";
+    else if (code === 9) out += "\\t";
+    else if (code === 10) out += "\\n";
+    else if (code === 13) out += "\\r";
+    else if (code === 7) out += "\\a";
+    else if (code === 8) out += "\\b";
+    else if (code === 12) out += "\\f";
+    else if (code === 11) out += "\\v";
+    else if (code < 32 || code === 127 || code >= 128) {
+      for (const b of utf8Bytes(code)) {
+        let o = b.toString(8);
+        while (o.length < 3) o = "0" + o;
+        out += "\\" + o;
+      }
+    } else out += c;
+  }
+  return out + "'";
+}
+
+fn joinPath(dir: string, name: string): string {
+  if (dir === "") return name;
+  if (dir.substring(dir.length - 1) === "/") return dir + name;
+  return dir + "/" + name;
+}
+
+fn baseName(p: string): string {
+  let end = p.length;
+  while (end > 1 && p.substring(end - 1, end) === "/") end -= 1;
+  const s = p.substring(0, end);
+  const i = s.lastIndexOf("/");
+  return i >= 0 ? s.substring(i + 1) : s;
+}
+
+fn asciiLowerStr(s: string): string {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 65 && c <= 90) out += String.fromCharCode(c + 32);
+    else out += s.substring(i, i + 1);
+  }
+  return out;
+}
+
+fn compareNames(a: string, b: string, caseFold: boolean): number {
+  let x = a;
+  let y = b;
+  if (caseFold) {
+    x = asciiLowerStr(a);
+    y = asciiLowerStr(b);
+  }
+  const n = x.length < y.length ? x.length : y.length;
+  for (let i = 0; i < n; i++) {
+    const cx = x.charCodeAt(i);
+    const cy = y.charCodeAt(i);
+    if (cx !== cy) return cx < cy ? -1 : 1;
+  }
+  if (x.length === y.length) return 0;
+  return x.length < y.length ? -1 : 1;
+}
+
+fn sortNames(names: string[], caseFold: boolean): string[] {
+  if (names.length <= 1) return names;
+  const mid = Math.floor(names.length / 2);
+  const left = sortNames(names.slice(0, mid), caseFold);
+  const right = sortNames(names.slice(mid), caseFold);
+  const out: string[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < left.length && j < right.length) {
+    if (compareNames(left[i], right[j], caseFold) <= 0) {
+      out.push(left[i]);
+      i += 1;
+    } else {
+      out.push(right[j]);
+      j += 1;
+    }
+  }
+  while (i < left.length) {
+    out.push(left[i]);
+    i += 1;
+  }
+  while (j < right.length) {
+    out.push(right[j]);
+    j += 1;
+  }
+  return out;
+}
+
+fn charEqFold(a: string, b: string, fold: boolean): boolean {
+  if (!fold) return a === b;
+  return asciiLowerStr(a) === asciiLowerStr(b);
+}
+
+fn matchBracket(pat: string, start: number, ch: string, fold: boolean): any {
+  let pi = start + 1;
+  let negate = false;
+  if (pi < pat.length) {
+    const c = pat.substring(pi, pi + 1);
+    if (c === "!" || c === "^") {
+      negate = true;
+      pi += 1;
+    }
+  }
+  let matched = false;
+  let first = true;
+  while (pi < pat.length) {
+    const c = pat.substring(pi, pi + 1);
+    if (c === "]" && !first) {
+      pi += 1;
+      return [pi, negate ? !matched : matched];
+    }
+    first = false;
+    if (c === "[" && pi + 1 < pat.length && pat.substring(pi + 1, pi + 2) === ":") {
+      const end = pat.indexOf(":]", pi + 2);
+      if (end >= 0) {
+        const cls = pat.substring(pi + 2, end);
+        const code = ch.charCodeAt(0);
+        let inCls = false;
+        if (cls === "alpha") inCls = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+        else if (cls === "digit") inCls = code >= 48 && code <= 57;
+        else if (cls === "alnum") inCls = (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
+        else if (cls === "upper") inCls = code >= 65 && code <= 90;
+        else if (cls === "lower") inCls = code >= 97 && code <= 122;
+        else if (cls === "space") inCls = code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11;
+        else if (cls === "blank") inCls = code === 32 || code === 9;
+        else if (cls === "punct") inCls = (code >= 33 && code <= 47) || (code >= 58 && code <= 64) || (code >= 91 && code <= 96) || (code >= 123 && code <= 126);
+        else if (cls === "xdigit") inCls = (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+        else if (cls === "print") inCls = code >= 32 && code <= 126;
+        else if (cls === "graph") inCls = code >= 33 && code <= 126;
+        else if (cls === "cntrl") inCls = code < 32 || code === 127;
+        if (inCls) matched = true;
+        pi = end + 2;
+        continue;
+      }
+    }
+    let lo = c;
+    if (c === "\\" && pi + 1 < pat.length) {
+      pi += 1;
+      lo = pat.substring(pi, pi + 1);
+    }
+    pi += 1;
+    if (pi + 1 < pat.length && pat.substring(pi, pi + 1) === "-" && pat.substring(pi + 1, pi + 2) !== "]") {
+      let hi = pat.substring(pi + 1, pi + 2);
+      pi += 2;
+      if (hi === "\\" && pi < pat.length) {
+        hi = pat.substring(pi, pi + 1);
+        pi += 1;
+      }
+      let cc = ch;
+      let l = lo;
+      let h = hi;
+      if (fold) {
+        cc = asciiLowerStr(cc);
+        l = asciiLowerStr(l);
+        h = asciiLowerStr(h);
+      }
+      if (cc >= l && cc <= h) matched = true;
+    } else {
+      if (charEqFold(lo, ch, fold)) matched = true;
+    }
+  }
+  return [-1, false];
+}
+
+fn fnmatchAt(pat: string, pi: number, name: string, ni: number, fold: boolean): boolean {
+  while (pi < pat.length) {
+    const pc = pat.substring(pi, pi + 1);
+    if (pc === "*") {
+      while (pi < pat.length && pat.substring(pi, pi + 1) === "*") pi += 1;
+      if (pi >= pat.length) return true;
+      let k = ni;
+      while (k <= name.length) {
+        if (fnmatchAt(pat, pi, name, k, fold)) return true;
+        k += 1;
+      }
+      return false;
+    }
+    if (ni >= name.length) return false;
+    const nc = name.substring(ni, ni + 1);
+    if (pc === "?") {
+      pi += 1;
+      ni += 1;
+      continue;
+    }
+    if (pc === "\\") {
+      pi += 1;
+      if (pi >= pat.length) return false;
+      const lit = pat.substring(pi, pi + 1);
+      if (!charEqFold(lit, nc, fold)) return false;
+      pi += 1;
+      ni += 1;
+      continue;
+    }
+    if (pc === "[") {
+      const r = matchBracket(pat, pi, nc, fold);
+      if (r[0] < 0) {
+        if (!charEqFold("[", nc, fold)) return false;
+        pi += 1;
+        ni += 1;
+        continue;
+      }
+      if (!r[1]) return false;
+      pi = r[0];
+      ni += 1;
+      continue;
+    }
+    if (!charEqFold(pc, nc, fold)) return false;
+    pi += 1;
+    ni += 1;
+  }
+  return ni >= name.length;
+}
+
+fn fnmatchGlob(pat: string, name: string, fold: boolean): boolean {
+  return fnmatchAt(pat, 0, name, 0, fold);
+}
+
+class FileInfo {
+  name: string = "";
+  exists: boolean = true;
+  missing: boolean = false;
+  isDir: boolean = false;
+  isSymlink: boolean = false;
+  isReg: boolean = true;
+  isChr: boolean = false;
+  isBlk: boolean = false;
+  isFifo: boolean = false;
+  isSock: boolean = false;
+  typeName: string = "regular file";
+  mtimeMs: number = 0;
+  size: number = 0;
+  err: string = "";
+  isStdin: boolean = false;
+  dev: number = 0;
+  ino: number = 0;
+  rdev: number = 0;
+}
+
+fn statFile(name: string, follow: boolean): FileInfo {
+  const fi = new FileInfo();
+  fi.name = name;
+  if (name === "-") {
+    fi.isStdin = true;
+    fi.isReg = true;
+    fi.typeName = "regular file";
+    try {
+      const st: any = fs.stat("/proc/self/fd/0");
+      fi.size = st.size;
+      fi.dev = st.dev;
+      fi.ino = st.ino;
+      if (st.isFIFO) {
+        fi.isReg = false;
+        fi.isFifo = true;
+        fi.typeName = "fifo";
+      } else if (st.isSocket) {
+        fi.isReg = false;
+        fi.isSock = true;
+        fi.typeName = "socket";
+      } else if (st.isCharacterDevice) {
+        fi.isReg = false;
+        fi.isChr = true;
+        fi.typeName = "character special file";
+      } else if (st.isDirectory) {
+        fi.isReg = false;
+        fi.isDir = true;
+        fi.typeName = "directory";
+      } else if (st.isFile) {
+        fi.typeName = st.size === 0 ? "regular empty file" : "regular file";
+      }
+    } catch (e) {
+    }
+    return fi;
+  }
+  try {
+    const st: any = follow ? fs.stat(name) : fs.lstat(name);
+    fi.mtimeMs = st.mtimeMs;
+    fi.size = st.size;
+    fi.dev = st.dev;
+    fi.ino = st.ino;
+    fi.rdev = st.rdev;
+    if (st.isDirectory) {
+      fi.isDir = true;
+      fi.isReg = false;
+      fi.typeName = "directory";
+    } else if (st.isSymbolicLink) {
+      fi.isSymlink = true;
+      fi.isReg = false;
+      fi.typeName = "symbolic link";
+    } else if (st.isCharacterDevice) {
+      fi.isChr = true;
+      fi.isReg = false;
+      fi.typeName = "character special file";
+    } else if (st.isBlockDevice) {
+      fi.isBlk = true;
+      fi.isReg = false;
+      fi.typeName = "block special file";
+    } else if (st.isFIFO) {
+      fi.isFifo = true;
+      fi.isReg = false;
+      fi.typeName = "fifo";
+    } else if (st.isSocket) {
+      fi.isSock = true;
+      fi.isReg = false;
+      fi.typeName = "socket";
+    } else {
+      fi.isReg = true;
+      fi.typeName = st.size === 0 ? "regular empty file" : "regular file";
+    }
+  } catch (e) {
+    fi.exists = false;
+    fi.missing = true;
+    fi.err = errnoText(e);
+  }
+  return fi;
+}
+
+fn devMajor(rdev: number): number {
+  return Math.floor(rdev / 256) % 4096 + Math.floor(rdev / 4294967296) * 4096;
+}
+
+fn devMinor(rdev: number): number {
+  return rdev % 256 + Math.floor(rdev / 4096) % 1048576;
+}
+
+class DiffRun {
+  opts: Opts = new Opts();
+  out: string = "";
+  err: string = "";
+  prog: string = "diff";
+  stack0: string[] = [];
+  stack1: string[] = [];
+
+  msg(s: string): void {
+    if (this.opts.sdiffMergeAssist) this.out += " ";
+    this.out += s;
+  }
+
+  q0(fi: FileInfo): string {
+    if (this.opts.labels.length > 0) return this.opts.labels[0];
+    return shellQuote(fi.name);
+  }
+
+  q1(fi: FileInfo): string {
+    if (this.opts.labels.length > 1) return this.opts.labels[1];
+    return shellQuote(fi.name);
+  }
+
+  isExcluded(name: string): boolean {
+    for (const pat of this.opts.excludes) {
+      if (fnmatchGlob(pat, name, this.opts.ignoreFileNameCase)) return true;
+    }
+    return false;
+  }
+
+  filterDirNames(names: string[], toplevel: boolean): string[] {
+    const o = this.opts;
+    const out: string[] = [];
+    for (const n of names) {
+      if (n === "." || n === "..") continue;
+      if (toplevel && o.hasStartingFile) {
+        if (compareNames(n, o.startingFile, o.ignoreFileNameCase) < 0) continue;
+      }
+      if (this.isExcluded(n)) continue;
+      out.push(n);
+    }
+    return out;
+  }
+
+  dirLoop(fi: FileInfo, side: number): boolean {
+    const key = String(fi.dev) + ":" + String(fi.ino);
+    const stack = side === 0 ? this.stack0 : this.stack1;
+    for (const k of stack) {
+      if (k === key) return true;
+    }
+    return false;
+  }
+
+  diffDirs(parent0: string, parent1: string, fi0: FileInfo, fi1: FileInfo, toplevel: boolean, depth: number): number {
+    const o = this.opts;
+    if ((!fi0.exists || this.dirLoop(fi0, 0)) && (!fi1.exists || this.dirLoop(fi1, 1))) {
+      const nm = !fi0.exists ? fi1.name : fi0.name;
+      this.err += this.prog + ": " + shellQuote(nm) + ": recursive directory loop\n";
+      return 2;
+    }
+    let names0: string[] = [];
+    let names1: string[] = [];
+    let readErr = false;
+    if (fi0.exists) {
+      try {
+        names0 = fs.readdir(fi0.name);
+      } catch (e) {
+        this.err += this.prog + ": " + shellQuote(fi0.name) + ": " + errnoText(e) + "\n";
+        readErr = true;
+      }
+    }
+    if (fi1.exists) {
+      try {
+        names1 = fs.readdir(fi1.name);
+      } catch (e) {
+        this.err += this.prog + ": " + shellQuote(fi1.name) + ": " + errnoText(e) + "\n";
+        readErr = true;
+      }
+    }
+    if (readErr) return 2;
+    names0 = sortNames(this.filterDirNames(names0, toplevel), o.ignoreFileNameCase);
+    names1 = sortNames(this.filterDirNames(names1, toplevel), o.ignoreFileNameCase);
+    this.stack0.push(String(fi0.dev) + ":" + String(fi0.ino));
+    this.stack1.push(String(fi1.dev) + ":" + String(fi1.ino));
+    let val = 0;
+    let i0 = 0;
+    let i1 = 0;
+    while (i0 < names0.length || i1 < names1.length) {
+      let nameorder = 0;
+      if (i0 >= names0.length) nameorder = 1;
+      else if (i1 >= names1.length) nameorder = -1;
+      else nameorder = compareNames(names0[i0], names1[i1], o.ignoreFileNameCase);
+      if (nameorder === 0 && o.ignoreFileNameCase) {
+        const rawOrder = compareNames(names0[i0], names1[i1], false);
+        if (rawOrder !== 0) {
+          const lesserIs0 = rawOrder < 0;
+          const greaterName = lesserIs0 ? names1[i1] : names0[i0];
+          const lesser = lesserIs0 ? names0 : names1;
+          const lesserIdx = lesserIs0 ? i0 : i1;
+          let p = lesserIdx + 1;
+          while (p < lesser.length && compareNames(lesser[p], greaterName, true) === 0) {
+            const c = compareNames(lesser[p], greaterName, false);
+            if (c >= 0) {
+              if (c === 0) {
+                for (let k = p; k > lesserIdx; k--) lesser[k] = lesser[k - 1];
+                lesser[lesserIdx] = greaterName;
+              }
+              break;
+            }
+            p += 1;
+          }
+        }
+      }
+      let n0: string | null = null;
+      let n1: string | null = null;
+      if (nameorder <= 0) {
+        n0 = names0[i0];
+        i0 += 1;
+      }
+      if (nameorder >= 0) {
+        n1 = names1[i1];
+        i1 += 1;
+      }
+      const v1 = this.compareFiles(parent0, parent1, n0, n1, false, depth + 1);
+      if (val < v1) val = v1;
+    }
+    this.stack0.pop();
+    this.stack1.pop();
+    return val;
+  }
+
+  comparePrepped(parent0: string, parent1: string, fi0: FileInfo, fi1: FileInfo, toplevel: boolean, depth: number): number {
+    const o = this.opts;
+    if (!fi0.exists && !fi1.exists) return 0;
+    const sameFiles = fi0.exists && fi1.exists && fi0.typeName === fi1.typeName && fi0.dev === fi1.dev && fi0.ino === fi1.ino && !fi0.isStdin && !fi1.isStdin;
+    if (sameFiles && o.noDiffMeansNoOutput) return 0;
+    const bothDirs = fi0.isDir && fi1.isDir;
+    const newDirCase = o.recursive && ((o.newFile && fi1.isDir && !fi0.exists) || ((o.newFile || o.unidirectionalNewFile) && fi0.isDir && !fi1.exists));
+    if (bothDirs || newDirCase) {
+      if (o.style === "ifdef") {
+        this.err += this.prog + ": -D option not supported with directories\n";
+        return 2;
+      }
+      if (o.recursive || toplevel) {
+        return this.diffDirs(fi0.name, fi1.name, fi0, fi1, toplevel, depth);
+      }
+      this.msg("Common subdirectories: " + shellQuote(fi0.name) + " and " + shellQuote(fi1.name) + "\n");
+      return 0;
+    }
+    if ((!fi0.exists && !(o.newFile || o.unidirectionalNewFile)) || (!fi1.exists && !o.newFile)) {
+      const existing = !fi0.exists ? 1 : 0;
+      const dname = existing === 0 ? parent0 : parent1;
+      const bname = baseName(existing === 0 ? fi0.name : fi1.name);
+      this.msg("Only in " + shellQuote(dname) + ": " + shellQuote(bname) + "\n");
+      return 1;
+    }
+    let mismatch = false;
+    if (toplevel) mismatch = fi0.isSymlink !== fi1.isSymlink;
+    else if (fi0.isReg) mismatch = !fi1.isReg;
+    else if (fi0.isSymlink) mismatch = !fi1.isSymlink;
+    else if (fi0.isChr) mismatch = !fi1.isChr;
+    else if (fi0.isBlk) mismatch = !fi1.isBlk;
+    else mismatch = true;
+    if (mismatch) {
+      this.msg("File " + this.q0(fi0) + " is a " + fi0.typeName + " while file " + this.q1(fi1) + " is a " + fi1.typeName + "\n");
+      return 1;
+    }
+    if (fi0.isSymlink) {
+      let t0 = "";
+      let t1 = "";
+      try {
+        t0 = fs.readlink(fi0.name);
+      } catch (e) {
+        this.err += this.prog + ": " + shellQuote(fi0.name) + ": " + errnoText(e) + "\n";
+        return 2;
+      }
+      try {
+        t1 = fs.readlink(fi1.name);
+      } catch (e) {
+        this.err += this.prog + ": " + shellQuote(fi1.name) + ": " + errnoText(e) + "\n";
+        return 2;
+      }
+      if (t0 === t1) return 0;
+      this.msg("Symbolic links " + quoteLocale(fi0.name) + " -> " + quoteLocale(t0) + " and " + quoteLocale(fi1.name) + " -> " + quoteLocale(t1) + " differ\n");
+      return 1;
+    }
+    if (!toplevel && !fi0.isReg) {
+      if (fi0.rdev === fi1.rdev) return 0;
+      const kind = fi0.isChr ? "Character special files " : "Block special files ";
+      this.msg(kind + quoteLocale(fi0.name) + " (" + String(devMajor(fi0.rdev)) + ", " + String(devMinor(fi0.rdev)) + ") and " + quoteLocale(fi1.name) + " (" + String(devMajor(fi1.rdev)) + ", " + String(devMinor(fi1.rdev)) + ") differ\n");
+      return 1;
+    }
+    if (o.filesCanBeTreatedAsBinary && fi0.isReg && fi1.isReg && fi0.size !== fi1.size && fi0.size >= 0 && fi1.size >= 0) {
+      this.msg("Files " + this.q0(fi0) + " and " + this.q1(fi1) + " differ\n");
+      return 1;
+    }
+    return this.diff2Files(fi0, fi1, !toplevel);
+  }
+
+  compareFiles(parent0: string, parent1: string, name0: string | null, name1: string | null, toplevel: boolean, depth: number): number {
+    const o = this.opts;
+    if (!((name0 !== null && name1 !== null) || (o.unidirectionalNewFile && name1 !== null) || o.newFile)) {
+      const name = name0 !== null ? name0 : (name1 as string);
+      const dir = name0 !== null ? parent0 : parent1;
+      this.msg("Only in " + shellQuote(dir) + ": " + shellQuote(name) + "\n");
+      return 1;
+    }
+    let full0 = "";
+    let full1 = "";
+    if (toplevel) {
+      full0 = name0 !== null ? name0 : (name1 as string);
+      full1 = name1 !== null ? name1 : (name0 as string);
+    } else {
+      full0 = joinPath(parent0, name0 !== null ? name0 : (name1 as string));
+      full1 = joinPath(parent1, name1 !== null ? name1 : (name0 as string));
+    }
+    let fi0 = new FileInfo();
+    let fi1 = new FileInfo();
+    if (name0 !== null) fi0 = statFile(full0, !o.noDereference);
+    else {
+      fi0.name = full0;
+      fi0.exists = false;
+      fi0.missing = true;
+    }
+    if (name1 !== null && !(fi0.err !== "" && !toplevel)) fi1 = statFile(full1, !o.noDereference);
+    else if (name1 !== null) {
+      fi1.name = full1;
+    } else {
+      fi1.name = full1;
+      fi1.exists = false;
+      fi1.missing = true;
+    }
+    if (toplevel && !o.noDirectory && fi0.exists && fi1.exists && fi0.isDir !== fi1.isDir) {
+      const fnmArg = fi0.isDir ? 1 : 0;
+      const dirArg = 1 - fnmArg;
+      const fnm = fnmArg === 0 ? fi0 : fi1;
+      const dirFi = dirArg === 0 ? fi0 : fi1;
+      if (fnm.isStdin) {
+        this.err += this.prog + ": cannot compare '-' to a directory\n";
+        return 2;
+      }
+      const newName = joinPath(dirFi.name, baseName(fnm.name));
+      const newFi = statFile(newName, !o.noDereference);
+      if (dirArg === 0) fi0 = newFi;
+      else fi1 = newFi;
+    }
+    if (toplevel) {
+      for (let f = 0; f < 2; f++) {
+        const a = f === 0 ? fi0 : fi1;
+        const b = f === 0 ? fi1 : fi0;
+        if ((o.newFile || (f === 0 && o.unidirectionalNewFile)) && a.missing && !b.missing) {
+          a.exists = false;
+          a.err = "";
+        }
+      }
+    }
+    if (!fi0.exists && fi1.exists) {
+      fi0.isDir = fi1.isDir;
+      fi0.isReg = fi1.isReg;
+      fi0.isSymlink = fi1.isSymlink;
+      fi0.isChr = fi1.isChr;
+      fi0.isBlk = fi1.isBlk;
+      fi0.isFifo = fi1.isFifo;
+      fi0.isSock = fi1.isSock;
+      fi0.typeName = fi1.typeName;
+    }
+    if (!fi1.exists && fi0.exists) {
+      fi1.isDir = fi0.isDir;
+      fi1.isReg = fi0.isReg;
+      fi1.isSymlink = fi0.isSymlink;
+      fi1.isChr = fi0.isChr;
+      fi1.isBlk = fi0.isBlk;
+      fi1.isFifo = fi0.isFifo;
+      fi1.isSock = fi0.isSock;
+      fi1.typeName = fi0.typeName;
+    }
+    let status = 0;
+    if (fi0.err !== "") {
+      this.err += this.prog + ": " + shellQuote(fi0.name) + ": " + fi0.err + "\n";
+      status = 2;
+    }
+    if (fi1.err !== "") {
+      this.err += this.prog + ": " + shellQuote(fi1.name) + ": " + fi1.err + "\n";
+      status = 2;
+    }
+    if (status === 0) status = this.comparePrepped(parent0, parent1, fi0, fi1, toplevel, depth);
+    if (status === 0 && o.reportIdentical && !fi0.isDir) {
+      this.msg("Files " + this.q0(fi0) + " and " + this.q1(fi1) + " are identical\n");
+    }
+    return status;
+  }
+
+  diff2Files(fi0: FileInfo, fi1: FileInfo, recursive: boolean): number {
+    const o = this.opts;
+    const f0 = new FileData();
+    const f1 = new FileData();
+    f0.name = fi0.name;
+    f1.name = fi1.name;
+    f0.mtimeMs = fi0.mtimeMs;
+    f1.mtimeMs = fi1.mtimeMs;
+    f0.isStdin = fi0.isStdin;
+    f1.isStdin = fi1.isStdin;
+    f0.exists = fi0.exists;
+    f1.exists = fi1.exists;
+    let raw0 = "";
+    let raw1 = "";
+    if (fi0.exists) {
+      if (fi0.isStdin) raw0 = readStdinOnce();
+      else {
+        try {
+          raw0 = fs.readFile(fi0.name);
+        } catch (e) {
+          this.err += this.prog + ": " + shellQuote(fi0.name) + ": " + errnoText(e) + "\n";
+          return 2;
+        }
+      }
+    }
+    if (fi1.exists) {
+      if (fi1.isStdin) raw1 = readStdinOnce();
+      else {
+        try {
+          raw1 = fs.readFile(fi1.name);
+        } catch (e) {
+          this.err += this.prog + ": " + shellQuote(fi1.name) + ": " + errnoText(e) + "\n";
+          return 2;
+        }
+      }
+    }
+    f0.raw = raw0;
+    f1.raw = raw1;
+    let binary = o.filesCanBeTreatedAsBinary;
+    if (!binary && !o.text) {
+      if (fi0.exists && looksBinary(raw0)) binary = true;
+      if (fi1.exists && looksBinary(raw1)) binary = true;
+    }
+    if (binary) {
+      let changes = 0;
+      if (fi0.isStdin && fi1.isStdin) changes = 0;
+      else if (raw0 !== raw1) changes = 1;
+      if (changes !== 0) {
+        if (o.brief) this.msg("Files " + this.q0(fi0) + " and " + this.q1(fi1) + " differ\n");
+        else this.msg("Binary files " + this.q0(fi0) + " and " + this.q1(fi1) + " differ\n");
+      }
+      return changes;
+    }
+    prepareText(f0, o);
+    prepareText(f1, o);
+    setupFileLines(f0, f1, o);
+    f0.changed = [];
+    f1.changed = [];
+    for (let i = 0; i < f0.bufferedLines + 2; i++) f0.changed.push(false);
+    for (let i = 0; i < f1.bufferedLines + 2; i++) f1.changed.push(false);
+    const files: FileData[] = [f0, f1];
+    const equivMax = assignEquivs(files, o);
+    discardConfusingLines(files, equivMax, o);
+    const ctxt = new MyersCtx();
+    ctxt.xvec = f0.undiscarded;
+    ctxt.yvec = f1.undiscarded;
+    ctxt.f0 = f0;
+    ctxt.f1 = f1;
+    const diags = f0.nondiscarded + f1.nondiscarded + 3;
+    ctxt.off = f1.nondiscarded + 1;
+    ctxt.fdiag = [];
+    ctxt.bdiag = [];
+    for (let i = 0; i < diags; i++) {
+      ctxt.fdiag.push(0);
+      ctxt.bdiag.push(0);
+    }
+    ctxt.heuristic = o.speedLargeFiles;
+    let tooExp = 1 << ((floorLog2(diags) >> 1) + 1);
+    if (tooExp < 4096) tooExp = 4096;
+    ctxt.tooExpensive = tooExp;
+    compareseq(0, f0.nondiscarded, 0, f1.nondiscarded, o.minimal, ctxt);
+    shiftBoundaries(files);
+    const script = o.style === "ed" ? buildReverseScript(files) : buildScript(files);
+    let changes = 0;
+    if (o.ignoreBlankLines || o.ignoreMatcher !== null) {
+      changes = 0;
+      for (const ch of script) {
+        if (changes !== 0) break;
+        const one: Change[] = [ch];
+        if (analyzeHunk(one, files, o).changes !== 0) changes = 1;
+      }
+    } else {
+      changes = script.length > 0 ? 1 : 0;
+    }
+    if (o.brief) {
+      if (changes !== 0) this.msg("Files " + this.q0(fi0) + " and " + this.q1(fi1) + " differ\n");
+    } else if (changes !== 0 || !o.noDiffMeansNoOutput) {
+      const pr = new Printer();
+      pr.setup(o, files, recursive);
+      pr.printScript(script);
+      this.out += pr.out;
+      this.err += pr.err;
+    }
+    if (!o.robust) {
+      for (let f = 0; f < 2; f++) {
+        const ff = f === 0 ? f0 : f1;
+        if (ff.missingNewline) {
+          const nm = o.labels.length > f ? o.labels[f] : shellQuote(ff.name);
+          this.err += this.prog + ": " + nm + ": No newline at end of file\n\n";
+          changes = 2;
+        }
+      }
+    }
+    return changes;
+  }
+}
+
+export fn runDiff(argv: string[], read: () => string, prog: string): Result {
+  const res = new Result();
+  gStdinReader = read;
+  gStdinData = "";
+  gStdinRead = false;
+  let opts: Opts;
+  let operands: string[] = [];
+  try {
+    const parsed = parseArgs(argv);
+    opts = parsed.opts;
+    operands = parsed.operands;
+  } catch (e) {
+    if (e.code === 3) res.err = prog + ": " + e.message + "\n";
+    else res.err = prog + ": " + e.message + "\n" + prog + ": Try '" + prog + " --help' for more information.\n";
+    res.code = 2;
+    return res;
+  }
+  if (opts.help) {
+    res.out = usageText();
+    return res;
+  }
+  if (opts.version) {
+    res.out = prog + " (spoke) 0.1.0\n";
+    return res;
+  }
+  opts.prog = prog;
+  try {
+    finalizeOpts(opts);
+  } catch (e) {
+    if (e.code === 3) res.err = prog + ": " + e.message + "\n";
+    else res.err = prog + ": " + e.message + "\n" + prog + ": Try '" + prog + " --help' for more information.\n";
+    res.code = 2;
+    return res;
+  }
+  const run = new DiffRun();
+  run.opts = opts;
+  run.prog = prog;
+  let exitStatus = 0;
+  if (opts.hasFromFile) {
+    if (opts.hasToFile) {
+      res.err = prog + ": --from-file and --to-file both specified\n";
+      res.code = 2;
+      return res;
+    }
+    for (const op of operands) {
+      const st = run.compareFiles("", "", opts.fromFile, op, true, 0);
+      if (exitStatus < st) exitStatus = st;
+    }
+  } else if (opts.hasToFile) {
+    for (const op of operands) {
+      const st = run.compareFiles("", "", op, opts.toFile, true, 0);
+      if (exitStatus < st) exitStatus = st;
+    }
+  } else {
+    if (operands.length !== 2) {
+      if (operands.length < 2) {
+        const last = argv.length > 0 ? argv[argv.length - 1] : prog;
+        res.err = prog + ": missing operand after '" + last + "'\n" + prog + ": Try '" + prog + " --help' for more information.\n";
+      } else {
+        res.err = prog + ": extra operand '" + operands[2] + "'\n" + prog + ": Try '" + prog + " --help' for more information.\n";
+      }
+      res.code = 2;
+      return res;
+    }
+    exitStatus = run.compareFiles("", "", operands[0], operands[1], true, 0);
+  }
+  res.out = run.out;
+  res.err = run.err;
+  res.code = exitStatus;
+  return res;
+}
