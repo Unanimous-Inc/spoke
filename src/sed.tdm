@@ -1625,7 +1625,7 @@ class Engine {
       fs.writeFile(name, "");
     } catch (e) {
       this.err += this.prog + ": couldn't open file " + name + ": " + pathErrText(e) + "\n";
-      this.exitStatus = 4;
+      if (this.exitStatus < 4) this.exitStatus = 4;
       return false;
     }
     this.wNames.push(name);
@@ -1664,7 +1664,7 @@ class Engine {
       fs.appendFile(name, chunk);
     } catch (e) {
       this.err += this.prog + ": couldn't write file " + name + ": " + pathErrText(e) + "\n";
-      this.exitStatus = 4;
+      if (this.exitStatus < 4) this.exitStatus = 4;
     }
   }
 
@@ -1727,7 +1727,7 @@ class Engine {
         const mr = this.commandMatches(cmd, pc, this.lineNumber, isLast, this.pat);
         if (mr.err !== "") {
           this.err += this.prog + ": " + mr.err + "\n";
-          this.exitStatus = 1;
+          if (this.exitStatus < 1) this.exitStatus = 1;
           this.quit = true;
           return;
         }
@@ -1745,7 +1745,7 @@ class Engine {
             const sr = this.substitute(spec, this.pat);
             if (sr.err !== "") {
               this.err += this.prog + ": " + sr.err + "\n";
-              this.exitStatus = 1;
+              if (this.exitStatus < 1) this.exitStatus = 1;
               this.quit = true;
               return;
             }
@@ -1988,28 +1988,112 @@ class Engine {
         st = fs.stat(name);
       } catch (e) {
         this.err += this.prog + ": can't read " + name + ": " + pathErrText(e) + "\n";
-        this.exitStatus = 2;
+        if (this.exitStatus < 2) this.exitStatus = 2;
         return null;
       }
       if (st.isDirectory) {
         this.err += this.prog + ": read error on " + name + ": Is a directory\n";
-        this.exitStatus = 4;
+        if (this.exitStatus < 4) this.exitStatus = 4;
         return null;
       }
       try {
         content = fs.readFile(name);
       } catch (e) {
         this.err += this.prog + ": can't read " + name + ": " + pathErrText(e) + "\n";
-        this.exitStatus = 2;
+        if (this.exitStatus < 2) this.exitStatus = 2;
         return null;
       }
     }
     return splitRecords(content, this.sep, name);
   }
 
+  editInPlace(): void {
+    let counter = 0;
+    for (const file of this.opts.files) {
+      if (this.quit) break;
+      let editPath = file;
+      if (this.opts.followSymlinks) {
+        try {
+          editPath = fs.realpath(file);
+        } catch (e) {
+          editPath = file;
+        }
+      }
+      let st: any = null;
+      try {
+        st = fs.stat(editPath);
+      } catch (e) {
+        this.err += this.prog + ": can't read " + file + ": " + pathErrText(e) + "\n";
+        if (this.exitStatus < 2) this.exitStatus = 2;
+        continue;
+      }
+      if (!st.isFile) {
+        this.err += this.prog + ": couldn't edit " + file + ": not a regular file\n";
+        if (this.exitStatus < 4) this.exitStatus = 4;
+        continue;
+      }
+      let content = "";
+      try {
+        content = fs.readFile(editPath);
+      } catch (e) {
+        this.err += this.prog + ": can't read " + file + ": " + pathErrText(e) + "\n";
+        if (this.exitStatus < 2) this.exitStatus = 2;
+        continue;
+      }
+      this.resetFileState();
+      this.sink = new Sink(this.sep);
+      const recs = splitRecords(content, this.sep, file);
+      this.runRecords(recs, true);
+      const outText = this.sink.text();
+      counter += 1;
+      const tempPath = editPath + ".spoke-sed-tmp-" + String(os.getpid()) + "-" + String(counter);
+      try {
+        fs.writeFile(tempPath, outText);
+      } catch (e) {
+        this.err += this.prog + ": couldn't open temporary file " + tempPath + ": " + pathErrText(e) + "\n";
+        if (this.exitStatus < 4) this.exitStatus = 4;
+        continue;
+      }
+      try {
+        fs.chmod(tempPath, st.mode & 4095);
+      } catch (e) {
+      }
+      let backupPath = "";
+      if (this.opts.suffix !== "") {
+        if (this.opts.suffix.indexOf("*") >= 0) backupPath = this.opts.suffix.replaceAll("*", editPath);
+        else backupPath = editPath + this.opts.suffix;
+      }
+      if (backupPath !== "") {
+        try {
+          fs.rename(editPath, backupPath);
+        } catch (e) {
+          this.err += this.prog + ": cannot rename " + editPath + " to " + backupPath + ": " + pathErrText(e) + "\n";
+          if (this.exitStatus < 4) this.exitStatus = 4;
+          try { fs.unlink(tempPath); } catch (e2) { }
+          continue;
+        }
+      }
+      try {
+        fs.rename(tempPath, editPath);
+      } catch (e) {
+        this.err += this.prog + ": cannot rename " + tempPath + " to " + editPath + ": " + pathErrText(e) + "\n";
+        if (this.exitStatus < 4) this.exitStatus = 4;
+        try { fs.unlink(tempPath); } catch (e2) { }
+        continue;
+      }
+    }
+  }
+
   run(read: () => string): Result {
     const res = new Result();
     if (!this.compileW()) {
+      res.err = this.err;
+      res.code = this.exitStatus;
+      return res;
+    }
+    if (this.opts.inPlace) {
+      this.editInPlace();
+      res.out = "";
       res.err = this.err;
       res.code = this.exitStatus;
       return res;
