@@ -2778,3 +2778,348 @@ class Interp {
     this.closeAllPipes();
   }
 }
+
+class Source {
+  isFile: boolean = false;
+  value: string = "";
+  constructor(isFile: boolean, value: string) {
+    this.isFile = isFile;
+    this.value = value;
+  }
+}
+
+// escapeProcess handles the escape sequences in -v and -F arguments the way
+// gawk does: \t \n \r \f \v \a \b \\ \" \/ \xHH \ddd, and any other \c is c.
+fn escapeProcess(s: string): string {
+  let out = "";
+  let i = 0;
+  const n = s.length;
+  while (i < n) {
+    const ch = s.substring(i, i + 1);
+    if (ch !== "\\") {
+      out += ch;
+      i += 1;
+      continue;
+    }
+    i += 1;
+    if (i >= n) {
+      out += "\\";
+      break;
+    }
+    const c = s.charCodeAt(i);
+    if (c === 110) { out += "\n"; i += 1; }
+    else if (c === 116) { out += "\t"; i += 1; }
+    else if (c === 114) { out += "\r"; i += 1; }
+    else if (c === 102) { out += "\f"; i += 1; }
+    else if (c === 118) { out += "\v"; i += 1; }
+    else if (c === 97) { out += "\u0007"; i += 1; }
+    else if (c === 98) { out += "\b"; i += 1; }
+    else if (c === 92) { out += "\\"; i += 1; }
+    else if (c === 34) { out += "\""; i += 1; }
+    else if (c === 47) { out += "/"; i += 1; }
+    else if (c === 120) {
+      let j = i + 1;
+      let v = 0;
+      let cnt = 0;
+      while (j < n && cnt < 2) {
+        const h = hexDigit(s.charCodeAt(j));
+        if (h < 0) break;
+        v = v * 16 + h;
+        j += 1;
+        cnt += 1;
+      }
+      if (cnt === 0) {
+        out += "x";
+        i += 1;
+      } else {
+        out += String.fromCharCode(v);
+        i = j;
+      }
+    }
+    else if (c >= 48 && c <= 55) {
+      let j = i;
+      let v = 0;
+      let cnt = 0;
+      while (j < n && cnt < 3 && s.charCodeAt(j) >= 48 && s.charCodeAt(j) <= 55) {
+        v = v * 8 + (s.charCodeAt(j) - 48);
+        j += 1;
+        cnt += 1;
+      }
+      out += String.fromCharCode(v & 255);
+      i = j;
+    }
+    else {
+      out += s.substring(i, i + 1);
+      i += 1;
+    }
+  }
+  return out;
+}
+
+export fn usageText(): string {
+  return "Usage: awk [POSIX or GNU style options] -f progfile [--] file ...\n" +
+    "Usage: awk [POSIX or GNU style options] [--] 'program' file ...\n\n" +
+    "POSIX options:\t\tGNU long options:\n" +
+    "\t-f progfile\t\t--file=progfile\n" +
+    "\t-F fs\t\t\t--field-separator=fs\n" +
+    "\t-v var=val\t\t--assign=var=val\n" +
+    "Short options:\t\tGNU long options:\n" +
+    "\t-e 'program-text'\t--source='program-text'\n" +
+    "\t-E file\t\t\t--exec=file\n" +
+    "\t-h\t\t\t--help\n" +
+    "\t-V\t\t\t--version\n" +
+    "\t-c\t\t\t--traditional\n" +
+    "\t-P\t\t\t--posix\n";
+}
+
+export fn runAwk(argv: string[], read: () => string, prog: string): Result {
+  const res = new Result();
+  const sources: Source[] = [];
+  const assigns: string[] = [];
+  const files: string[] = [];
+  let haveSource = false;
+  let fsOpt = "";
+  let hasFS = false;
+  let help = false;
+  let version = false;
+  let i = 0;
+  const n = argv.length;
+  let endOpts = false;
+  while (i < n) {
+    const a = argv[i];
+    if (endOpts) break;
+    if (a === "--") {
+      i += 1;
+      break;
+    }
+    if (a.length < 2 || a.substring(0, 1) !== "-") break;
+    if (a.substring(0, 2) === "--") {
+      let name = a.substring(2);
+      let val = "";
+      let hasVal = false;
+      const eq = name.indexOf("=");
+      if (eq >= 0) {
+        val = name.substring(eq + 1);
+        hasVal = true;
+        name = name.substring(0, eq);
+      }
+      if (name === "file" || name === "source" || name === "exec" || name === "field-separator" || name === "assign" || name === "include" || name === "load") {
+        if (!hasVal) {
+          if (i + 1 >= n) {
+            res.err = prog + ": option '--" + name + "' requires an argument\n";
+            res.code = 1;
+            return res;
+          }
+          i += 1;
+          val = argv[i];
+        }
+        if (name === "file") {
+          sources.push(new Source(true, val));
+          haveSource = true;
+        } else if (name === "source") {
+          sources.push(new Source(false, val));
+          haveSource = true;
+        } else if (name === "exec") {
+          sources.push(new Source(true, val));
+          haveSource = true;
+          endOpts = true;
+        } else if (name === "field-separator") {
+          fsOpt = val;
+          hasFS = true;
+        } else if (name === "assign") {
+          assigns.push(val);
+        }
+        i += 1;
+        continue;
+      }
+      if (name === "version") {
+        version = true;
+        i += 1;
+        continue;
+      }
+      if (name === "help") {
+        help = true;
+        i += 1;
+        continue;
+      }
+      if (name === "posix" || name === "traditional" || name === "compat" || name === "characters-as-bytes" || name === "sandbox" || name === "lint" || name === "lint-old" || name === "non-decimal-data" || name === "optimize" || name === "no-optimize" || name === "re-interval" || name === "use-lc-numeric" || name === "bignum" || name === "no-bignum" || name === "copyright" || name === "gen-pot" || name === "nostalgia" || name === "profile" || name === "pretty-print" || name === "debug" || name === "dump-variables") {
+        i += 1;
+        continue;
+      }
+      if (name === "csv" || name === "json") {
+        res.err = prog + ": option `--" + name + "' is not supported by spoke\n";
+        res.code = 1;
+        return res;
+      }
+      res.err = prog + ": unrecognized option '--" + name + "'\n" + usageText();
+      res.code = 1;
+      return res;
+    }
+    let j = 1;
+    while (j < a.length) {
+      const c = a.substring(j, j + 1);
+      if (c === "F" || c === "v" || c === "f" || c === "e" || c === "W" || c === "i" || c === "l" || c === "E") {
+        let val = "";
+        if (j + 1 < a.length) {
+          val = a.substring(j + 1);
+        } else {
+          if (i + 1 >= n) {
+            res.err = prog + ": option requires an argument -- " + c + "\n" + usageText();
+            res.code = 1;
+            return res;
+          }
+          i += 1;
+          val = argv[i];
+        }
+        j = a.length;
+        if (c === "F") {
+          fsOpt = val;
+          hasFS = true;
+        } else if (c === "v") {
+          assigns.push(val);
+        } else if (c === "f") {
+          sources.push(new Source(true, val));
+          haveSource = true;
+        } else if (c === "e") {
+          sources.push(new Source(false, val));
+          haveSource = true;
+        } else if (c === "E") {
+          sources.push(new Source(true, val));
+          haveSource = true;
+          endOpts = true;
+        } else if (c === "W") {
+          if (val === "version") version = true;
+        }
+        continue;
+      }
+      if (c === "h") {
+        help = true;
+        j += 1;
+        continue;
+      }
+      if (c === "V") {
+        version = true;
+        j += 1;
+        continue;
+      }
+      if (c === "b" || c === "c" || c === "C" || c === "g" || c === "I" || c === "n" || c === "N" || c === "O" || c === "P" || c === "r" || c === "S" || c === "s" || c === "t" || c === "M") {
+        j += 1;
+        continue;
+      }
+      if (c === "k") {
+        res.err = prog + ": option `-k' (CSV mode) is not supported by spoke\n";
+        res.code = 1;
+        return res;
+      }
+      if (c === "d" || c === "D" || c === "p" || c === "o" || c === "L") {
+        j = a.length;
+        continue;
+      }
+      res.err = prog + ": invalid option -- '" + c + "'\n" + usageText();
+      res.code = 1;
+      return res;
+    }
+    i += 1;
+  }
+  if (help) {
+    res.out = usageText();
+    return res;
+  }
+  if (version) {
+    res.out = prog + " (spoke) 0.1.0\n";
+    return res;
+  }
+  if (!haveSource) {
+    if (i >= n) {
+      res.err = usageText();
+      res.code = 1;
+      return res;
+    }
+    sources.push(new Source(false, argv[i]));
+    i += 1;
+  }
+  while (i < n) {
+    files.push(argv[i]);
+    i += 1;
+  }
+  let program = "";
+  let stdinUsed = false;
+  for (const src of sources) {
+    let text = src.value;
+    if (src.isFile) {
+      try {
+        if (src.value === "-") {
+          if (!stdinUsed) {
+            stdinUsed = true;
+            text = read();
+          } else {
+            text = "";
+          }
+        } else {
+          text = fs.readFile(src.value);
+        }
+      } catch (e) {
+        res.err = prog + ": fatal: cannot open source file `" + src.value + "' for reading: " + pathErrText(e) + "\n";
+        res.code = 2;
+        return res;
+      }
+    }
+    if (program.length > 0) program += "\n";
+    program += text;
+  }
+  let parsed: Program;
+  try {
+    const p = new Parser(program);
+    parsed = p.parseProgram();
+    validateProgram(parsed);
+  } catch (e) {
+    res.err = prog + ": " + e.message + "\n";
+    res.code = 1;
+    return res;
+  }
+  const preVars: string[] = [];
+  const preVals: string[] = [];
+  for (const as of assigns) {
+    const eq = as.indexOf("=");
+    if (eq < 0) {
+      res.err = prog + ": `" + as + "' argument to `-v' not in `var=value' form\n" + usageText();
+      res.code = 1;
+      return res;
+    }
+    const name = as.substring(0, eq);
+    if (!isValidVarName(name)) {
+      res.err = prog + ": fatal: `" + name + "' is not a legal variable name\n";
+      res.code = 2;
+      return res;
+    }
+    preVars.push(name);
+    preVals.push(escapeProcess(as.substring(eq + 1)));
+  }
+  const interp = new Interp(parsed, read);
+  interp.initVars();
+  const argvArr = interp.getArr("ARGV");
+  argvArr.map["0"] = strVal(prog);
+  for (let k = 0; k < files.length; k++) {
+    const key = String(k + 1);
+    argvArr.map[key] = inputVal(files[k]);
+    argvArr.count += 1;
+    argvArr.order.push(key);
+  }
+  interp.setVar("ARGC", numVal(files.length + 1));
+  if (hasFS) interp.setVar("FS", strVal(escapeProcess(fsOpt)));
+  for (let k = 0; k < preVars.length; k++) interp.setVar(preVars[k], inputVal(preVals[k]));
+  try {
+    interp.run();
+  } catch (e) {
+    res.err = prog + ": fatal: " + e.message + "\n";
+    res.code = 2;
+    res.out = interp.finalOut();
+    return res;
+  }
+  res.out = interp.finalOut();
+  res.err = interp.errText();
+  let ec = interp.exitCode;
+  ec = ((ec % 256) + 256) % 256;
+  res.code = ec;
+  return res;
+}
