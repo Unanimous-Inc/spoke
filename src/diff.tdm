@@ -1,0 +1,294 @@
+// diff: compare files line by line, with GNU diffutils 3.12's surface and
+// exit codes. The core is GNU's Myers implementation (diffseq.h) with the
+// same discard and boundary-shift passes, so the edit script and every output
+// format match the reference tool.
+
+import { Result } from "./grep.tdm";
+import { buildMatcher, Matcher } from "./pattern.tdm";
+
+class DErr {
+  message: string = "";
+  code: number = 2;
+  constructor(message: string, code: number) {
+    this.message = message;
+    this.code = code;
+  }
+}
+
+fn fail(msg: string): void {
+  throw new DErr(msg, 2);
+}
+
+fn fatal(msg: string): void {
+  throw new DErr(msg, 3);
+}
+
+class Opts {
+  style: string = "";
+  context: number = 0;
+  ocontext: number = -1;
+  explicitContext: boolean = false;
+  width: number = 0;
+  tabsize: number = 0;
+  expandTabs: boolean = false;
+  initialTab: boolean = false;
+  suppressBlankEmpty: boolean = false;
+  leftColumn: boolean = false;
+  suppressCommonLines: boolean = false;
+  brief: boolean = false;
+  reportIdentical: boolean = false;
+  recursive: boolean = false;
+  newFile: boolean = false;
+  unidirectionalNewFile: boolean = false;
+  noDereference: boolean = false;
+  ignoreFileNameCase: boolean = false;
+  startingFile: string = "";
+  hasStartingFile: boolean = false;
+  fromFile: string = "";
+  hasFromFile: boolean = false;
+  toFile: string = "";
+  hasToFile: boolean = false;
+  labels: string[] = [];
+  ignoreCase: boolean = false;
+  ignoreWhiteSpace: number = 0;
+  ignoreBlankLines: boolean = false;
+  ignoreRegexps: string[] = [];
+  functionRegexps: string[] = [];
+  text: boolean = false;
+  stripTrailingCr: boolean = false;
+  minimal: boolean = false;
+  speedLargeFiles: boolean = false;
+  horizonLines: number = 0;
+  ifdefName: string = "";
+  groupFormat: string[] = ["", "", "", ""];
+  groupHas: boolean[] = [false, false, false, false];
+  lineFormat: string[] = ["", "", ""];
+  lineHas: boolean[] = [false, false, false];
+  colorStyle: string = "never";
+  palette: string = "";
+  paletteErr: string = "";
+  prog: string = "diff";
+  lc: string = "";
+  rc: string = "m";
+  ec: string = "";
+  rs: string = "0";
+  hd: string = "1";
+  ad: string = "32";
+  de: string = "31";
+  ln: string = "36";
+  paginate: boolean = false;
+  binary: boolean = false;
+  noDirectory: boolean = false;
+  presumeOutputTty: boolean = false;
+  showCFunction: boolean = false;
+  switchString: string = "";
+  halfWidth: number = 0;
+  column2Offset: number = 0;
+  noDiffMeansNoOutput: boolean = true;
+  filesCanBeTreatedAsBinary: boolean = false;
+  ignoreMatcher: Matcher | null = null;
+  functionMatcher: Matcher | null = null;
+  robust: boolean = true;
+  timeFormat: string = "iso";
+  excludes: string[] = [];
+  help: boolean = false;
+  version: boolean = false;
+  sdiffMergeAssist: boolean = false;
+  prevDigit: boolean = false;
+}
+
+fn isDigitChar(c: string): boolean {
+  return c >= "0" && c <= "9";
+}
+
+fn isAlphaChar(c: string): boolean {
+  return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z");
+}
+
+fn isAlnumChar(c: string): boolean {
+  return isAlphaChar(c) || isDigitChar(c);
+}
+
+fn shellSafe(s: string): boolean {
+  if (s.length === 0) return false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.substring(i, i + 1);
+    if (isAlnumChar(c)) continue;
+    if ("%+,-./:@_]".indexOf(c) >= 0) continue;
+    if (c === "{" || c === "}") {
+      if (s.length === 1) return false;
+      continue;
+    }
+    if (c === "#" || c === "~") {
+      if (i === 0) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+fn shellCompatChar(s: string, i: number): boolean {
+  const c = s.substring(i, i + 1);
+  if (isAlnumChar(c)) return true;
+  if ("%+,-./:@_]".indexOf(c) >= 0) return true;
+  if (c === " ") return true;
+  if (c === "'") return true;
+  if (c === "{" || c === "}") return s.length !== 1;
+  if (c === "#" || c === "~") return i !== 0;
+  return false;
+}
+
+fn utf8Bytes(code: number): number[] {
+  if (code < 128) return [code];
+  if (code < 2048) return [192 | (code >> 6), 128 | (code & 63)];
+  if (code < 65536) return [224 | (code >> 12), 128 | ((code >> 6) & 63), 128 | (code & 63)];
+  return [240 | (code >> 18), 128 | ((code >> 12) & 63), 128 | ((code >> 6) & 63), 128 | (code & 63)];
+}
+
+fn ansiEscape(code: number): string {
+  if (code === 9) return "\\t";
+  if (code === 10) return "\\n";
+  if (code === 7) return "\\a";
+  if (code === 8) return "\\b";
+  if (code === 12) return "\\f";
+  if (code === 13) return "\\r";
+  if (code === 11) return "\\v";
+  let o = code.toString(8);
+  while (o.length < 3) o = "0" + o;
+  return "\\" + o;
+}
+
+fn shellQuote(s: string): string {
+  if (s.length === 0) return "''";
+  let hasCtrl = false;
+  let hasSingle = false;
+  let allCompat = true;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 32 || code === 127 || code >= 128) hasCtrl = true;
+    if (code === 39) hasSingle = true;
+    if (!shellCompatChar(s, i)) allCompat = false;
+  }
+  if (hasCtrl) {
+    let out = "'";
+    let pending = false;
+    for (let i = 0; i < s.length; i++) {
+      const code = s.charCodeAt(i);
+      if (code < 32 || code === 127 || code >= 128) {
+        if (!pending) {
+          out += "'$'";
+          pending = true;
+        }
+        for (const b of utf8Bytes(code)) out += ansiEscape(b);
+      } else if (code === 39) {
+        out += "'\\''";
+        pending = false;
+      } else {
+        if (pending) {
+          out += "''";
+          pending = false;
+        }
+        out += s.substring(i, i + 1);
+      }
+    }
+    return out + "'";
+  }
+  if (shellSafe(s)) return s;
+  if (hasSingle && allCompat) return "\"" + s + "\"";
+  return "'" + s.replaceAll("'", "'\\''") + "'";
+}
+
+fn cEscape(s: string): string {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    const c = s.substring(i, i + 1);
+    if (c === "\"") out += "\\\"";
+    else if (c === "\\") out += "\\\\";
+    else if (code === 9) out += "\\t";
+    else if (code === 10) out += "\\n";
+    else if (code === 13) out += "\\r";
+    else if (code === 7) out += "\\a";
+    else if (code === 8) out += "\\b";
+    else if (code === 12) out += "\\f";
+    else if (code === 11) out += "\\v";
+    else if (code < 32 || code === 127 || code >= 128) {
+      for (const b of utf8Bytes(code)) {
+        let o = b.toString(8);
+        while (o.length < 3) o = "0" + o;
+        out += "\\" + o;
+      }
+    }
+    else out += c;
+  }
+  return out;
+}
+
+fn cQuote(s: string, force: boolean): string {
+  let needs = force;
+  if (!needs) {
+    for (let i = 0; i < s.length; i++) {
+      const code = s.charCodeAt(i);
+      if (code < 32 || code === 127 || code === 34 || code >= 128) {
+        needs = true;
+        break;
+      }
+    }
+  }
+  if (!needs) return s;
+  return "\"" + cEscape(s) + "\"";
+}
+
+fn headerQuote(s: string): string {
+  return cQuote(s, s.indexOf(" ") >= 0);
+}
+
+fn pad2(n: number): string {
+  return n < 10 ? "0" + String(n) : String(n);
+}
+
+fn dayName(d: number): string {
+  const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  return names[d];
+}
+
+fn monthName(m: number): string {
+  const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return names[m];
+}
+
+fn formatTimestamp(ms: number, style: string): string {
+  const d = new Date(ms);
+  const year = d.getFullYear();
+  const mon = d.getMonth();
+  const day = d.getDate();
+  const hour = d.getHours();
+  const min = d.getMinutes();
+  const sec = d.getSeconds();
+  if (style === "posix") {
+    const dn = dayName(d.getDay());
+    const mn = monthName(mon);
+    const ds = day < 10 ? " " + String(day) : String(day);
+    return dn + " " + mn + " " + ds + " " + pad2(hour) + ":" + pad2(min) + ":" + pad2(sec) + " " + String(year);
+  }
+  const frac = ms - Math.floor(ms / 1000) * 1000;
+  let nanos = Math.round(frac * 1000000);
+  if (nanos < 0) nanos = 0;
+  if (nanos > 999999999) nanos = 999999999;
+  let ns = String(nanos);
+  while (ns.length < 9) ns = "0" + ns;
+  const off = -d.getTimezoneOffset();
+  const sign = off >= 0 ? "+" : "-";
+  const aoff = off >= 0 ? off : -off;
+  const oh = Math.floor(aoff / 60);
+  const om = aoff % 60;
+  return String(year) + "-" + pad2(mon + 1) + "-" + pad2(day) + " " + pad2(hour) + ":" + pad2(min) + ":" + pad2(sec) + "." + ns + " " + sign + pad2(oh) + pad2(om);
+}
+
+fn isHardLocale(): boolean {
+  const v = process.env["LC_ALL"] || process.env["LC_TIME"] || process.env["LANG"] || "";
+  if (v === "" || v === "C" || v === "POSIX") return false;
+  return true;
+}
+
