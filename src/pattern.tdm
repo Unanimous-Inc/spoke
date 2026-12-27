@@ -6,22 +6,61 @@
 // literal path even when -F was not given, which is the "literal fast path"
 // the speed story rests on.
 
-// posixClass rewrites the POSIX bracket classes into ranges a JS-style engine
-// reads: [[:digit:]] -> [0-9], inside the surrounding bracket expression.
-fn posixClasses(src: string): string {
-  return src
-    .replaceAll("[[:digit:]]", "[0-9]")
-    .replaceAll("[[:alpha:]]", "[A-Za-z]")
-    .replaceAll("[[:alnum:]]", "[0-9A-Za-z]")
-    .replaceAll("[[:upper:]]", "[A-Z]")
-    .replaceAll("[[:lower:]]", "[a-z]")
-    .replaceAll("[[:space:]]", "[ \\t\\r\\n\\f\\v]")
-    .replaceAll("[[:blank:]]", "[ \\t]")
-    .replaceAll("[[:xdigit:]]", "[0-9A-Fa-f]")
-    .replaceAll("[[:punct:]]", "[!-/:-@\\[-`{-~]")
-    .replaceAll("[[:cntrl:]]", "[\\x00-\\x1f\\x7f]")
-    .replaceAll("[[:print:]]", "[ -~]")
-    .replaceAll("[[:graph:]]", "[!-~]");
+// posixClasses rewrites the POSIX bracket classes into ranges a JS-style
+// engine reads: [[:digit:]] -> [0-9], inside the surrounding bracket
+// expression, including several classes in one bracket.
+fn classRange(name: string): string {
+  if (name === "digit") return "0-9";
+  if (name === "alpha") return "A-Za-z";
+  if (name === "alnum") return "0-9A-Za-z";
+  if (name === "upper") return "A-Z";
+  if (name === "lower") return "a-z";
+  if (name === "space") return " \t\r\n\f\v";
+  if (name === "blank") return " \t";
+  if (name === "xdigit") return "0-9A-Fa-f";
+  if (name === "punct") return "!-/:-@\\[-`{-~";
+  if (name === "cntrl") return "\\x00-\\x1f\\x7f";
+  if (name === "print") return " -~";
+  if (name === "graph") return "!-~";
+  return "";
+}
+
+export fn posixClasses(src: string): string {
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const c = src.substring(i, i + 1);
+    if (c === "[") {
+      let j = i + 1;
+      let inner = "";
+      if (j < src.length && src.substring(j, j + 1) === "^") { inner += "^"; j += 1; }
+      let first = true;
+      let closed = false;
+      while (j < src.length) {
+        const d = src.substring(j, j + 1);
+        if (d === "[" && j + 1 < src.length && src.substring(j + 1, j + 2) === ":") {
+          const end = src.indexOf(":]", j + 2);
+          if (end >= 0) {
+            const name = src.substring(j + 2, end);
+            const repl = classRange(name);
+            if (repl !== "") { inner += repl; j = end + 2; first = false; continue; }
+          }
+        }
+        if (d === "]" && !first) { closed = true; j += 1; break; }
+        inner += d;
+        first = false;
+        j += 1;
+      }
+      if (closed) {
+        out += "[" + inner + "]";
+        i = j;
+        continue;
+      }
+    }
+    out += c;
+    i += 1;
+  }
+  return out;
 }
 
 // breToERE rewrites a POSIX basic regular expression into the extended syntax

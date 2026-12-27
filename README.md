@@ -62,7 +62,24 @@ holds 40 differential cases.
 bytes and exit status 1 on unreadable destinations. `tests/compat-tee.tdm`
 holds 20 differential cases.
 
-All eleven applets are now in the tree, covered by GNU differential suites.
+`sed` has landed as the first tier-2 applet: the GNU option surface `-n -e -f
+-i[SUFFIX] -E -r -s -z -l N -u --posix --sandbox --follow-symlinks --help
+--version`, GNU script parsing (addresses `N`, `$`, `/re/`, `\cREc`, `first~step`,
+ranges `addr1,addr2` with `+N`, `~N`, `$` and `0,/re/`, negation, blocks,
+labels, `#n`), and the commands `s y d D p P n N q Q = l z F a i c r R w W b t T
+: h H g G x`. Substitution covers BRE and ERE, backreferences, `g p i I m M
+nth w`, the GNU escapes (`\n \t \r \f \v \a \xHH \oOOO \dNNN \cX`), case
+conversion (`\u \l \U \L \E`), the empty-match rule and empty-regex reuse.
+`-i` writes a temporary file and renames it, keeps the mode, handles `*` in the
+backup suffix, and follows symlinks only with `--follow-symlinks`; `-s` resets
+line numbers, ranges, hold space and `R` positions per file; `-z` reads
+NUL-delimited records. `tests/compat-sed.tdm` runs GNU sed 4.10 and spoke's
+`sed` on identical bytes in separate directories and requires identical stdout,
+exit status and edited files: 643 cases including in-place edits, backups,
+symlinks, directories, missing files, compile errors and the `l` byte escapes.
+
+All eleven earlier applets are now in the tree, covered by GNU differential
+suites; `sed` is the first tier-2 applet.
 
 ## Layout
 
@@ -90,6 +107,8 @@ src/xargs.tdm      the command-line builder
 tests/compat-xargs.tdm the GNU differential suite for xargs
 src/tee.tdm        the input copier
 tests/compat-tee.tdm the GNU differential suite for tee
+src/sed.tdm        the stream editor
+tests/compat-sed.tdm the GNU differential suite for sed
 tests/pattern.tdm  the pattern engine on its own
 bench/bench.sh     grep against GNU grep on the same bytes, load-gated, ABBA medians
 bench/mkcorpus.py  the deterministic corpus the bench reads
@@ -154,6 +173,12 @@ join once (`grep`) or append into a local string (`cut`), and `cut` copies the
 selected spans of a line in one pass and stops scanning fields at the last
 requested one.
 
+`sed` was added after that table was measured. On the same 104,857,872-byte
+corpus at load average 22 to 25 (other work on the box), five runs gave medians
+of 3.9 s for `sed 's/the/THE/g'` and 3.6 s for `sed -n '1,5p'`; the same
+commands used 2.3 s and 2.1 s of user CPU, so those wall times are contention
+and are not a verdict against the two-second bar. Re-measure on a quiet box.
+
 ## Known differences
 
 - `--no-ignore` is the default flipped: spoke skips `.git`, `node_modules` and
@@ -163,6 +188,11 @@ requested one.
 - `spoke` reads a file whole into a string, so a match for a very large file
   costs memory in proportion to the file. GNU streams. The throughput table
   above shows what that costs.
+- `sed` rejects the GNU `e` substitution flag and the `e` and `v` commands
+  (`--sandbox` is enforced for `e`/`r`/`w`), does not recognise `--debug`,
+  accepts `--posix` and `-u` without changing behaviour, and does not
+  reproduce GNU's lazy-read quirk where `sed -n '$p' file dir` exits 0 after
+  peeking at a directory.
 
 ## Installing the tool names
 

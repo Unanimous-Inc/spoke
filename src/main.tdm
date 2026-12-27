@@ -12,6 +12,7 @@ import { runSort } from "./sort.tdm";
 import { runFind } from "./find.tdm";
 import { runXargs } from "./xargs.tdm";
 import { runTee } from "./tee.tdm";
+import { runSed } from "./sed.tdm";
 
 fn basename(p: string): string {
   const i = p.lastIndexOf("/");
@@ -49,7 +50,8 @@ const applets: Applet[] = [
   new Applet("sort", "sort lines of text files"),
   new Applet("find", "search for files in a directory hierarchy"),
   new Applet("xargs", "build and execute command lines from standard input"),
-  new Applet("tee", "read from standard input and write to standard output and files"), ];
+  new Applet("tee", "read from standard input and write to standard output and files"),
+  new Applet("sed", "stream editor for filtering and transforming text"), ];
 
 fn findApplet(name: string): Applet | null {
   for (const a of applets) if (a.name === name) return a;
@@ -68,6 +70,7 @@ fn runApplet(name: string, args: string[], stdin: () => string): Result {
   if (name === "find") return runFind(args, stdin, name);
   if (name === "xargs") return runXargs(args, stdin, name);
   if (name === "tee") return runTee(args, stdin, name);
+  if (name === "sed") return runSed(args, stdin, name);
   const r = new Result();
   r.err = name + ": no such applet\n";
   r.code = 127;
