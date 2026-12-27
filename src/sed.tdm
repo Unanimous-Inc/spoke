@@ -230,6 +230,38 @@ fn escapeLiteral(c: string): string {
   return c;
 }
 
+fn utf8Bytes(s: string): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 128) {
+      out.push(c);
+    } else if (c < 2048) {
+      out.push(192 | (c >> 6));
+      out.push(128 | (c & 63));
+    } else if (c >= 55296 && c <= 56319 && i + 1 < s.length) {
+      const lo = s.charCodeAt(i + 1);
+      if (lo >= 56320 && lo <= 57343) {
+        const cp = 65536 + ((c - 55296) << 10) + (lo - 56320);
+        out.push(240 | (cp >> 18));
+        out.push(128 | ((cp >> 12) & 63));
+        out.push(128 | ((cp >> 6) & 63));
+        out.push(128 | (cp & 63));
+        i += 1;
+      } else {
+        out.push(239);
+        out.push(191);
+        out.push(189);
+      }
+    } else {
+      out.push(224 | (c >> 12));
+      out.push(128 | ((c >> 6) & 63));
+      out.push(128 | (c & 63));
+    }
+  }
+  return out;
+}
+
 fn hasRegexMeta(expr: string): boolean {
   for (let i = 0; i < expr.length; i++) {
     if (isRegexMeta(expr.substring(i, i + 1))) return true;
@@ -1574,8 +1606,9 @@ class Engine {
 
   escapeL(pat: string, width: number): string {
     let tokens: string[] = [];
-    for (let i = 0; i < pat.length; i++) {
-      const code = pat.charCodeAt(i);
+    const bytes = utf8Bytes(pat);
+    for (let i = 0; i < bytes.length; i++) {
+      const code = bytes[i];
       if (code === 7) tokens.push("\\a");
       else if (code === 8) tokens.push("\\b");
       else if (code === 9) tokens.push("\\t");
@@ -1584,7 +1617,7 @@ class Engine {
       else if (code === 12) tokens.push("\\f");
       else if (code === 13) tokens.push("\\r");
       else if (code === 92) tokens.push("\\\\");
-      else if (code >= 32 && code <= 126) tokens.push(pat.substring(i, i + 1));
+      else if (code >= 32 && code <= 126) tokens.push(String.fromCharCode(code));
       else {
         let oct = "";
         let v = code & 255;
