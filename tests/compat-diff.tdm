@@ -1,0 +1,785 @@
+// The differential suite for diff: every case runs real GNU diff 3.12 and
+// spoke's diff on the same bytes and requires identical stdout, stderr and
+// exit status. Cases marked knownDiff document behaviour that intentionally
+// differs and are reported without failing the run.
+//
+//   tandem run tests/compat-diff.tdm
+
+import { runDiff } from "../src/diff.tdm";
+
+class Fixture {
+  path: string;
+  content: string;
+  kind: string;
+  constructor(path: string, content: string, kind: string) {
+    this.path = path;
+    this.content = content;
+    this.kind = kind;
+  }
+}
+
+class Case {
+  name: string;
+  args: string[];
+  stdin: string = "";
+  fixtures: Fixture[] = [];
+  codeOnly: boolean = false;
+  known: boolean = false;
+  constructor(name: string, args: string[]) {
+    this.name = name;
+    this.args = args;
+  }
+  withStdin(s: string): Case { this.stdin = s; return this; }
+  withFile(name: string, content: string): Case {
+    this.fixtures.push(new Fixture(name, content, "file"));
+    return this;
+  }
+  withDir(name: string): Case {
+    this.fixtures.push(new Fixture(name, "", "dir"));
+    return this;
+  }
+  withLink(name: string, target: string): Case {
+    this.fixtures.push(new Fixture(name, target, "link"));
+    return this;
+  }
+  onlyCode(): Case { this.codeOnly = true; return this; }
+  knownDiff(): Case { this.known = true; return this; }
+}
+
+fn cases(): Case[] {
+  const cs: Case[] = [];
+  const add = (name: string, args: string[]): Case => {
+    const c = new Case(name, args);
+    cs.push(c);
+    return c;
+  };
+  const A = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n";
+  const B = "a\nb\nX\nd\ne\nf\ng\nh\ni\nj\n";
+  const pair = (name: string, args: string[]): Case => {
+    return add(name, args).withFile("f1", A).withFile("f2", B);
+  };
+
+  pair("normal change", ["f1", "f2"]);
+  pair("normal unified", ["-u", "f1", "f2"]);
+  pair("normal context", ["-c", "f1", "f2"]);
+  pair("normal ed", ["-e", "f1", "f2"]);
+  pair("normal forward ed", ["-f", "f1", "f2"]);
+  pair("normal rcs", ["-n", "f1", "f2"]);
+  pair("normal sdiff", ["-y", "f1", "f2"]);
+  pair("normal brief", ["-q", "f1", "f2"]);
+  pair("normal report identical", ["-s", "f1", "f2"]);
+  pair("normal ifdef", ["-D", "FOO", "f1", "f2"]);
+  pair("normal default label", ["-L", "left", "-L", "right", "-u", "f1", "f2"]);
+  pair("normal long label", ["--label=one", "--label", "two", "-c", "f1", "f2"]);
+  pair("normal color always", ["--color=always", "-u", "f1", "f2"]);
+  pair("normal color never", ["--color=never", "-u", "f1", "f2"]);
+  pair("normal color auto", ["--color=auto", "-u", "f1", "f2"]);
+  pair("normal color normal", ["--color=always", "f1", "f2"]);
+  pair("normal color context", ["--color=always", "-c", "f1", "f2"]);
+  pair("normal color sdiff", ["--color=always", "-y", "f1", "f2"]);
+  pair("normal color palette", ["--color=always", "--palette=lc=<,rc=>,hd=1,ad=32,de=31,ln=36,rs=0", "-u", "f1", "f2"]);
+  pair("normal color palette escapes", ["--color=always", "--palette=lc=\\033[,rc=m,hd=1;4", "-u", "f1", "f2"]);
+  pair("normal color palette bad", ["--color=always", "--palette=bogus", "-u", "f1", "f2"]);
+  pair("normal color palette unknown", ["--color=always", "--palette=zz=1", "-u", "f1", "f2"]);
+  pair("normal presume tty", ["--color=auto", "---presume-output-tty", "-u", "f1", "f2"]);
+
+  add("identical normal", ["f1", "f1"]).withFile("f1", A);
+  add("identical unified", ["-u", "f1", "f1"]).withFile("f1", A);
+  add("identical sdiff", ["-y", "f1", "f1"]).withFile("f1", A);
+  add("identical report", ["-s", "f1", "f1"]).withFile("f1", A);
+  add("identical ifdef", ["-D", "X", "f1", "f1"]).withFile("f1", A);
+  add("identical brief", ["-q", "f1", "f1"]).withFile("f1", A);
+  add("identical two names", ["f1", "f2"]).withFile("f1", A).withFile("f2", A);
+  add("identical two names -s", ["-s", "f1", "f2"]).withFile("f1", A).withFile("f2", A);
+  add("identical two names -q", ["-q", "f1", "f2"]).withFile("f1", A).withFile("f2", A);
+  add("identical two names -y", ["-y", "f1", "f2"]).withFile("f1", A).withFile("f2", A);
+  add("identical two names -D", ["-D", "X", "f1", "f2"]).withFile("f1", A).withFile("f2", A);
+
+  add("empty both", ["e1", "e2"]).withFile("e1", "").withFile("e2", "");
+  add("empty vs content", ["e1", "f1"]).withFile("e1", "").withFile("f1", "a\nb\n");
+  add("empty vs content -u", ["-u", "e1", "f1"]).withFile("e1", "").withFile("f1", "a\nb\n");
+  add("empty vs content -c", ["-c", "e1", "f1"]).withFile("e1", "").withFile("f1", "a\nb\n");
+  add("empty vs content -e", ["-e", "e1", "f1"]).withFile("e1", "").withFile("f1", "a\nb\n");
+  add("empty vs content -f", ["-f", "e1", "f1"]).withFile("e1", "").withFile("f1", "a\nb\n");
+  add("empty vs content -n", ["-n", "e1", "f1"]).withFile("e1", "").withFile("f1", "a\nb\n");
+  add("empty vs content -y", ["-y", "e1", "f1"]).withFile("e1", "").withFile("f1", "a\nb\n");
+  add("empty vs content -D", ["-D", "X", "e1", "f1"]).withFile("e1", "").withFile("f1", "a\nb\n");
+  add("content vs empty", ["f1", "e1"]).withFile("e1", "").withFile("f1", "a\nb\n");
+  add("content vs empty -u", ["-u", "f1", "e1"]).withFile("e1", "").withFile("f1", "a\nb\n");
+  add("content vs empty -c", ["-c", "f1", "e1"]).withFile("e1", "").withFile("f1", "a\nb\n");
+  add("content vs empty -e", ["-e", "f1", "e1"]).withFile("e1", "").withFile("f1", "a\nb\n");
+  add("content vs empty -n", ["-n", "f1", "e1"]).withFile("e1", "").withFile("f1", "a\nb\n");
+  add("content vs empty -y", ["-y", "f1", "e1"]).withFile("e1", "").withFile("f1", "a\nb\n");
+
+  add("append line", ["f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "a\nb\nc\n");
+  add("append line -u", ["-u", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "a\nb\nc\n");
+  add("append line -c", ["-c", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "a\nb\nc\n");
+  add("append line -e", ["-e", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "a\nb\nc\n");
+  add("append line -f", ["-f", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "a\nb\nc\n");
+  add("append line -n", ["-n", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "a\nb\nc\n");
+  add("append line -y", ["-y", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "a\nb\nc\n");
+  add("append line -D", ["-D", "X", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "a\nb\nc\n");
+  add("prepend line", ["f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "z\na\nb\n");
+  add("prepend line -u", ["-u", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "z\na\nb\n");
+  add("prepend line -c", ["-c", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "z\na\nb\n");
+  add("prepend line -e", ["-e", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "z\na\nb\n");
+  add("prepend line -n", ["-n", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "z\na\nb\n");
+  add("prepend line -y", ["-y", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "z\na\nb\n");
+  add("delete first", ["f1", "f2"]).withFile("f1", "z\na\nb\n").withFile("f2", "a\nb\n");
+  add("delete first -u", ["-u", "f1", "f2"]).withFile("f1", "z\na\nb\n").withFile("f2", "a\nb\n");
+  add("delete first -c", ["-c", "f1", "f2"]).withFile("f1", "z\na\nb\n").withFile("f2", "a\nb\n");
+  add("delete first -e", ["-e", "f1", "f2"]).withFile("f1", "z\na\nb\n").withFile("f2", "a\nb\n");
+  add("delete first -n", ["-n", "f1", "f2"]).withFile("f1", "z\na\nb\n").withFile("f2", "a\nb\n");
+  add("delete first -y", ["-y", "f1", "f2"]).withFile("f1", "z\na\nb\n").withFile("f2", "a\nb\n");
+  add("delete all", ["f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "");
+  add("delete all -u", ["-u", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "");
+  add("delete all -c", ["-c", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "");
+  add("delete all -e", ["-e", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "");
+  add("delete all -f", ["-f", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "");
+  add("delete all -n", ["-n", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "");
+  add("delete all -y", ["-y", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "");
+  add("delete all -D", ["-D", "X", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "");
+
+  add("single line change", ["f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("single line change -u", ["-u", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("single line change -c", ["-c", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("single line change -e", ["-e", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("single line change -y", ["-y", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("single line change -D", ["-D", "X", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+
+  add("two hunks", ["f1", "f2"]).withFile("f1", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").withFile("f2", "1\nX\n3\n4\n5\n6\n7\n8\nY\n10\n");
+  add("two hunks -u", ["-u", "f1", "f2"]).withFile("f1", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").withFile("f2", "1\nX\n3\n4\n5\n6\n7\n8\nY\n10\n");
+  add("two hunks -U1", ["-U1", "f1", "f2"]).withFile("f1", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").withFile("f2", "1\nX\n3\n4\n5\n6\n7\n8\nY\n10\n");
+  add("two hunks -U0", ["-U0", "f1", "f2"]).withFile("f1", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").withFile("f2", "1\nX\n3\n4\n5\n6\n7\n8\nY\n10\n");
+  add("two hunks -C1", ["-C1", "f1", "f2"]).withFile("f1", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").withFile("f2", "1\nX\n3\n4\n5\n6\n7\n8\nY\n10\n");
+  add("two hunks -C0", ["-C0", "f1", "f2"]).withFile("f1", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").withFile("f2", "1\nX\n3\n4\n5\n6\n7\n8\nY\n10\n");
+  add("two hunks -e", ["-e", "f1", "f2"]).withFile("f1", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").withFile("f2", "1\nX\n3\n4\n5\n6\n7\n8\nY\n10\n");
+  add("two hunks -f", ["-f", "f1", "f2"]).withFile("f1", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").withFile("f2", "1\nX\n3\n4\n5\n6\n7\n8\nY\n10\n");
+  add("two hunks -n", ["-n", "f1", "f2"]).withFile("f1", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").withFile("f2", "1\nX\n3\n4\n5\n6\n7\n8\nY\n10\n");
+  add("two hunks -y", ["-y", "f1", "f2"]).withFile("f1", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").withFile("f2", "1\nX\n3\n4\n5\n6\n7\n8\nY\n10\n");
+  add("two hunks -D", ["-D", "X", "f1", "f2"]).withFile("f1", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").withFile("f2", "1\nX\n3\n4\n5\n6\n7\n8\nY\n10\n");
+  add("two hunks -c", ["-c", "f1", "f2"]).withFile("f1", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").withFile("f2", "1\nX\n3\n4\n5\n6\n7\n8\nY\n10\n");
+  add("two hunks context merge", ["-u", "f1", "f2"]).withFile("f1", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").withFile("f2", "1\nX\n3\n4\n5\n6\n7\nY\n9\n10\n");
+  add("two hunks context merge -U1", ["-U1", "f1", "f2"]).withFile("f1", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").withFile("f2", "1\nX\n3\n4\n5\n6\n7\nY\n9\n10\n");
+  add("two hunks context merge -C1", ["-C1", "f1", "f2"]).withFile("f1", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").withFile("f2", "1\nX\n3\n4\n5\n6\n7\nY\n9\n10\n");
+  add("two hunks context merge -e", ["-e", "f1", "f2"]).withFile("f1", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").withFile("f2", "1\nX\n3\n4\n5\n6\n7\nY\n9\n10\n");
+  add("two hunks context merge -D", ["-D", "X", "f1", "f2"]).withFile("f1", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").withFile("f2", "1\nX\n3\n4\n5\n6\n7\nY\n9\n10\n");
+
+  add("context option forms -U2", ["-U2", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms --unified=2", ["--unified=2", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms --unified", ["--unified", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -U 2", ["-U", "2", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -u -U1", ["-u", "-U1", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -U1 -u", ["-U1", "-u", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -2", ["-2", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -u -2", ["-u", "-2", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -2 -u", ["-2", "-u", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -c -1", ["-c", "-1", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -C 1", ["-C", "1", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms --context=1", ["--context=1", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms --context", ["--context", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -u -c conflict", ["-u", "-c", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -e -n conflict", ["-e", "-n", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -y -u conflict", ["-y", "-u", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -D A -D B conflict", ["-D", "A", "-D", "B", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -D A -D A ok", ["-D", "A", "-D", "A", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -S a -S b conflict", ["-S", "a", "-S", "b", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms --from-file conflict", ["--from-file=f1", "--from-file=f2", "f1"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms --from-file and --to-file", ["--from-file=f1", "--to-file=f2", "f1"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -W 0", ["-W", "0", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -W x", ["-W", "x", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -W 40 -W 50 conflict", ["-W", "40", "-W", "50", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -W 40 -W 40 ok", ["-W", "40", "-W", "40", "-y", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -U x", ["-U", "x", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -U -1", ["-U", "-1", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms --horizon-lines=-1", ["--horizon-lines=-1", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms --horizon-lines=2", ["--horizon-lines=2", "-u", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms --tabsize=0", ["--tabsize=0", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms --tabsize=4 -t", ["--tabsize=4", "-t", "f1", "f2"]).withFile("f1", "a\tb\n").withFile("f2", "a\tc\n");
+  add("context option forms --color=bogus", ["--color=bogus", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms --color", ["--color", "-u", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms --color=always --color=never", ["--color=always", "--color=never", "-u", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms -L x -L y -L z", ["-L", "x", "-L", "y", "-L", "z", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms --label", ["--label", "x", "-u", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("context option forms --label missing arg", ["--label"]).withFile("f1", A);
+  add("context option forms -L missing arg", ["-L"]).withFile("f1", A);
+  add("context option forms -U missing arg", ["-U"]).withFile("f1", A);
+  add("context option forms -x missing arg", ["-x"]).withFile("f1", A);
+  add("context option forms -X missing file", ["-X", "nosuch", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+
+  add("operand errors none", []);
+  add("operand errors one", ["f1"]).withFile("f1", A);
+  add("operand errors one after option", ["-u"]).withFile("f1", A);
+  add("operand errors three", ["f1", "f2", "f3"]).withFile("f1", A).withFile("f2", B).withFile("f3", A);
+  add("operand errors nonexistent first", ["nosuch", "f2"]).withFile("f2", B);
+  add("operand errors nonexistent second", ["f1", "nosuch"]).withFile("f1", A);
+  add("operand errors nonexistent both", ["nosuch1", "nosuch2"]);
+  add("operand errors nonexistent -q", ["-q", "nosuch", "f2"]).withFile("f2", B);
+  add("operand errors invalid short", ["-Q", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("operand errors invalid long", ["--bogus", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("operand errors ambiguous long", ["--co", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("operand errors ambiguous long 2", ["--ignore", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("operand errors long with arg not allowed", ["--brief=x", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("operand errors dash dash", ["--", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("operand errors dash file", ["-", "f1"]).withFile("f1", A).withStdin("x\n");
+  add("operand errors file dash", ["f1", "-"]).withFile("f1", A).withStdin("x\n");
+  add("operand errors dash dash", ["-", "-"]).withStdin("x\n");
+  add("operand errors dash dash -u", ["-u", "-", "-"]).withStdin("x\ny\n");
+  add("operand errors dash same content", ["-", "f1"]).withFile("f1", "x\n").withStdin("x\n");
+  add("operand errors dash same content -s", ["-s", "-", "f1"]).withFile("f1", "x\n").withStdin("x\n");
+  add("operand errors dash same content -u", ["-u", "-", "f1"]).withFile("f1", "x\n").withStdin("x\n");
+  add("operand errors dash dir", ["-", "d1"]).withDir("d1").withStdin("x\n");
+  add("operand errors dash dir -r", ["-r", "-", "d1"]).withDir("d1").withStdin("x\n");
+  add("operand errors file dir", ["f1", "d1"]).withFile("f1", A).withDir("d1").withFile("d1/f1", B);
+  add("operand errors dir file", ["d1", "f1"]).withFile("f1", A).withDir("d1").withFile("d1/f1", B);
+  add("operand errors dir file missing in dir", ["d1", "f1"]).withFile("f1", A).withDir("d1");
+  add("operand errors dir file -q", ["-q", "d1", "f1"]).withFile("f1", A).withDir("d1").withFile("d1/f1", B);
+  add("operand errors no directory", ["--no-directory", "d1", "f1"]).withFile("f1", A).withDir("d1").withFile("d1/f1", B);
+  add("operand errors hidden no directory", ["---no-directory", "d1", "f1"]).withFile("f1", A).withDir("d1").withFile("d1/f1", B);
+  add("operand errors -h noop", ["-h", "f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("operand errors --help code", ["--help"]).onlyCode();
+  add("operand errors --version code", ["--version"]).onlyCode();
+  add("operand errors -v code", ["-v"]).onlyCode();
+  add("operand errors --from-file", ["--from-file=f1", "f2", "f3"]).withFile("f1", A).withFile("f2", B).withFile("f3", A);
+  add("operand errors --to-file", ["--to-file=f1", "f2", "f3"]).withFile("f1", A).withFile("f2", B).withFile("f3", A);
+  add("operand errors --from-file no operands", ["--from-file=f1"]).withFile("f1", A);
+  add("operand errors --from-file missing file", ["--from-file=nosuch", "f2"]).withFile("f2", B);
+  add("operand errors --to-file missing file", ["--to-file=nosuch", "f2"]).withFile("f2", B);
+  add("operand errors --from-file -u", ["-u", "--from-file=f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("operand errors --to-file -u", ["-u", "--to-file=f1", "f2"]).withFile("f1", A).withFile("f2", B);
+  add("operand errors --from-file dir", ["--from-file=d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", A).withFile("d2/x", B);
+  add("operand errors --from-file dir -r", ["-r", "--from-file=d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", A).withFile("d2/x", B);
+  add("operand errors --to-file dir -r", ["-r", "--to-file=d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", A).withFile("d2/x", B);
+  add("operand errors -l paginate", ["-l", "f1", "f2"]).withFile("f1", A).withFile("f2", B).knownDiff();
+  add("operand errors --paginate", ["--paginate", "f1", "f2"]).withFile("f1", A).withFile("f2", B).knownDiff();
+  // ignore options
+  add("ignore case", ["-i", "f1", "f2"]).withFile("f1", "Hello\nWorld\n").withFile("f2", "hello\nWORLD\n");
+  add("ignore case -u", ["-iu", "f1", "f2"]).withFile("f1", "Hello\nWorld\n").withFile("f2", "hello\nWORLD\n");
+  add("ignore case -c", ["-ic", "f1", "f2"]).withFile("f1", "Hello\nWorld\n").withFile("f2", "hello\nWORLD\n");
+  add("ignore case -q", ["-iq", "f1", "f2"]).withFile("f1", "Hello\n").withFile("f2", "hello\n");
+  add("ignore case -s", ["-is", "f1", "f2"]).withFile("f1", "Hello\n").withFile("f2", "hello\n");
+  add("ignore case -e", ["-ie", "f1", "f2"]).withFile("f1", "Hello\nWorld\n").withFile("f2", "hello\nWORLD\n");
+  add("ignore case -y", ["-iy", "f1", "f2"]).withFile("f1", "Hello\nWorld\n").withFile("f2", "hello\nWORLD\n");
+  add("ignore case -D", ["-i", "-D", "X", "f1", "f2"]).withFile("f1", "Hello\nWorld\n").withFile("f2", "hello\nWORLD\n");
+  add("ignore case differ", ["-i", "f1", "f2"]).withFile("f1", "Hello\n").withFile("f2", "hello!\n");
+  add("ignore all space", ["-w", "f1", "f2"]).withFile("f1", "a b\tc\n").withFile("f2", "abc\n");
+  add("ignore all space differ", ["-w", "f1", "f2"]).withFile("f1", "a b c\n").withFile("f2", "a b d\n");
+  add("ignore all space -u", ["-wu", "f1", "f2"]).withFile("f1", "a b\tc\n").withFile("f2", "abc\n");
+  add("ignore space change", ["-b", "f1", "f2"]).withFile("f1", "a  b\tc\n").withFile("f2", "a b c\n");
+  add("ignore space change differ", ["-b", "f1", "f2"]).withFile("f1", "a b\n").withFile("f2", "ab\n");
+  add("ignore space change trailing", ["-b", "f1", "f2"]).withFile("f1", "a b   \n").withFile("f2", "a b\n");
+  add("ignore trailing space", ["-Z", "f1", "f2"]).withFile("f1", "a b   \n").withFile("f2", "a b\n");
+  add("ignore trailing space differ", ["-Z", "f1", "f2"]).withFile("f1", "a b\n").withFile("f2", "a  b\n");
+  add("ignore tab expansion", ["-E", "f1", "f2"]).withFile("f1", "a\tb\n").withFile("f2", "a       b\n");
+  add("ignore tab expansion differ", ["-E", "f1", "f2"]).withFile("f1", "a\tb\n").withFile("f2", "a     b\n");
+  add("ignore tab expansion tabsize", ["-E", "--tabsize=4", "f1", "f2"]).withFile("f1", "a\tb\n").withFile("f2", "a   b\n");
+  add("ignore tab and trailing", ["-EZ", "f1", "f2"]).withFile("f1", "a\tb  \n").withFile("f2", "a       b\n");
+  add("ignore blank lines", ["-B", "f1", "f2"]).withFile("f1", "a\n\nb\n").withFile("f2", "a\nb\n");
+  add("ignore blank lines only", ["-B", "f1", "f2"]).withFile("f1", "a\n\n\nb\n").withFile("f2", "a\nb\n");
+  add("ignore blank lines -u", ["-Bu", "f1", "f2"]).withFile("f1", "a\n\nb\n").withFile("f2", "a\nb\n");
+  add("ignore blank lines -c", ["-Bc", "f1", "f2"]).withFile("f1", "a\n\nb\n").withFile("f2", "a\nb\n");
+  add("ignore blank lines -q", ["-Bq", "f1", "f2"]).withFile("f1", "a\n\nb\n").withFile("f2", "a\nb\n");
+  add("ignore blank lines -w", ["-Bw", "f1", "f2"]).withFile("f1", "a\n  \nb\n").withFile("f2", "a\nb\n");
+  add("ignore blank lines -b", ["-Bb", "f1", "f2"]).withFile("f1", "a\n  \nb\n").withFile("f2", "a\nb\n");
+  add("ignore blank lines -b nonblank", ["-Bb", "f1", "f2"]).withFile("f1", "a\n  x  \nb\n").withFile("f2", "a\nx\nb\n");
+  add("ignore blank lines -B -w nonblank", ["-Bw", "f1", "f2"]).withFile("f1", "a\n  x  \nb\n").withFile("f2", "a\nx\nb\n");
+  add("ignore regexp", ["-I", "^#", "f1", "f2"]).withFile("f1", "a\n#c\nb\n").withFile("f2", "a\nb\n");
+  add("ignore regexp -u", ["-u", "-I", "^#", "f1", "f2"]).withFile("f1", "a\n#c\nb\n").withFile("f2", "a\nb\n");
+  add("ignore regexp -c", ["-c", "-I", "^#", "f1", "f2"]).withFile("f1", "a\n#c\nb\n").withFile("f2", "a\nb\n");
+  add("ignore regexp -q", ["-q", "-I", "^#", "f1", "f2"]).withFile("f1", "a\n#c\nb\n").withFile("f2", "a\nb\n");
+  add("ignore regexp multiple", ["-I", "^#", "-I", "^$", "f1", "f2"]).withFile("f1", "a\n#c\n\nb\n").withFile("f2", "a\nb\n");
+  add("ignore regexp differ", ["-I", "^#", "f1", "f2"]).withFile("f1", "a\n#c\nb\n").withFile("f2", "a\n#d\nb\n");
+  add("ignore regexp long", ["--ignore-matching-lines=^#", "f1", "f2"]).withFile("f1", "a\n#c\nb\n").withFile("f2", "a\nb\n");
+  add("ignore regexp invalid", ["-I", "[", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("function regexp invalid", ["-F", "a\\(", "-u", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("ignore regexp invalid bracket", ["-I", "[a", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("ignore regexp invalid bracket end", ["-I", "a[", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("ignore regexp invalid paren", ["-I", "a\\)", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("ignore regexp invalid brace", ["-I", "a\\{", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("ignore regexp invalid interval", ["-I", "a\\{2,1\\}", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("ignore regexp invalid interval empty", ["-I", "a\\{\\}", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("ignore regexp invalid range", ["-I", "[z-a]", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("ignore regexp invalid class", ["-I", "[[:bogus:]]", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("ignore regexp invalid backslash", ["-I", "a\\", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("ignore regexp invalid backref", ["-I", "\\1", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("ignore regexp interval open", ["-I", "a\\{,2\\}", "f1", "f2"]).withFile("f1", "aa\n").withFile("f2", "b\n");
+  add("ignore regexp interval comma", ["-I", "a\\{,\\}", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("function regexp", ["-F", "^func", "-u", "f1", "f2"]).withFile("f1", "func a\n1\n2\n3\n4\n5\n6\n").withFile("f2", "func a\n1\n2\n3\n4\n5\nX\n");
+  add("function regexp -c", ["-F", "^func", "-c", "f1", "f2"]).withFile("f1", "func a\n1\n2\n3\n4\n5\n6\n").withFile("f2", "func a\n1\n2\n3\n4\n5\nX\n");
+  add("function regexp long line", ["-F", "^func", "-u", "f1", "f2"]).withFile("f1", "func aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n1\n2\n3\n4\n5\n6\n").withFile("f2", "func aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n1\n2\n3\n4\n5\nX\n");
+  add("function regexp spaces", ["-F", "^func", "-u", "f1", "f2"]).withFile("f1", "  func   x   \n1\n2\n3\n4\n5\n6\n").withFile("f2", "  func   x   \n1\n2\n3\n4\n5\nX\n");
+  add("show c function", ["-p", "f1", "f2"]).withFile("f1", "int main()\n{\n1\n2\n3\n4\n5\n6\n}\n").withFile("f2", "int main()\n{\n1\n2\n3\n4\n5\nX\n}\n");
+  add("show c function -u", ["-pu", "f1", "f2"]).withFile("f1", "int main()\n{\n1\n2\n3\n4\n5\n6\n}\n").withFile("f2", "int main()\n{\n1\n2\n3\n4\n5\nX\n}\n");
+  add("strip trailing cr", ["--strip-trailing-cr", "f1", "f2"]).withFile("f1", "a\r\nb\r\n").withFile("f2", "a\nb\n");
+  add("strip trailing cr differ", ["--strip-trailing-cr", "f1", "f2"]).withFile("f1", "a\r\nb\r\n").withFile("f2", "a\nc\n");
+  add("strip trailing cr lone", ["--strip-trailing-cr", "f1", "f2"]).withFile("f1", "a\rb\n").withFile("f2", "a\rb\n");
+  add("minimal", ["-d", "f1", "f2"]).withFile("f1", "a\nb\nc\nd\n").withFile("f2", "a\nx\nc\ny\n");
+  add("minimal -u", ["-du", "f1", "f2"]).withFile("f1", "a\nb\nc\nd\n").withFile("f2", "a\nx\nc\ny\n");
+  add("speed large files", ["-H", "f1", "f2"]).withFile("f1", "a\nb\nc\nd\n").withFile("f2", "a\nx\nc\ny\n");
+  add("text option binary", ["-a", "f1", "f2"]).withFile("f1", "a\u0000b\n").withFile("f2", "a\u0000c\n");
+  add("binary files", ["f1", "f2"]).withFile("f1", "a\u0000b\n").withFile("f2", "a\u0000c\n");
+  add("binary files -q", ["-q", "f1", "f2"]).withFile("f1", "a\u0000b\n").withFile("f2", "a\u0000c\n");
+  add("binary files -s", ["-s", "f1", "f2"]).withFile("f1", "a\u0000b\n").withFile("f2", "a\u0000b\n");
+  add("binary files -a -q", ["-a", "-q", "f1", "f2"]).withFile("f1", "a\u0000b\n").withFile("f2", "a\u0000c\n");
+  add("binary files -a -q same size", ["-a", "-q", "f1", "f2"]).withFile("f1", "a\u0000b\n").withFile("f2", "a\u0000b\n");
+  add("binary files -a -q diff size", ["-a", "-q", "f1", "f2"]).withFile("f1", "a\u0000b\n").withFile("f2", "a\u0000bc\n");
+  add("binary files -a -q ignore case", ["-a", "-q", "-i", "f1", "f2"]).withFile("f1", "A\u0000b\n").withFile("f2", "a\u0000b\n");
+  add("binary files -u", ["-u", "f1", "f2"]).withFile("f1", "a\u0000b\n").withFile("f2", "a\u0000c\n");
+  add("binary files one side", ["f1", "f2"]).withFile("f1", "a\u0000b\n").withFile("f2", "plain\n");
+  add("binary at 4095", ["f1", "f2"]).withFile("f1", "x".repeat(4095) + "\u0000\n").withFile("f2", "y\n");
+  add("binary at 4096", ["f1", "f2"]).withFile("f1", "x".repeat(4096) + "\u0000\n").withFile("f2", "y\n");
+
+  // missing newline
+  add("missing newline normal", ["f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nc");
+  add("missing newline unified", ["-u", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nc");
+  add("missing newline context", ["-c", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nc");
+  add("missing newline ed", ["-e", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nc");
+  add("missing newline forward ed", ["-f", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nc");
+  add("missing newline rcs", ["-n", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nc");
+  add("missing newline sdiff", ["-y", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nc");
+  add("missing newline ifdef", ["-D", "X", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nc");
+  add("missing newline first only", ["f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nb\n");
+  add("missing newline first only -u", ["-u", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nb\n");
+  add("missing newline first only -c", ["-c", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nb\n");
+  add("missing newline first only -e", ["-e", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nb\n");
+  add("missing newline first only -f", ["-f", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nb\n");
+  add("missing newline first only -y", ["-y", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nb\n");
+  add("missing newline second only", ["f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "a\nb");
+  add("missing newline second only -u", ["-u", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "a\nb");
+  add("missing newline second only -c", ["-c", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "a\nb");
+  add("missing newline second only -e", ["-e", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "a\nb");
+  add("missing newline second only -y", ["-y", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "a\nb");
+  add("missing newline both same", ["f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nb");
+  add("missing newline both same -u", ["-u", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nb");
+  add("missing newline both same -e", ["-e", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nb");
+  add("missing newline label ed", ["-e", "-L", "one", "-L", "two", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nc");
+  add("missing newline single line", ["f1", "f2"]).withFile("f1", "a").withFile("f2", "b");
+  add("missing newline single line -u", ["-u", "f1", "f2"]).withFile("f1", "a").withFile("f2", "b");
+  add("missing newline single line -c", ["-c", "f1", "f2"]).withFile("f1", "a").withFile("f2", "b");
+  add("missing newline single line -e", ["-e", "f1", "f2"]).withFile("f1", "a").withFile("f2", "b");
+  add("missing newline single line -y", ["-y", "f1", "f2"]).withFile("f1", "a").withFile("f2", "b");
+  add("missing newline append", ["f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nb\nc\n");
+  add("missing newline append -u", ["-u", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nb\nc\n");
+  add("missing newline append -c", ["-c", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nb\nc\n");
+  add("missing newline append -e", ["-e", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nb\nc\n");
+  add("missing newline append -y", ["-y", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nb\nc\n");
+  add("missing newline ignore case", ["-i", "f1", "f2"]).withFile("f1", "A\nb").withFile("f2", "a\nb\n");
+  add("missing newline ignore trailing", ["-Z", "f1", "f2"]).withFile("f1", "a\nb  ").withFile("f2", "a\nb\n");
+  add("missing newline ignore space", ["-w", "f1", "f2"]).withFile("f1", "a b").withFile("f2", "ab\n");
+
+  // tabs and blank lines in output
+  add("expand tabs normal", ["-t", "f1", "f2"]).withFile("f1", "a\tb\n").withFile("f2", "a\tc\n");
+  add("expand tabs unified", ["-tu", "f1", "f2"]).withFile("f1", "a\tb\n").withFile("f2", "a\tc\n");
+  add("expand tabs context", ["-tc", "f1", "f2"]).withFile("f1", "a\tb\n").withFile("f2", "a\tc\n");
+  add("expand tabs sdiff", ["-ty", "f1", "f2"]).withFile("f1", "a\tb\n").withFile("f2", "a\tc\n");
+  add("expand tabs tabsize", ["-t", "--tabsize=4", "-u", "f1", "f2"]).withFile("f1", "a\tb\n").withFile("f2", "a\tc\n");
+  add("initial tab unified", ["-T", "-u", "f1", "f2"]).withFile("f1", "a\n\nb\n").withFile("f2", "a\n\nc\n");
+  add("initial tab normal", ["-T", "f1", "f2"]).withFile("f1", "a\n\nb\n").withFile("f2", "a\n\nc\n");
+  add("initial tab context", ["-T", "-c", "f1", "f2"]).withFile("f1", "a\n\nb\n").withFile("f2", "a\n\nc\n");
+  add("suppress blank empty", ["--suppress-blank-empty", "-u", "f1", "f2"]).withFile("f1", "a\n\nb\n").withFile("f2", "a\n\nc\n");
+  add("suppress blank empty normal", ["--suppress-blank-empty", "f1", "f2"]).withFile("f1", "a\n\nb\n").withFile("f2", "a\n\nc\n");
+  add("suppress blank empty context", ["--suppress-blank-empty", "-c", "f1", "f2"]).withFile("f1", "a\n\nb\n").withFile("f2", "a\n\nc\n");
+  add("suppress blank empty initial tab", ["--suppress-blank-empty", "-T", "-u", "f1", "f2"]).withFile("f1", "a\n\nb\n").withFile("f2", "a\n\nc\n");
+  add("blank lines change", ["-u", "f1", "f2"]).withFile("f1", "a\n\nb\n").withFile("f2", "a\n\n\nb\n");
+  add("crlf lines", ["-u", "f1", "f2"]).withFile("f1", "a\r\nb\r\n").withFile("f2", "a\r\nc\r\n");
+  add("no trailing newline both -c", ["-c", "f1", "f2"]).withFile("f1", "x").withFile("f2", "y");
+
+  // ed dot lines
+  add("ed dot line", ["-e", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "a\n.\nb\n");
+  add("ed dot line only", ["-e", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", ".\n");
+  add("ed dot line middle", ["-e", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "x\n.\ny\n");
+  add("ed dot line two", ["-e", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", ".\n.\n");
+  add("ed delete", ["-e", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nc\n");
+  add("ed append", ["-e", "f1", "f2"]).withFile("f1", "a\nc\n").withFile("f2", "a\nb\nc\n");
+  add("forward ed dot line", ["-f", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "a\n.\nb\n");
+  add("forward ed delete", ["-f", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nc\n");
+  add("rcs delete", ["-n", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nc\n");
+  add("rcs append", ["-n", "f1", "f2"]).withFile("f1", "a\nc\n").withFile("f2", "a\nb\nc\n");
+  add("rcs change", ["-n", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nB\nc\n");
+
+  // sdiff options
+  add("sdiff width 40", ["-y", "-W", "40", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 20", ["-y", "-W", "20", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 10", ["-y", "-W", "10", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 1", ["-y", "-W", "1", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 3", ["-y", "-W", "3", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 4", ["-y", "-W", "4", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 5", ["-y", "-W", "5", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 6", ["-y", "-W", "6", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 7", ["-y", "-W", "7", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 8", ["-y", "-W", "8", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 9", ["-y", "-W", "9", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 11", ["-y", "-W", "11", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 12", ["-y", "-W", "12", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 13", ["-y", "-W", "13", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 14", ["-y", "-W", "14", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 15", ["-y", "-W", "15", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 16", ["-y", "-W", "16", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 17", ["-y", "-W", "17", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 30", ["-y", "-W", "30", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 31", ["-y", "-W", "31", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 32", ["-y", "-W", "32", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 33", ["-y", "-W", "33", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 34", ["-y", "-W", "34", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 35", ["-y", "-W", "35", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 36", ["-y", "-W", "36", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 37", ["-y", "-W", "37", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 38", ["-y", "-W", "38", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 39", ["-y", "-W", "39", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 41", ["-y", "-W", "41", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 42", ["-y", "-W", "42", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 43", ["-y", "-W", "43", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 44", ["-y", "-W", "44", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 45", ["-y", "-W", "45", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 46", ["-y", "-W", "46", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 47", ["-y", "-W", "47", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 48", ["-y", "-W", "48", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 49", ["-y", "-W", "49", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 50", ["-y", "-W", "50", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 60", ["-y", "-W", "60", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 70", ["-y", "-W", "70", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 80", ["-y", "-W", "80", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 100", ["-y", "-W", "100", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 130", ["-y", "-W", "130", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff width 200", ["-y", "-W", "200", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("sdiff suppress common", ["-y", "--suppress-common-lines", "f1", "f2"]).withFile("f1", "a\nb\nc\nd\n").withFile("f2", "a\nX\nc\nY\n");
+  add("sdiff left column", ["-y", "--left-column", "f1", "f2"]).withFile("f1", "a\nb\nc\nd\n").withFile("f2", "a\nX\nc\nY\n");
+  add("sdiff left column suppress", ["-y", "--left-column", "--suppress-common-lines", "f1", "f2"]).withFile("f1", "a\nb\nc\nd\n").withFile("f2", "a\nX\nc\nY\n");
+  add("sdiff merge assist", ["-y", "--sdiff-merge-assist", "f1", "f2"]).withFile("f1", "a\nb\nc\nd\n").withFile("f2", "a\nX\nc\nY\n");
+  add("sdiff merge assist suppress", ["-y", "--sdiff-merge-assist", "--suppress-common-lines", "f1", "f2"]).withFile("f1", "a\nb\nc\nd\n").withFile("f2", "a\nX\nc\nY\n");
+  add("sdiff merge assist delete", ["-y", "--sdiff-merge-assist", "f1", "f2"]).withFile("f1", "a\nb\nc\nd\n").withFile("f2", "a\nc\n");
+  add("sdiff merge assist insert", ["-y", "--sdiff-merge-assist", "f1", "f2"]).withFile("f1", "a\nc\n").withFile("f2", "a\nb\nc\n");
+  add("sdiff tabs", ["-y", "f1", "f2"]).withFile("f1", "a\tb\n").withFile("f2", "a\tc\n");
+  add("sdiff long lines", ["-y", "-W", "40", "f1", "f2"]).withFile("f1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n").withFile("f2", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n");
+  add("sdiff backspace", ["-y", "f1", "f2"]).withFile("f1", "ab\bc\n").withFile("f2", "ab\bd\n");
+  add("sdiff cr", ["-y", "f1", "f2"]).withFile("f1", "ab\rc\n").withFile("f2", "ab\rd\n");
+  add("sdiff empty lines", ["-y", "f1", "f2"]).withFile("f1", "a\n\nb\n").withFile("f2", "a\n\nc\n");
+  add("sdiff delete lines", ["-y", "f1", "f2"]).withFile("f1", "a\nb\nc\nd\n").withFile("f2", "a\nd\n");
+  add("sdiff insert lines", ["-y", "f1", "f2"]).withFile("f1", "a\nd\n").withFile("f2", "a\nb\nc\nd\n");
+  add("sdiff no newline left", ["-y", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nb\n");
+  add("sdiff no newline right", ["-y", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "a\nb");
+  add("sdiff no newline both", ["-y", "f1", "f2"]).withFile("f1", "a\nb").withFile("f2", "a\nc");
+
+  // ifdef format engine
+  add("ifdef unchanged format", ["--unchanged-group-format=U:%=", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("ifdef old format", ["--old-group-format=OLD:%<", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nc\n");
+  add("ifdef new format", ["--new-group-format=NEW:%>", "-D", "X", "f1", "f2"]).withFile("f1", "a\nc\n").withFile("f2", "a\nb\nc\n");
+  add("ifdef changed format", ["--changed-group-format=CHG:%<|%>", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("ifdef line format", ["--line-format=%l|", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("ifdef old line format", ["--old-line-format=O:%l\n", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("ifdef new line format", ["--new-line-format=N:%l\n", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("ifdef unchanged line format", ["--unchanged-line-format=U:%l\n", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("ifdef unchanged line format empty", ["--unchanged-line-format=", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("ifdef unchanged group empty", ["--unchanged-group-format=", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("ifdef percent l", ["--old-group-format=%l\n", "--new-group-format=%l\n", "--unchanged-group-format=", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("ifdef percent L", ["--old-group-format=%L", "--new-group-format=%L", "--unchanged-group-format=", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("ifdef percent F L", ["--old-group-format=%df,%dl,%dF,%dL\n", "--new-group-format=%df,%dl,%dF,%dL\n", "--unchanged-group-format=", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("ifdef percent n", ["--old-group-format=%dn,%dN\n", "--new-group-format=%dn,%dN\n", "--unchanged-group-format=", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("ifdef percent e f l m", ["--old-group-format=%de,%df,%dl,%dm\n", "--new-group-format=%dE,%dF,%dL,%dM\n", "--unchanged-group-format=", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("ifdef percent conditional", ["--old-group-format=%(N=1?one:many)\n", "--new-group-format=%(N=1?one:many)\n", "--unchanged-group-format=", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("ifdef percent conditional else", ["--old-group-format=%(N=0?zero:notzero)\n", "--new-group-format=%(N=0?zero:notzero)\n", "--unchanged-group-format=", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("ifdef percent conditional nested", ["--old-group-format=%(N=1?a%(n=1?b:c):d)\n", "--new-group-format=%(N=1?a%(n=1?b:c):d)\n", "--unchanged-group-format=", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("ifdef percent char", ["--old-group-format=%c'\\n'\n", "--new-group-format=%c'\\n'\n", "--unchanged-group-format=", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("ifdef percent char octal", ["--old-group-format=%c'\\101'\n", "--new-group-format=%c'\\102'\n", "--unchanged-group-format=", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("ifdef percent percent", ["--old-group-format=%%\n", "--new-group-format=%%\n", "--unchanged-group-format=", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nX\nc\n");
+  add("ifdef percent width", ["--old-group-format=%3dn|%-3dn|%03dn\n", "--new-group-format=", "--unchanged-group-format=", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nc\n");
+  add("ifdef percent hex", ["--old-group-format=%xn|%Xn|%on\n", "--new-group-format=", "--unchanged-group-format=", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nc\n");
+  add("ifdef percent bad", ["--old-group-format=%z\n", "--new-group-format=", "--unchanged-group-format=", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nc\n");
+  add("ifdef unchanged only", ["--old-group-format=", "--new-group-format=", "--unchanged-group-format=%=", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\n").withFile("f2", "a\nb\nc\n");
+  add("ifdef no changes", ["-D", "X", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "a\nb\n");
+  add("ifdef no changes format", ["--unchanged-group-format=U:%=", "-D", "X", "f1", "f2"]).withFile("f1", "a\nb\n").withFile("f2", "a\nb\n");
+  add("ifdef delete lines", ["-D", "X", "f1", "f2"]).withFile("f1", "a\nb\nc\nd\n").withFile("f2", "a\nd\n");
+  add("ifdef insert lines", ["-D", "X", "f1", "f2"]).withFile("f1", "a\nd\n").withFile("f2", "a\nb\nc\nd\n");
+  add("ifdef multiple hunks", ["-D", "X", "f1", "f2"]).withFile("f1", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").withFile("f2", "1\nX\n3\n4\n5\n6\n7\n8\nY\n10\n");
+  add("ifdef tabs", ["-t", "-D", "X", "f1", "f2"]).withFile("f1", "a\tb\n").withFile("f2", "a\tc\n");
+  add("ifdef with dirs", ["-D", "X", "-r", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", "a\n").withFile("d2/x", "b\n");
+  add("ifdef with dirs nonrecursive", ["-D", "X", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", "a\n").withFile("d2/x", "b\n");
+  add("ifdef -u conflict", ["-D", "X", "-u", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("ifdef -c conflict", ["-D", "X", "-c", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("ifdef -y conflict", ["-D", "X", "-y", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("ifdef -e conflict", ["-D", "X", "-e", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("ifdef -n conflict", ["-D", "X", "-n", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("ifdef -f conflict", ["-D", "X", "-f", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("ifdef -q", ["-D", "X", "-q", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("ifdef -s", ["-D", "X", "-s", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "b\n");
+  add("ifdef -s same", ["-D", "X", "-s", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "a\n");
+  add("ifdef -q same", ["-D", "X", "-q", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "a\n");
+  add("ifdef empty files", ["-D", "X", "f1", "f2"]).withFile("f1", "").withFile("f2", "");
+  add("ifdef empty first", ["-D", "X", "f1", "f2"]).withFile("f1", "").withFile("f2", "a\n");
+  add("ifdef empty second", ["-D", "X", "f1", "f2"]).withFile("f1", "a\n").withFile("f2", "");
+  add("ifdef ignore case", ["-i", "-D", "X", "f1", "f2"]).withFile("f1", "A\n").withFile("f2", "a\n");
+  add("ifdef ignore blank", ["-B", "-D", "X", "f1", "f2"]).withFile("f1", "a\n\nb\n").withFile("f2", "a\nb\n");
+  add("ifdef ignore regexp", ["-I", "^#", "-D", "X", "f1", "f2"]).withFile("f1", "a\n#c\nb\n").withFile("f2", "a\nb\n");
+
+  // directory comparison
+  add("dir identical", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", "a\n").withFile("d2/x", "a\n");
+  add("dir identical -r", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", "a\n").withFile("d2/x", "a\n");
+  add("dir identical -r -s", ["-r", "-s", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", "a\n").withFile("d2/x", "a\n");
+  add("dir identical -s", ["-s", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", "a\n").withFile("d2/x", "a\n");
+  add("dir differ", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", "a\n").withFile("d2/x", "b\n");
+  add("dir differ -r", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", "a\n").withFile("d2/x", "b\n");
+  add("dir differ -r -q", ["-r", "-q", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", "a\n").withFile("d2/x", "b\n");
+  add("dir differ -r -u", ["-r", "-u", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", "a\n").withFile("d2/x", "b\n");
+  add("dir differ -r -s", ["-r", "-s", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", "a\n").withFile("d2/x", "b\n").withFile("d1/y", "c\n").withFile("d2/y", "c\n");
+  add("dir only in first", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", "a\n");
+  add("dir only in second", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d2/x", "a\n");
+  add("dir only in first -r", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", "a\n");
+  add("dir only in first -r -N", ["-r", "-N", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", "a\n");
+  add("dir only in second -r -N", ["-r", "-N", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d2/x", "a\n");
+  add("dir only in first -r -P", ["-r", "-P", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", "a\n");
+  add("dir only in second -r -P", ["-r", "-P", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d2/x", "a\n");
+  add("dir only in first -N", ["-N", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", "a\n");
+  add("dir only in first -P", ["-P", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", "a\n");
+  add("dir only in second -P", ["-P", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d2/x", "a\n");
+  add("dir common subdir", ["d1", "d2"]).withDir("d1").withDir("d2").withDir("d1/sub").withDir("d2/sub").withFile("d1/sub/x", "a\n").withFile("d2/sub/x", "b\n");
+  add("dir common subdir -r", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withDir("d1/sub").withDir("d2/sub").withFile("d1/sub/x", "a\n").withFile("d2/sub/x", "b\n");
+  add("dir common subdir -r -q", ["-r", "-q", "d1", "d2"]).withDir("d1").withDir("d2").withDir("d1/sub").withDir("d2/sub").withFile("d1/sub/x", "a\n").withFile("d2/sub/x", "b\n");
+  add("dir common subdir -r -s", ["-r", "-s", "d1", "d2"]).withDir("d1").withDir("d2").withDir("d1/sub").withDir("d2/sub").withFile("d1/sub/x", "a\n").withFile("d2/sub/x", "a\n");
+  add("dir subdir only first", ["d1", "d2"]).withDir("d1").withDir("d2").withDir("d1/sub").withFile("d1/sub/x", "a\n");
+  add("dir subdir only first -r", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withDir("d1/sub").withFile("d1/sub/x", "a\n");
+  add("dir subdir only first -r -N", ["-r", "-N", "d1", "d2"]).withDir("d1").withDir("d2").withDir("d1/sub").withFile("d1/sub/x", "a\n");
+  add("dir subdir only second -r -N", ["-r", "-N", "d1", "d2"]).withDir("d1").withDir("d2").withDir("d2/sub").withFile("d2/sub/x", "a\n");
+  add("dir subdir only first -r -P", ["-r", "-P", "d1", "d2"]).withDir("d1").withDir("d2").withDir("d1/sub").withFile("d1/sub/x", "a\n");
+  add("dir subdir only second -r -P", ["-r", "-P", "d1", "d2"]).withDir("d1").withDir("d2").withDir("d2/sub").withFile("d2/sub/x", "a\n");
+  add("dir nested", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withDir("d1/a").withDir("d2/a").withDir("d1/a/b").withDir("d2/a/b").withFile("d1/a/b/x", "1\n").withFile("d2/a/b/x", "2\n").withFile("d1/a/y", "3\n").withFile("d2/a/y", "3\n");
+  add("dir exclude", ["-r", "-x", "*.o", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a.o", "1\n").withFile("d2/a.o", "2\n").withFile("d1/a.c", "1\n").withFile("d2/a.c", "2\n");
+  add("dir exclude question", ["-r", "-x", "a?", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/ab", "1\n").withFile("d2/ab", "2\n").withFile("d1/abc", "1\n").withFile("d2/abc", "2\n");
+  add("dir exclude bracket", ["-r", "-x", "[ab]*", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/ax", "1\n").withFile("d2/ax", "2\n").withFile("d1/cx", "1\n").withFile("d2/cx", "2\n");
+  add("dir exclude negated", ["-r", "-x", "[!a]*", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/ax", "1\n").withFile("d2/ax", "2\n").withFile("d1/cx", "1\n").withFile("d2/cx", "2\n");
+  add("dir exclude multiple", ["-r", "-x", "*.o", "-x", "*.a", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a.o", "1\n").withFile("d2/a.o", "2\n").withFile("d1/b.a", "1\n").withFile("d2/b.a", "2\n").withFile("d1/c.c", "1\n").withFile("d2/c.c", "2\n");
+  add("dir exclude from file", ["-r", "-X", "excl", "d1", "d2"]).withDir("d1").withDir("d2").withFile("excl", "*.o\n*.a\n").withFile("d1/a.o", "1\n").withFile("d2/a.o", "2\n").withFile("d1/c.c", "1\n").withFile("d2/c.c", "2\n");
+  add("dir exclude from file empty lines", ["-r", "-X", "excl", "d1", "d2"]).withDir("d1").withDir("d2").withFile("excl", "\n*.o\n\n").withFile("d1/a.o", "1\n").withFile("d2/a.o", "2\n").withFile("d1/c.c", "1\n").withFile("d2/c.c", "2\n");
+  add("dir starting file", ["-r", "-S", "b", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a", "1\n").withFile("d2/a", "2\n").withFile("d1/b", "1\n").withFile("d2/b", "2\n").withFile("d1/c", "1\n").withFile("d2/c", "2\n");
+  add("dir starting file missing", ["-r", "-S", "zz", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a", "1\n").withFile("d2/a", "2\n");
+  add("dir ignore file name case", ["-r", "--ignore-file-name-case", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/Abc", "1\n").withFile("d2/abc", "2\n");
+  add("dir ignore file name case same", ["-r", "--ignore-file-name-case", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/Abc", "1\n").withFile("d2/aBC", "1\n");
+  add("dir ignore file name case exclude", ["-r", "--ignore-file-name-case", "-x", "*.O", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a.o", "1\n").withFile("d2/a.o", "2\n").withFile("d1/b.c", "1\n").withFile("d2/b.c", "2\n");
+  add("dir ignore file name case no-ignore", ["-r", "--ignore-file-name-case", "--no-ignore-file-name-case", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/Abc", "1\n").withFile("d2/abc", "2\n");
+  add("dir type mismatch", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", "a\n").withDir("d2/x");
+  add("dir type mismatch file vs dir", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withDir("d1/x").withFile("d2/x", "a\n");
+  add("dir symlink same", ["-r", "--no-dereference", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/f", "a\n").withFile("d2/f", "a\n").withLink("d1/l", "f").withLink("d2/l", "f");
+  add("dir symlink differ", ["-r", "--no-dereference", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/f", "a\n").withFile("d2/f", "a\n").withLink("d1/l", "f").withLink("d2/l", "g");
+  add("dir symlink deref", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/f", "a\n").withFile("d2/f", "b\n").withLink("d1/l", "f").withLink("d2/l", "f");
+  add("dir symlink to dir", ["-r", "--no-dereference", "d1", "d2"]).withDir("d1").withDir("d2").withDir("d1/sub").withDir("d2/sub").withLink("d1/l", "sub").withLink("d2/l", "sub");
+  add("dir symlink to dir deref", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withDir("d1/sub").withDir("d2/sub").withFile("d1/sub/x", "1\n").withFile("d2/sub/x", "2\n").withLink("d1/l", "sub").withLink("d2/l", "sub");
+  add("dir symlink dangling", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withLink("d1/l", "nosuch").withLink("d2/l", "nosuch");
+  add("dir symlink dangling noderef", ["-r", "--no-dereference", "d1", "d2"]).withDir("d1").withDir("d2").withLink("d1/l", "nosuch").withLink("d2/l", "nosuch");
+  add("dir symlink vs file", ["-r", "--no-dereference", "d1", "d2"]).withDir("d1").withDir("d2").withLink("d1/l", "f").withFile("d2/l", "a\n").withFile("d1/f", "a\n");
+  add("dir symlink vs file deref", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withLink("d1/l", "f").withFile("d2/l", "a\n").withFile("d1/f", "a\n");
+  add("dir empty", ["d1", "d2"]).withDir("d1").withDir("d2");
+  add("dir empty -r", ["-r", "d1", "d2"]).withDir("d1").withDir("d2");
+  add("dir empty -r -s", ["-r", "-s", "d1", "d2"]).withDir("d1").withDir("d2");
+  add("dir empty -r -q", ["-r", "-q", "d1", "d2"]).withDir("d1").withDir("d2");
+  add("dir empty vs file", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d2/x", "a\n");
+  add("dir empty vs file -N", ["-r", "-N", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d2/x", "a\n");
+  add("dir empty vs file -P", ["-r", "-P", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d2/x", "a\n");
+  add("dir empty vs file -P first", ["-r", "-P", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x", "a\n");
+  add("dir file vs dir", ["d1", "f1"]).withDir("d1").withFile("d1/f1", "a\n").withFile("f1", "b\n");
+  add("dir file vs dir -u", ["-u", "d1", "f1"]).withDir("d1").withFile("d1/f1", "a\n").withFile("f1", "b\n");
+  add("dir file vs dir -q", ["-q", "d1", "f1"]).withDir("d1").withFile("d1/f1", "a\n").withFile("f1", "b\n");
+  add("dir file vs dir same", ["d1", "f1"]).withDir("d1").withFile("d1/f1", "a\n").withFile("f1", "a\n");
+  add("dir file vs dir -s", ["-s", "d1", "f1"]).withDir("d1").withFile("d1/f1", "a\n").withFile("f1", "a\n");
+  add("dir file vs dir -r", ["-r", "d1", "f1"]).withDir("d1").withFile("d1/f1", "a\n").withFile("f1", "b\n");
+  add("dir file vs dir subdir", ["d1", "f1"]).withDir("d1").withDir("d1/f1").withFile("f1", "b\n");
+  add("dir file vs dir subdir -r", ["-r", "d1", "f1"]).withDir("d1").withDir("d1/f1").withFile("f1", "b\n");
+  add("dir file vs dir subdir -r -N", ["-r", "-N", "d1", "f1"]).withDir("d1").withDir("d1/f1").withFile("f1", "b\n");
+  add("dir file vs dir no-directory", ["---no-directory", "d1", "f1"]).withDir("d1").withFile("d1/f1", "a\n").withFile("f1", "b\n");
+  add("dir names with spaces", ["-r", "d 1", "d 2"]).withDir("d 1").withDir("d 2").withFile("d 1/x y", "a\n").withFile("d 2/x y", "b\n");
+  add("dir names with quote", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a'b", "a\n").withFile("d2/a'b", "b\n");
+  add("dir names with tab", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a\tb", "a\n").withFile("d2/a\tb", "b\n");
+  add("dir names with dollar", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a$b", "a\n").withFile("d2/a$b", "b\n");
+  add("dir names with backslash", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a\\b", "a\n").withFile("d2/a\\b", "b\n");
+  add("dir names with double quote", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a\"b", "a\n").withFile("d2/a\"b", "b\n");
+  add("dir names with newline", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a\nb", "a\n").withFile("d2/a\nb", "b\n");
+  add("dir names with high byte", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a\u00e9b", "a\n").withFile("d2/a\u00e9b", "b\n");
+  add("dir only in with space", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/x y", "a\n");
+  add("dir only in with quote", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a'b", "a\n");
+  add("dir only in with dollar", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a$b", "a\n");
+  add("dir only in with backslash", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a\\b", "a\n");
+  add("dir only in with tilde", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/~a", "a\n");
+  add("dir only in with brace", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/{", "a\n");
+  add("dir only in with equals", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a=b", "a\n");
+  add("dir only in with question", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a?b", "a\n");
+  add("dir only in with tab", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a\tb", "a\n");
+  add("dir only in with newline", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a\nb", "a\n");
+  add("dir only in with high byte", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a\u00e9b", "a\n");
+  add("dir only in with control", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a\u0001b", "a\n");
+  add("dir only in leading tab", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/\ta", "a\n");
+  add("dir only in single quote", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/'", "a\n");
+  add("dir only in single quote dollar", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a'b$c", "a\n");
+  add("dir only in space", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a b", "a\n");
+  add("dir only in brace only", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/}", "a\n");
+  add("dir only in tilde middle", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a~b", "a\n");
+  add("dir only in hash middle", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a#b", "a\n");
+  add("dir only in hash start", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/#a", "a\n");
+  add("dir only in brace middle", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a{b", "a\n");
+  add("dir only in pipe", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a|b", "a\n");
+  add("dir only in semicolon", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a;b", "a\n");
+  add("dir only in star", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a*b", "a\n");
+  add("dir only in caret", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a^b", "a\n");
+  add("dir only in bracket", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a[b", "a\n");
+  add("dir only in close bracket", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a]b", "a\n");
+  add("dir only in backtick", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a`b", "a\n");
+  add("dir only in exclaim", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a!b", "a\n");
+  add("dir only in paren", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a(b", "a\n");
+  add("dir only in amp", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a&b", "a\n");
+  add("dir only in lt", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a<b", "a\n");
+  add("dir only in gt", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a>b", "a\n");
+  add("dir only in colon", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a:b", "a\n");
+  add("dir only in at", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a@b", "a\n");
+  add("dir only in percent", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a%b", "a\n");
+  add("dir only in plus", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a+b", "a\n");
+  add("dir only in comma", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a,b", "a\n");
+  add("dir only in dot", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a.b", "a\n");
+  add("dir only in underscore", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a_b", "a\n");
+  add("dir only in double quote", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a\"b", "a\n");
+  add("dir only in delete char", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a\u007fb", "a\n");
+  add("dir only in bell", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a\u0007b", "a\n");
+  add("dir only in backspace", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a\u0008b", "a\n");
+  add("dir only in formfeed", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a\u000cb", "a\n");
+  add("dir only in vtab", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a\u000bb", "a\n");
+  add("dir only in cr", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a\rb", "a\n");
+  add("dir only in dot file", ["d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/.hidden", "a\n").withFile("d2/.hidden", "b\n");
+  add("dir -r dot file", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/.hidden", "a\n").withFile("d2/.hidden", "b\n");
+  add("dir -r many files", ["-r", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a", "1\n").withFile("d2/a", "1\n").withFile("d1/b", "2\n").withFile("d2/b", "3\n").withFile("d1/c", "4\n").withFile("d2/c", "4\n").withFile("d1/d", "5\n").withFile("d2/d", "6\n");
+  add("dir -r -q many", ["-r", "-q", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a", "1\n").withFile("d2/a", "1\n").withFile("d1/b", "2\n").withFile("d2/b", "3\n").withFile("d1/c", "4\n").withFile("d2/c", "4\n").withFile("d1/d", "5\n").withFile("d2/d", "6\n");
+  add("dir -r -s many", ["-r", "-s", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a", "1\n").withFile("d2/a", "1\n").withFile("d1/b", "2\n").withFile("d2/b", "3\n").withFile("d1/c", "4\n").withFile("d2/c", "4\n").withFile("d1/d", "5\n").withFile("d2/d", "6\n");
+  add("dir -r -u many", ["-r", "-u", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/a", "1\n").withFile("d2/a", "1\n").withFile("d1/b", "2\n").withFile("d2/b", "3\n").withFile("d1/c", "4\n").withFile("d2/c", "4\n").withFile("d1/d", "5\n").withFile("d2/d", "6\n");
+  add("dir -r -e many", ["-r", "-e", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/b", "2\n").withFile("d2/b", "3\n");
+  add("dir -r -y many", ["-r", "-y", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/b", "2\n").withFile("d2/b", "3\n");
+  add("dir -r -c many", ["-r", "-c", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/b", "2\n").withFile("d2/b", "3\n");
+  add("dir -r -n many", ["-r", "-n", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/b", "2\n").withFile("d2/b", "3\n");
+  add("dir -r -f many", ["-r", "-f", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/b", "2\n").withFile("d2/b", "3\n");
+  add("dir -r -D many", ["-r", "-D", "X", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/b", "2\n").withFile("d2/b", "3\n");
+  add("dir -r -L labels", ["-r", "-L", "one", "-L", "two", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/b", "2\n").withFile("d2/b", "3\n");
+  add("dir -r -L labels -u", ["-r", "-L", "one", "-L", "two", "-u", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/b", "2\n").withFile("d2/b", "3\n");
+  add("dir -r -L labels -s", ["-r", "-L", "one", "-L", "two", "-s", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/b", "2\n").withFile("d2/b", "2\n");
+  add("dir -r -L labels -q", ["-r", "-L", "one", "-L", "two", "-q", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/b", "2\n").withFile("d2/b", "3\n");
+  add("dir -r -L labels type mismatch", ["-r", "-L", "one", "-L", "two", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/b", "2\n").withDir("d2/b");
+  add("dir -r -L labels binary", ["-r", "-L", "one", "-L", "two", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/b", "a\u0000b\n").withFile("d2/b", "a\u0000c\n");
+  add("dir -r -L labels symlink", ["-r", "--no-dereference", "-L", "one", "-L", "two", "d1", "d2"]).withDir("d1").withDir("d2").withLink("d1/l", "f1").withLink("d2/l", "f2");
+  add("dir -r -L labels only in", ["-r", "-L", "one", "-L", "two", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/b", "2\n");
+  add("dir -r -L labels common subdir", ["-r", "-L", "one", "-L", "two", "d1", "d2"]).withDir("d1").withDir("d2").withDir("d1/sub").withDir("d2/sub");
+  add("dir -r -L labels common subdir nonrec", ["-L", "one", "-L", "two", "d1", "d2"]).withDir("d1").withDir("d2").withDir("d1/sub").withDir("d2/sub");
+  add("dir -r -L labels identical", ["-r", "-L", "one", "-L", "two", "-s", "d1", "d2"]).withDir("d1").withDir("d2").withFile("d1/b", "2\n").withFile("d2/b", "2\n");
+  add("dir -r -L labels dir file", ["-L", "one", "-L", "two", "d1", "f1"]).withDir("d1").withFile("d1/f1", "2\n").withFile("f1", "3\n");
+  add("dir -r -L labels dir file same", ["-L", "one", "-L", "two", "-s", "d1", "f1"]).withDir("d1").withFile("d1/f1", "2\n").withFile("f1", "2\n");
+  add("dir -r -L labels dir file type", ["-L", "one", "-L", "two", "d1", "f1"]).withDir("d1").withDir("d1/f1").withFile("f1", "3\n");
+  add("dir -r -L labels dir file missing", ["-L", "one", "-L", "two", "d1", "f1"]).withDir("d1").withFile("f1", "3\n");
+  add("dir -r -L labels dir file binary", ["-L", "one", "-L", "two", "d1", "f1"]).withDir("d1").withFile("d1/f1", "a\u0000b\n").withFile("f1", "a\u0000c\n");
+  add("dir -r -L labels dir file symlink", ["--no-dereference", "-L", "one", "-L", "two", "d1", "f1"]).withDir("d1").withLink("d1/f1", "x").withFile("f1", "3\n");
+  add("dir -r -L labels dir file only", ["-L", "one", "-L", "two", "d1", "f1"]).withDir("d1").withFile("f1", "3\n");
+  add("dir -r -L labels dir file -N", ["-N", "-L", "one", "-L", "two", "d1", "f1"]).withDir("d1").withFile("f1", "3\n");
+  add("dir -r -L labels dir file -P", ["-P", "-L", "one", "-L", "two", "d1", "f1"]).withDir("d1").withFile("f1", "3\n");
+  add("dir -r -L labels dir file -P rev", ["-P", "-L", "one", "-L", "two", "f1", "d1"]).withDir("d1").withFile("f1", "3\n");
+  add("dir -r -L labels dir file -N rev", ["-N", "-L", "one", "-L", "two", "f1", "d1"]).withDir("d1").withFile("f1", "3\n");
+  add("dir -r -L labels dir file -N both", ["-N", "-L", "one", "-L", "two", "d1", "f1"]).withDir("d1").withFile("d1/f1", "2\n").withFile("f1", "3\n");
+  add("dir -r -L labels dir file -P both", ["-P", "-L", "one", "-L", "two", "d1", "f1"]).withDir("d1").withFile("d1/f1", "2\n").withFile("f1", "3\n");
+  add("dir -r -L labels dir file -N same", ["-N", "-L", "one", "-L", "two", "-s", "d1", "f1"]).withDir("d1").withFile("d1/f1", "2\n").withFile("f1", "2\n");
+  add("dir -r -L labels dir file -P same", ["-P", "-L", "one", "-L", "two", "-s", "d1", "f1"]).withDir("d1").withFile("d1/f1", "2\n").withFile("f1", "2\n");
+  add("dir -r -L labels dir file -N subdir", ["-N", "-L", "one", "-L", "two", "d1", "f1"]).withDir("d1").withDir("d1/f1").withFile("f1", "3\n");
+  add("dir -r -L labels dir file -P subdir", ["-P", "-L", "one", "-L", "two", "d1", "f1"]).withDir("d1").withDir("d1/f1").withFile("f1", "3\n");
+  add("dir -r -L labels dir file -N subdir -r", ["-r", "-N", "-L", "one", "-L", "two", "d1", "f1"]).withDir("d1").withDir("d1/f1").withFile("f1", "3\n");
+  add("dir -r -L labels dir file -P subdir -r", ["-r", "-P", "-L", "one", "-L", "two", "d1", "f1"]).withDir("d1").withDir("d1/f1").withFile("f1", "3\n");
+  add("dir -r -L labels dir file -N subdir -r rev", ["-r", "-N", "-L", "one", "-L", "two", "f1", "d1"]).withDir("d1").withDir("d1/f1").withFile("f1", "3\n");
+  add("dir -r -L labels dir file -P subdir -r rev", ["-r", "-P", "-L", "one", "-L", "two", "f1", "d1"]).withDir("d1").withDir("d1/f1").withFile("f1", "3\n");
+  add("dir -r -L labels dir file -N subdir -r diff", ["-r", "-N", "-L", "one", "-L", "two", "d1", "f1"]).withDir("d1").withDir("d1/f1").withFile("d1/f1/x", "1\n").withFile("f1", "3\n");
+  add("dir -r -L labels dir file -P subdir -r diff", ["-r", "-P", "-L", "one", "-L", "two", "d1", "f1"]).withDir("d1").withDir("d1/f1").withFile("d1/f1/x", "1\n").withFile("f1", "3\n");
+  add("dir -r -L labels dir file -N subdir -r diff rev", ["-r", "-N", "-L", "one", "-L", "two", "f1", "d1"]).withDir("d1").withDir("d1/f1").withFile("d1/f1/x", "1\n").withFile("f1", "3\n");
+  add("dir -r -L labels dir file -P subdir -r diff rev", ["-r", "-P", "-L", "one", "-L", "two", "f1", "d1"]).withDir("d1").withDir("d1/f1").withFile("d1/f1/x", "1\n").withFile("f1", "3\n");
+
+  return cs;
+}
+
+let failures = 0;
+let passed = 0;
+let known = 0;
+
+fn ensureParent(path: string): void {
+  const i = path.lastIndexOf("/");
+  if (i <= 0) return;
+  const dir = path.substring(0, i);
+  try {
+    fs.mkdir(dir);
+  } catch (e) {
+  }
+}
+
+fn makeFixtures(dir: string, fixtures: Fixture[]): void {
+  for (const f of fixtures) {
+    const full = dir + "/" + f.path;
+    ensureParent(full);
+    if (f.kind === "dir") {
+      try {
+        fs.mkdir(full);
+      } catch (e) {
+      }
+    } else if (f.kind === "link") {
+      try {
+        fs.symlink(f.content, full);
+      } catch (e) {
+      }
+    } else {
+      fs.writeFile(full, f.content);
+    }
+  }
+}
+
+fn main(): number {
+  os.setenv("LC_ALL", "C");
+  os.setenv("LANG", "C");
+  os.unsetenv("TERM");
+  const base = fs.mkdtemp("/tmp/spoke-diff-");
+  const env: Record<string, string> = { LC_ALL: "C", LANG: "C", PATH: "/usr/bin:/bin" };
+  for (const c of cases()) {
+    const gnuDir = base + "/gnu";
+    const spokeDir = base + "/spoke";
+    try { fs.rm(gnuDir, { recursive: true, force: true }); } catch (e) { }
+    try { fs.rm(spokeDir, { recursive: true, force: true }); } catch (e) { }
+    fs.mkdir(gnuDir);
+    fs.mkdir(spokeDir);
+    makeFixtures(gnuDir, c.fixtures);
+    makeFixtures(spokeDir, c.fixtures);
+    fs.writeFile(gnuDir + "/in", c.stdin);
+    fs.writeFile(spokeDir + "/in", c.stdin);
+    os.spawnSync("/bin/sh", ["-c", "find . -exec touch -h -d @1700000000 {} + 2>/dev/null; exit 0"], { cwd: gnuDir, env: env, maxBuffer: 0 });
+    os.spawnSync("/bin/sh", ["-c", "find . -exec touch -h -d @1700000000 {} + 2>/dev/null; exit 0"], { cwd: spokeDir, env: env, maxBuffer: 0 });
+    const shArgs: string[] = ["-c", "exec -a diff /usr/bin/diff \"$@\" < in", "sh"];
+    for (const a of c.args) shArgs.push(a);
+    const gnu = os.spawnSync("/bin/bash", shArgs, { cwd: gnuDir, env: env, maxBuffer: 0 });
+    const gnuOut: string = gnu.stdout;
+    const gnuErr: string = gnu.stderr;
+    const gnuCode: number = gnu.status === null ? 99 : gnu.status;
+    os.chdir(spokeDir);
+    const ours = runDiff(c.args, () => c.stdin, "diff");
+    os.chdir(base);
+    const same = c.codeOnly ? (gnuCode === ours.code) : (gnuOut === ours.out && gnuErr === ours.err && gnuCode === ours.code);
+    if (c.known) {
+      known += 1;
+      if (same) {
+        println("KNOWN-SAME " + c.name);
+      } else {
+        println("KNOWN " + c.name + ": gnu(" + gnuCode + ")=" + JSON.stringify(gnuOut.substring(0, 80)) + " spoke(" + ours.code + ")=" + JSON.stringify(ours.out.substring(0, 80)));
+      }
+      continue;
+    }
+    if (same) {
+      passed += 1;
+    } else {
+      failures += 1;
+      println("FAIL " + c.name);
+      println("  args: " + c.args.join(" "));
+      println("  gnu  (" + gnuCode + "): " + JSON.stringify(gnuOut.substring(0, 300)));
+      println("  spoke(" + ours.code + "): " + JSON.stringify(ours.out.substring(0, 300)));
+      if (gnuErr !== ours.err) {
+        println("  gnu err:   " + JSON.stringify(gnuErr.substring(0, 200)));
+        println("  spoke err: " + JSON.stringify(ours.err.substring(0, 200)));
+      }
+    }
+  }
+  fs.rm(base, { recursive: true, force: true });
+  println("compat-diff: " + passed + " passed, " + failures + " failed, " + known + " known differences");
+  return failures === 0 ? 0 : 1;
+}
+
+process.exit(main());
