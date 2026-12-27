@@ -3327,3 +3327,405 @@ class Printer {
   }
 }
 
+fn stdoutIsTty(): boolean {
+  return process.stdout.isTTY === true;
+}
+
+fn formatInt(value: number, flags: string, widthStr: string, precStr: string, conv: string): string {
+  const neg = value < 0;
+  let v = neg ? -value : value;
+  const base = conv === "o" ? 8 : (conv === "x" || conv === "X") ? 16 : 10;
+  const upper = conv === "X";
+  let digits = "";
+  if (v === 0) {
+    if (precStr !== "0") digits = "0";
+  } else {
+    while (v > 0) {
+      const d = v % base;
+      v = Math.floor(v / base);
+      if (d < 10) digits = String.fromCharCode(48 + d) + digits;
+      else digits = String.fromCharCode((upper ? 55 : 87) + d) + digits;
+    }
+  }
+  let prec = -1;
+  if (precStr !== "") {
+    prec = 0;
+    for (let i = 0; i < precStr.length; i++) prec = prec * 10 + (precStr.charCodeAt(i) - 48);
+  }
+  if (prec >= 0) {
+    while (digits.length < prec) digits = "0" + digits;
+  }
+  let width = 0;
+  if (widthStr !== "") {
+    for (let i = 0; i < widthStr.length; i++) width = width * 10 + (widthStr.charCodeAt(i) - 48);
+  }
+  const left = flags.indexOf("-") >= 0;
+  const zero = flags.indexOf("0") >= 0 && !left && prec < 0;
+  const sign = neg ? "-" : "";
+  let s = sign + digits;
+  if (s.length < width) {
+    const pad = width - s.length;
+    if (left) s = s + " ".repeat(pad);
+    else if (zero) s = sign + "0".repeat(pad) + digits;
+    else s = " ".repeat(pad) + s;
+  }
+  return s;
+}
+
+let gStdinReader: (() => string) | null = null;
+let gStdinData: string = "";
+let gStdinRead: boolean = false;
+
+fn readStdinOnce(): string {
+  if (gStdinRead) return gStdinData;
+  gStdinRead = true;
+  if (gStdinReader !== null) gStdinData = gStdinReader();
+  return gStdinData;
+}
+
+fn errnoText(e: any): string {
+  let msg = "";
+  try {
+    msg = String(e);
+  } catch (e2) {
+    msg = "I/O error";
+  }
+  if (msg.indexOf("ENOENT") >= 0) return "No such file or directory";
+  if (msg.indexOf("EACCES") >= 0) return "Permission denied";
+  if (msg.indexOf("ENOTDIR") >= 0) return "Not a directory";
+  if (msg.indexOf("ELOOP") >= 0) return "Too many levels of symbolic links";
+  if (msg.indexOf("EISDIR") >= 0) return "Is a directory";
+  if (msg.indexOf("ENAMETOOLONG") >= 0) return "File name too long";
+  return msg;
+}
+
+fn quoteLocale(s: string): string {
+  let out = "'";
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    const c = s.substring(i, i + 1);
+    if (c === "'") out += "\\'";
+    else if (c === "\\") out += "\\\\";
+    else if (code === 9) out += "\\t";
+    else if (code === 10) out += "\\n";
+    else if (code === 13) out += "\\r";
+    else if (code === 7) out += "\\a";
+    else if (code === 8) out += "\\b";
+    else if (code === 12) out += "\\f";
+    else if (code === 11) out += "\\v";
+    else if (code < 32 || code === 127 || code >= 128) {
+      for (const b of utf8Bytes(code)) {
+        let o = b.toString(8);
+        while (o.length < 3) o = "0" + o;
+        out += "\\" + o;
+      }
+    } else out += c;
+  }
+  return out + "'";
+}
+
+fn joinPath(dir: string, name: string): string {
+  if (dir === "") return name;
+  if (dir.substring(dir.length - 1) === "/") return dir + name;
+  return dir + "/" + name;
+}
+
+fn baseName(p: string): string {
+  let end = p.length;
+  while (end > 1 && p.substring(end - 1, end) === "/") end -= 1;
+  const s = p.substring(0, end);
+  const i = s.lastIndexOf("/");
+  return i >= 0 ? s.substring(i + 1) : s;
+}
+
+fn asciiLowerStr(s: string): string {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 65 && c <= 90) out += String.fromCharCode(c + 32);
+    else out += s.substring(i, i + 1);
+  }
+  return out;
+}
+
+fn compareNames(a: string, b: string, caseFold: boolean): number {
+  let x = a;
+  let y = b;
+  if (caseFold) {
+    x = asciiLowerStr(a);
+    y = asciiLowerStr(b);
+  }
+  const n = x.length < y.length ? x.length : y.length;
+  for (let i = 0; i < n; i++) {
+    const cx = x.charCodeAt(i);
+    const cy = y.charCodeAt(i);
+    if (cx !== cy) return cx < cy ? -1 : 1;
+  }
+  if (x.length === y.length) return 0;
+  return x.length < y.length ? -1 : 1;
+}
+
+fn sortNames(names: string[], caseFold: boolean): string[] {
+  if (names.length <= 1) return names;
+  const mid = Math.floor(names.length / 2);
+  const left = sortNames(names.slice(0, mid), caseFold);
+  const right = sortNames(names.slice(mid), caseFold);
+  const out: string[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < left.length && j < right.length) {
+    if (compareNames(left[i], right[j], caseFold) <= 0) {
+      out.push(left[i]);
+      i += 1;
+    } else {
+      out.push(right[j]);
+      j += 1;
+    }
+  }
+  while (i < left.length) {
+    out.push(left[i]);
+    i += 1;
+  }
+  while (j < right.length) {
+    out.push(right[j]);
+    j += 1;
+  }
+  return out;
+}
+
+fn charEqFold(a: string, b: string, fold: boolean): boolean {
+  if (!fold) return a === b;
+  return asciiLowerStr(a) === asciiLowerStr(b);
+}
+
+fn matchBracket(pat: string, start: number, ch: string, fold: boolean): any {
+  let pi = start + 1;
+  let negate = false;
+  if (pi < pat.length) {
+    const c = pat.substring(pi, pi + 1);
+    if (c === "!" || c === "^") {
+      negate = true;
+      pi += 1;
+    }
+  }
+  let matched = false;
+  let first = true;
+  while (pi < pat.length) {
+    const c = pat.substring(pi, pi + 1);
+    if (c === "]" && !first) {
+      pi += 1;
+      return [pi, negate ? !matched : matched];
+    }
+    first = false;
+    if (c === "[" && pi + 1 < pat.length && pat.substring(pi + 1, pi + 2) === ":") {
+      const end = pat.indexOf(":]", pi + 2);
+      if (end >= 0) {
+        const cls = pat.substring(pi + 2, end);
+        const code = ch.charCodeAt(0);
+        let inCls = false;
+        if (cls === "alpha") inCls = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+        else if (cls === "digit") inCls = code >= 48 && code <= 57;
+        else if (cls === "alnum") inCls = (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
+        else if (cls === "upper") inCls = code >= 65 && code <= 90;
+        else if (cls === "lower") inCls = code >= 97 && code <= 122;
+        else if (cls === "space") inCls = code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11;
+        else if (cls === "blank") inCls = code === 32 || code === 9;
+        else if (cls === "punct") inCls = (code >= 33 && code <= 47) || (code >= 58 && code <= 64) || (code >= 91 && code <= 96) || (code >= 123 && code <= 126);
+        else if (cls === "xdigit") inCls = (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+        else if (cls === "print") inCls = code >= 32 && code <= 126;
+        else if (cls === "graph") inCls = code >= 33 && code <= 126;
+        else if (cls === "cntrl") inCls = code < 32 || code === 127;
+        if (inCls) matched = true;
+        pi = end + 2;
+        continue;
+      }
+    }
+    let lo = c;
+    if (c === "\\" && pi + 1 < pat.length) {
+      pi += 1;
+      lo = pat.substring(pi, pi + 1);
+    }
+    pi += 1;
+    if (pi + 1 < pat.length && pat.substring(pi, pi + 1) === "-" && pat.substring(pi + 1, pi + 2) !== "]") {
+      let hi = pat.substring(pi + 1, pi + 2);
+      pi += 2;
+      if (hi === "\\" && pi < pat.length) {
+        hi = pat.substring(pi, pi + 1);
+        pi += 1;
+      }
+      let cc = ch;
+      let l = lo;
+      let h = hi;
+      if (fold) {
+        cc = asciiLowerStr(cc);
+        l = asciiLowerStr(l);
+        h = asciiLowerStr(h);
+      }
+      if (cc >= l && cc <= h) matched = true;
+    } else {
+      if (charEqFold(lo, ch, fold)) matched = true;
+    }
+  }
+  return [-1, false];
+}
+
+fn fnmatchAt(pat: string, pi: number, name: string, ni: number, fold: boolean): boolean {
+  while (pi < pat.length) {
+    const pc = pat.substring(pi, pi + 1);
+    if (pc === "*") {
+      while (pi < pat.length && pat.substring(pi, pi + 1) === "*") pi += 1;
+      if (pi >= pat.length) return true;
+      let k = ni;
+      while (k <= name.length) {
+        if (fnmatchAt(pat, pi, name, k, fold)) return true;
+        k += 1;
+      }
+      return false;
+    }
+    if (ni >= name.length) return false;
+    const nc = name.substring(ni, ni + 1);
+    if (pc === "?") {
+      pi += 1;
+      ni += 1;
+      continue;
+    }
+    if (pc === "\\") {
+      pi += 1;
+      if (pi >= pat.length) return false;
+      const lit = pat.substring(pi, pi + 1);
+      if (!charEqFold(lit, nc, fold)) return false;
+      pi += 1;
+      ni += 1;
+      continue;
+    }
+    if (pc === "[") {
+      const r = matchBracket(pat, pi, nc, fold);
+      if (r[0] < 0) {
+        if (!charEqFold("[", nc, fold)) return false;
+        pi += 1;
+        ni += 1;
+        continue;
+      }
+      if (!r[1]) return false;
+      pi = r[0];
+      ni += 1;
+      continue;
+    }
+    if (!charEqFold(pc, nc, fold)) return false;
+    pi += 1;
+    ni += 1;
+  }
+  return ni >= name.length;
+}
+
+fn fnmatchGlob(pat: string, name: string, fold: boolean): boolean {
+  return fnmatchAt(pat, 0, name, 0, fold);
+}
+
+class FileInfo {
+  name: string = "";
+  exists: boolean = true;
+  missing: boolean = false;
+  isDir: boolean = false;
+  isSymlink: boolean = false;
+  isReg: boolean = true;
+  isChr: boolean = false;
+  isBlk: boolean = false;
+  isFifo: boolean = false;
+  isSock: boolean = false;
+  typeName: string = "regular file";
+  mtimeMs: number = 0;
+  size: number = 0;
+  err: string = "";
+  isStdin: boolean = false;
+  dev: number = 0;
+  ino: number = 0;
+  rdev: number = 0;
+}
+
+fn statFile(name: string, follow: boolean): FileInfo {
+  const fi = new FileInfo();
+  fi.name = name;
+  if (name === "-") {
+    fi.isStdin = true;
+    fi.isReg = true;
+    fi.typeName = "regular file";
+    try {
+      const st: any = fs.stat("/proc/self/fd/0");
+      fi.size = st.size;
+      fi.dev = st.dev;
+      fi.ino = st.ino;
+      if (st.isFIFO) {
+        fi.isReg = false;
+        fi.isFifo = true;
+        fi.typeName = "fifo";
+      } else if (st.isSocket) {
+        fi.isReg = false;
+        fi.isSock = true;
+        fi.typeName = "socket";
+      } else if (st.isCharacterDevice) {
+        fi.isReg = false;
+        fi.isChr = true;
+        fi.typeName = "character special file";
+      } else if (st.isDirectory) {
+        fi.isReg = false;
+        fi.isDir = true;
+        fi.typeName = "directory";
+      } else if (st.isFile) {
+        fi.typeName = st.size === 0 ? "regular empty file" : "regular file";
+      }
+    } catch (e) {
+    }
+    return fi;
+  }
+  try {
+    const st: any = follow ? fs.stat(name) : fs.lstat(name);
+    fi.mtimeMs = st.mtimeMs;
+    fi.size = st.size;
+    fi.dev = st.dev;
+    fi.ino = st.ino;
+    fi.rdev = st.rdev;
+    if (st.isDirectory) {
+      fi.isDir = true;
+      fi.isReg = false;
+      fi.typeName = "directory";
+    } else if (st.isSymbolicLink) {
+      fi.isSymlink = true;
+      fi.isReg = false;
+      fi.typeName = "symbolic link";
+    } else if (st.isCharacterDevice) {
+      fi.isChr = true;
+      fi.isReg = false;
+      fi.typeName = "character special file";
+    } else if (st.isBlockDevice) {
+      fi.isBlk = true;
+      fi.isReg = false;
+      fi.typeName = "block special file";
+    } else if (st.isFIFO) {
+      fi.isFifo = true;
+      fi.isReg = false;
+      fi.typeName = "fifo";
+    } else if (st.isSocket) {
+      fi.isSock = true;
+      fi.isReg = false;
+      fi.typeName = "socket";
+    } else {
+      fi.isReg = true;
+      fi.typeName = st.size === 0 ? "regular empty file" : "regular file";
+    }
+  } catch (e) {
+    fi.exists = false;
+    fi.missing = true;
+    fi.err = errnoText(e);
+  }
+  return fi;
+}
+
+fn devMajor(rdev: number): number {
+  return Math.floor(rdev / 256) % 4096 + Math.floor(rdev / 4294967296) * 4096;
+}
+
+fn devMinor(rdev: number): number {
+  return rdev % 256 + Math.floor(rdev / 4096) % 1048576;
+}
+
