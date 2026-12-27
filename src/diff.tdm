@@ -2337,3 +2337,993 @@ fn parsePaletteInto(o: Opts, pal: string): void {
   o.paletteErr = err;
 }
 
+class Printer {
+  opts: Opts = new Opts();
+  files: FileData[] = [new FileData(), new FileData()];
+  out: string = "";
+  err: string = "";
+  color: boolean = false;
+  lastContext: string = "reset";
+  recursive: boolean = false;
+  names: string[] = ["", ""];
+  started: boolean = false;
+  findFunctionLastSearch: number = 0;
+  findFunctionLastMatch: number = -1;
+  nextLine0: number = 0;
+  nextLine1: number = 0;
+  next0: number = 0;
+  next1: number = 0;
+  setup(opts: Opts, files: FileData[], recursive: boolean): void {
+    this.opts = opts;
+    this.files = files;
+    this.recursive = recursive;
+    const n0 = opts.labels.length > 0 ? opts.labels[0] : files[0].name;
+    const n1 = opts.labels.length > 1 ? opts.labels[1] : files[1].name;
+    this.names[0] = headerQuote(n0);
+    this.names[1] = headerQuote(n1);
+  }
+
+  setColor(ctx: string): void {
+    if (!this.color || this.lastContext === ctx) return;
+    const o = this.opts;
+    this.out += o.lc;
+    if (ctx === "header") this.out += o.hd;
+    else if (ctx === "line") this.out += o.ln;
+    else if (ctx === "add") this.out += o.ad;
+    else if (ctx === "delete") this.out += o.de;
+    else if (ctx === "reset") {
+      if (o.ec !== "") {
+        this.out += o.ec;
+        this.lastContext = ctx;
+        return;
+      }
+      this.out += o.rs;
+    }
+    this.out += o.rc;
+    this.lastContext = ctx;
+  }
+
+  beginOutput(): void {
+    if (this.started) return;
+    this.started = true;
+    const o = this.opts;
+    if (o.colorStyle === "always") this.color = true;
+    else if (o.colorStyle === "auto") {
+      this.color = o.presumeOutputTty || (!o.paginate && stdoutIsTty());
+    } else this.color = false;
+    if (o.paletteErr !== "") {
+      this.err += o.paletteErr;
+      o.paletteErr = "";
+      this.color = false;
+    }
+    if (this.recursive && !o.paginate) {
+      this.out += "diff" + o.switchString + " " + this.names[0] + " " + this.names[1] + "\n";
+    }
+    if (o.style === "context" || o.style === "unified") {
+      this.printContextHeader(o.style === "unified");
+    }
+  }
+
+  printContextLabel(mark: string, inf: FileData, name: string, label: string): void {
+    this.setColor("header");
+    if (label !== "") {
+      this.out += mark + " " + label;
+    } else {
+      let ts = inf.mtimeMs;
+      if (inf.isStdin) ts = Date.now();
+      this.out += mark + " " + name + "\t" + formatTimestamp(ts, this.opts.timeFormat);
+    }
+    this.setColor("reset");
+    this.out += "\n";
+  }
+
+  printContextHeader(unidiff: boolean): void {
+    const l0 = this.opts.labels.length > 0 ? this.opts.labels[0] : "";
+    const l1 = this.opts.labels.length > 1 ? this.opts.labels[1] : "";
+    if (unidiff) {
+      this.printContextLabel("---", this.files[0], this.names[0], l0);
+      this.printContextLabel("+++", this.files[1], this.names[1], l1);
+    } else {
+      this.printContextLabel("***", this.files[0], this.names[0], l0);
+      this.printContextLabel("---", this.files[1], this.names[1], l1);
+    }
+  }
+
+  output1Line(f: FileData, base: number, limit: number, flagFormat: string, flag: string): void {
+    const b = f.buf;
+    if (!this.opts.expandTabs) {
+      if (limit > base) this.out += b.substring(base, limit);
+      return;
+    }
+    const tabSize = this.opts.tabsize;
+    let tab = 0;
+    let column = 0;
+    let t = base;
+    while (t < limit) {
+      const c = b.charCodeAt(t);
+      if (c === 9) {
+        t += 1;
+        while (true) {
+          this.out += " ";
+          column += 1;
+          if (column >= tabSize) break;
+        }
+        tab += 1;
+        column = 0;
+      } else if (c === 13) {
+        t += 1;
+        this.out += "\r";
+        if (flagFormat !== "" && t < limit && b.charCodeAt(t) !== 10) {
+          this.out += flag + flagFormat;
+        }
+        tab = 0;
+        column = 0;
+      } else if (c === 8) {
+        t += 1;
+        if (column > 0) column -= 1;
+        else if (tab > 0) {
+          tab -= 1;
+          column = tabSize - 1;
+        } else {
+          continue;
+        }
+        this.out += "\b";
+      } else {
+        if ((c >= 32 && c < 127) || c >= 128) column += 1;
+        tab += Math.floor(column / tabSize);
+        column = column % tabSize;
+        this.out += b.substring(t, t + 1);
+        t += 1;
+      }
+    }
+  }
+
+  print1LineNl(flag: string | null, f: FileData, i: number, skipNl: boolean): void {
+    const b = f.buf;
+    const base = f.lineStarts[i + f.lineBase];
+    const limit = f.lineStarts[i + 1 + f.lineBase];
+    let flagFormat = "";
+    if (flag !== null && flag !== "") {
+      flagFormat = this.opts.initialTab ? "\t" : " ";
+      let flagOut = flag;
+      if (this.opts.suppressBlankEmpty && b.charCodeAt(base) === 10) {
+        flagFormat = "";
+        if (flag.substring(0, 1) === " ") flagOut = flag.substring(1);
+      }
+      this.out += flagOut + flagFormat;
+    }
+    let lim = limit;
+    if (skipNl && b.charCodeAt(limit - 1) === 10) lim = limit - 1;
+    this.output1Line(f, base, lim, flagFormat, flag === null ? "" : flag);
+    if ((flag === null || flag.length > 0) && b.charCodeAt(limit - 1) !== 10) {
+      this.setColor("reset");
+      this.out += "\n\\ No newline at end of file\n";
+    }
+  }
+
+  print1Line(flag: string | null, f: FileData, i: number): void {
+    this.print1LineNl(flag, f, i, false);
+  }
+
+  translateLineNumber(f: FileData, i: number): number {
+    return i + f.prefixLines + 1;
+  }
+
+  printNumberRange(sep: string, f: FileData, a: number, b: number): void {
+    const transA = this.translateLineNumber(f, a - 1) + 1;
+    const transB = this.translateLineNumber(f, b + 1) - 1;
+    if (transB > transA) this.out += String(transA) + sep + String(transB);
+    else this.out += String(transB);
+  }
+
+  printContextNumberRange(f: FileData, a: number, b: number): void {
+    const transA = this.translateLineNumber(f, a - 1) + 1;
+    const transB = this.translateLineNumber(f, b + 1) - 1;
+    if (transB <= transA) this.out += String(transB);
+    else this.out += String(transA) + "," + String(transB);
+  }
+
+  printUnidiffNumberRange(f: FileData, a: number, b: number): void {
+    const transA = this.translateLineNumber(f, a - 1) + 1;
+    const transB = this.translateLineNumber(f, b + 1) - 1;
+    if (transB <= transA) {
+      if (transB < transA) this.out += String(transB) + ",0";
+      else this.out += String(transB);
+    } else {
+      this.out += String(transA) + "," + String(transB - transA + 1);
+    }
+  }
+
+  printNormalHunk(hunk: Change[]): void {
+    const info = analyzeHunk(hunk, this.files, this.opts);
+    if (info.changes === 0) return;
+    this.beginOutput();
+    const letters = ["", "d", "a", "c"];
+    this.setColor("line");
+    this.printNumberRange(",", this.files[0], info.first0, info.last0);
+    this.out += letters[info.changes];
+    this.printNumberRange(",", this.files[1], info.first1, info.last1);
+    this.setColor("reset");
+    this.out += "\n";
+    if ((info.changes & 1) !== 0) {
+      for (let i = info.first0; i <= info.last0; i++) {
+        this.setColor("delete");
+        this.print1LineNl("<", this.files[0], i, true);
+        this.setColor("reset");
+        if (this.files[0].buf.charCodeAt(this.files[0].lineStarts[i + 1 + this.files[0].lineBase] - 1) === 10) this.out += "\n";
+      }
+    }
+    if (info.changes === 3) this.out += "---\n";
+    if ((info.changes & 2) !== 0) {
+      for (let i = info.first1; i <= info.last1; i++) {
+        this.setColor("add");
+        this.print1LineNl(">", this.files[1], i, true);
+        this.setColor("reset");
+        if (this.files[1].buf.charCodeAt(this.files[1].lineStarts[i + 1 + this.files[1].lineBase] - 1) === 10) this.out += "\n";
+      }
+    }
+  }
+
+  printNormalScript(script: Change[]): void {
+    for (const ch of script) {
+      const one: Change[] = [ch];
+      this.printNormalHunk(one);
+    }
+  }
+
+  printEdHunk(hunk: Change[]): void {
+    const info = analyzeHunk(hunk, this.files, this.opts);
+    if (info.changes === 0) return;
+    this.beginOutput();
+    const letters = ["", "d", "a", "c"];
+    this.printNumberRange(",", this.files[0], info.first0, info.last0);
+    this.out += letters[info.changes] + "\n";
+    if (info.changes !== 1) {
+      let insertMode = true;
+      const f1 = this.files[1];
+      for (let i = info.first1; i <= info.last1; i++) {
+        if (!insertMode) {
+          this.out += "a\n";
+          insertMode = true;
+        }
+        const s = f1.lineStarts[i + f1.lineBase];
+        if (f1.buf.charCodeAt(s) === 46 && f1.buf.charCodeAt(s + 1) === 10) {
+          this.out += "..\n.\ns/.//\n";
+          insertMode = false;
+        } else {
+          this.print1Line("", f1, i);
+        }
+      }
+      if (insertMode) this.out += ".\n";
+    }
+  }
+
+  printEdScript(script: Change[]): void {
+    for (const ch of script) {
+      const one: Change[] = [ch];
+      this.printEdHunk(one);
+    }
+  }
+
+  printForwardEdHunk(hunk: Change[]): void {
+    const info = analyzeHunk(hunk, this.files, this.opts);
+    if (info.changes === 0) return;
+    this.beginOutput();
+    const letters = ["", "d", "a", "c"];
+    this.out += letters[info.changes];
+    this.printNumberRange(" ", this.files[0], info.first0, info.last0);
+    this.out += "\n";
+    if (info.changes === 1) return;
+    for (let i = info.first1; i <= info.last1; i++) this.print1Line("", this.files[1], i);
+    this.out += ".\n";
+  }
+
+  printForwardEdScript(script: Change[]): void {
+    for (const ch of script) {
+      const one: Change[] = [ch];
+      this.printForwardEdHunk(one);
+    }
+  }
+
+  printRcsHunk(hunk: Change[]): void {
+    const info = analyzeHunk(hunk, this.files, this.opts);
+    if (info.changes === 0) return;
+    this.beginOutput();
+    const f0 = this.files[0];
+    const f1 = this.files[1];
+    const tf0 = this.translateLineNumber(f0, info.first0 - 1) + 1;
+    const tl0 = this.translateLineNumber(f0, info.last0 + 1) - 1;
+    if ((info.changes & 1) !== 0) {
+      this.out += "d" + String(tf0) + " " + String(tf0 <= tl0 ? tl0 - tf0 + 1 : 1) + "\n";
+    }
+    if ((info.changes & 2) !== 0) {
+      const tf1 = this.translateLineNumber(f1, info.first1 - 1) + 1;
+      const tl1 = this.translateLineNumber(f1, info.last1 + 1) - 1;
+      this.out += "a" + String(tl0) + " " + String(tf1 <= tl1 ? tl1 - tf1 + 1 : 1) + "\n";
+      for (let i = info.first1; i <= info.last1; i++) this.print1Line("", f1, i);
+    }
+  }
+
+  printRcsScript(script: Change[]): void {
+    for (const ch of script) {
+      const one: Change[] = [ch];
+      this.printRcsHunk(one);
+    }
+  }
+
+  printContextFunction(fname: string): void {
+    this.out += " ";
+    let i = 0;
+    while (i < fname.length && isSpaceCode(fname.charCodeAt(i)) && fname.charCodeAt(i) !== 10) i += 1;
+    let j = i;
+    while (j < i + 40 && j < fname.length && fname.charCodeAt(j) !== 10) j += 1;
+    while (i < j && isSpaceCode(fname.charCodeAt(j - 1))) j -= 1;
+    this.out += fname.substring(i, j);
+  }
+
+  findFunction(f: FileData, linenum: number): string | null {
+    let i = linenum;
+    const last = this.findFunctionLastSearch;
+    this.findFunctionLastSearch = i;
+    const m = this.opts.functionMatcher;
+    if (m === null) return null;
+    while (true) {
+      i -= 1;
+      if (last > i) break;
+      const s = f.lineStarts[i + f.lineBase];
+      const e = f.lineStarts[i + 1 + f.lineBase];
+      const nl = f.buf.charCodeAt(e - 1) === 10;
+      const text = f.buf.substring(s, nl ? e - 1 : e);
+      if (m.find(text, 0) !== null) {
+        this.findFunctionLastMatch = i;
+        return text;
+      }
+    }
+    if (this.findFunctionLastMatch !== -1) {
+      const s = f.lineStarts[this.findFunctionLastMatch + f.lineBase];
+      const e = f.lineStarts[this.findFunctionLastMatch + 1 + f.lineBase];
+      const nl = f.buf.charCodeAt(e - 1) === 10;
+      return f.buf.substring(s, nl ? e - 1 : e);
+    }
+    return null;
+  }
+
+  printContextHunk(hunk: Change[]): void {
+    const info = analyzeHunk(hunk, this.files, this.opts);
+    if (info.changes === 0) return;
+    const o = this.opts;
+    const f0 = this.files[0];
+    const f1 = this.files[1];
+    const minusPrefix = -f0.prefixLines;
+    const first0 = Math.max(info.first0 - o.context, minusPrefix);
+    const first1 = Math.max(info.first1 - o.context, minusPrefix);
+    const last0 = info.last0 < f0.validLines - o.context ? info.last0 + o.context : f0.validLines - 1;
+    const last1 = info.last1 < f1.validLines - o.context ? info.last1 + o.context : f1.validLines - 1;
+    let fname: string | null = null;
+    if (o.functionMatcher !== null) fname = this.findFunction(f0, first0);
+    this.beginOutput();
+    this.out += "***************";
+    if (fname !== null) this.printContextFunction(fname);
+    this.out += "\n";
+    this.setColor("line");
+    this.out += "*** ";
+    this.printContextNumberRange(f0, first0, last0);
+    this.out += " ****";
+    this.setColor("reset");
+    this.out += "\n";
+    if ((info.changes & 1) !== 0) {
+      let next = 0;
+      for (let i = first0; i <= last0; i++) {
+        this.setColor("delete");
+        while (next < hunk.length && hunk[next].line0 + hunk[next].deleted <= i) next += 1;
+        let prefix = " ";
+        if (next < hunk.length && hunk[next].line0 <= i) {
+          prefix = hunk[next].inserted > 0 ? "!" : "-";
+        }
+        this.print1LineNl(prefix, f0, i, true);
+        this.setColor("reset");
+        if (f0.buf.charCodeAt(f0.lineStarts[i + 1 + f0.lineBase] - 1) === 10) this.out += "\n";
+      }
+    }
+    this.setColor("line");
+    this.out += "--- ";
+    this.printContextNumberRange(f1, first1, last1);
+    this.out += " ----";
+    this.setColor("reset");
+    this.out += "\n";
+    if ((info.changes & 2) !== 0) {
+      let next = 0;
+      for (let i = first1; i <= last1; i++) {
+        this.setColor("add");
+        while (next < hunk.length && hunk[next].line1 + hunk[next].inserted <= i) next += 1;
+        let prefix = " ";
+        if (next < hunk.length && hunk[next].line1 <= i) {
+          prefix = hunk[next].deleted > 0 ? "!" : "+";
+        }
+        this.print1LineNl(prefix, f1, i, true);
+        this.setColor("reset");
+        if (f1.buf.charCodeAt(f1.lineStarts[i + 1 + f1.lineBase] - 1) === 10) this.out += "\n";
+      }
+    }
+  }
+
+  printUnidiffHunk(hunk: Change[]): void {
+    const info = analyzeHunk(hunk, this.files, this.opts);
+    if (info.changes === 0) return;
+    const o = this.opts;
+    const f0 = this.files[0];
+    const f1 = this.files[1];
+    const minusPrefix = -f0.prefixLines;
+    const first0 = Math.max(info.first0 - o.context, minusPrefix);
+    const first1 = Math.max(info.first1 - o.context, minusPrefix);
+    const last0 = info.last0 < f0.validLines - o.context ? info.last0 + o.context : f0.validLines - 1;
+    const last1 = info.last1 < f1.validLines - o.context ? info.last1 + o.context : f1.validLines - 1;
+    let fname: string | null = null;
+    if (o.functionMatcher !== null) fname = this.findFunction(f0, first0);
+    this.beginOutput();
+    this.setColor("line");
+    this.out += "@@ -";
+    this.printUnidiffNumberRange(f0, first0, last0);
+    this.out += " +";
+    this.printUnidiffNumberRange(f1, first1, last1);
+    this.out += " @@";
+    this.setColor("reset");
+    if (fname !== null) this.printContextFunction(fname);
+    this.out += "\n";
+    let next = 0;
+    let i = first0;
+    let j = first1;
+    while (i <= last0 || j <= last1) {
+      if (next >= hunk.length || i < hunk[next].line0) {
+        const s0 = f0.lineStarts[i + f0.lineBase];
+        if (!(o.suppressBlankEmpty && f0.buf.charCodeAt(s0) === 10)) this.out += o.initialTab ? "\t" : " ";
+        this.print1Line(null, f0, i);
+        i += 1;
+        j += 1;
+      } else {
+        let k = hunk[next].deleted;
+        while (k > 0) {
+          const s0 = f0.lineStarts[i + f0.lineBase];
+          this.setColor("delete");
+          this.out += "-";
+          if (o.initialTab && !(o.suppressBlankEmpty && f0.buf.charCodeAt(s0) === 10)) this.out += "\t";
+          this.print1LineNl(null, f0, i, true);
+          this.setColor("reset");
+          if (f0.buf.charCodeAt(f0.lineStarts[i + 1 + f0.lineBase] - 1) === 10) this.out += "\n";
+          i += 1;
+          k -= 1;
+        }
+        k = hunk[next].inserted;
+        while (k > 0) {
+          const s1 = f1.lineStarts[j + f1.lineBase];
+          this.setColor("add");
+          this.out += "+";
+          if (o.initialTab && !(o.suppressBlankEmpty && f1.buf.charCodeAt(s1) === 10)) this.out += "\t";
+          this.print1LineNl(null, f1, j, true);
+          this.setColor("reset");
+          if (f1.buf.charCodeAt(f1.lineStarts[j + 1 + f1.lineBase] - 1) === 10) this.out += "\n";
+          j += 1;
+          k -= 1;
+        }
+        next += 1;
+      }
+    }
+  }
+
+  printContextScript(script: Change[], unidiff: boolean): void {
+    const o = this.opts;
+    if (o.ignoreBlankLines || o.ignoreMatcher !== null) markIgnorable(script, this.files, o);
+    else for (const ch of script) ch.ignore = false;
+    this.findFunctionLastSearch = -this.files[0].prefixLines;
+    this.findFunctionLastMatch = -1;
+    let idx = 0;
+    while (idx < script.length) {
+      const end = findHunk(script, idx, o);
+      const hunk = script.slice(idx, end + 1);
+      if (unidiff) this.printUnidiffHunk(hunk);
+      else this.printContextHunk(hunk);
+      idx = end + 1;
+    }
+  }
+
+  groupsLetterValue(g0: Group, g1: Group, letter: string): number {
+    let g = g0;
+    let l = letter;
+    if (letter === "E") {
+      l = "e";
+      g = g1;
+    } else if (letter === "F") {
+      l = "f";
+      g = g1;
+    } else if (letter === "L") {
+      l = "l";
+      g = g1;
+    } else if (letter === "M") {
+      l = "m";
+      g = g1;
+    } else if (letter === "N") {
+      l = "n";
+      g = g1;
+    }
+    if (l === "e") return this.translateLineNumber(g.file, g.from) - 1;
+    if (l === "f") return this.translateLineNumber(g.file, g.from);
+    if (l === "l") return this.translateLineNumber(g.file, g.upto) - 1;
+    if (l === "m") return this.translateLineNumber(g.file, g.upto);
+    if (l === "n") return g.upto - g.from;
+    return -1;
+  }
+
+  formatIfdef(format: string, beg0: number, end0: number, beg1: number, end1: number): void {
+    const g0 = new Group();
+    g0.file = this.files[0];
+    g0.from = beg0;
+    g0.upto = end0;
+    const g1 = new Group();
+    g1.file = this.files[1];
+    g1.from = beg1;
+    g1.upto = end1;
+    this.formatGroup(format, 0, "", g0, g1, true);
+  }
+
+  formatGroup(format: string, pos: number, endchar: string, g0: Group, g1: Group, emit: boolean): number {
+    let f = pos;
+    while (f < format.length) {
+      const c = format.substring(f, f + 1);
+      if (c === endchar) break;
+      f += 1;
+      if (c === "%") {
+        const f1 = f;
+        if (f >= format.length) {
+          if (emit) this.out += "%";
+          break;
+        }
+        const d = format.substring(f, f + 1);
+        f += 1;
+        if (d === "%") {
+          if (emit) this.out += "%";
+          continue;
+        }
+        if (d === "(") {
+          const vals: number[] = [0, 0];
+          let bad = false;
+          for (let i = 0; i < 2; i++) {
+            if (f < format.length && isDigitChar(format.substring(f, f + 1))) {
+              let v = 0;
+              while (f < format.length && isDigitChar(format.substring(f, f + 1))) {
+                v = v * 10 + (format.charCodeAt(f) - 48);
+                f += 1;
+              }
+              vals[i] = v;
+            } else {
+              if (f >= format.length) {
+                bad = true;
+                break;
+              }
+              const v = this.groupsLetterValue(g0, g1, format.substring(f, f + 1));
+              if (v < 0) {
+                bad = true;
+                break;
+              }
+              vals[i] = v;
+              f += 1;
+            }
+            const expect = i === 0 ? "=" : "?";
+            if (f >= format.length || format.substring(f, f + 1) !== expect) {
+              bad = true;
+              break;
+            }
+            f += 1;
+          }
+          if (bad) {
+            if (emit) this.out += "%";
+            f = f1;
+            continue;
+          }
+          const equal = vals[0] === vals[1];
+          f = this.formatGroup(format, f, ":", g0, g1, emit && equal);
+          if (f < format.length) {
+            f = this.formatGroup(format, f + 1, ")", g0, g1, emit && !equal);
+            if (f < format.length) f += 1;
+          }
+          continue;
+        }
+        if (d === "<") {
+          this.printIfdefLines(this.opts.lineFormat[1], g0, emit);
+          continue;
+        }
+        if (d === "=") {
+          this.printIfdefLines(this.opts.lineFormat[0], g0, emit);
+          continue;
+        }
+        if (d === ">") {
+          this.printIfdefLines(this.opts.lineFormat[2], g1, emit);
+          continue;
+        }
+        const r = this.doPrintfSpec(format, f - 2, null, 0, g0, g1, emit);
+        if (r >= 0) {
+          f = r;
+          continue;
+        }
+        if (emit) this.out += "%";
+        f = f1;
+        continue;
+      }
+      if (emit) this.out += c;
+    }
+    return f;
+  }
+
+  printIfdefLines(format: string, group: Group, emit: boolean): void {
+    if (!emit) return;
+    const f = group.file;
+    const from = group.from;
+    const upto = group.upto;
+    if (!this.opts.expandTabs && format.substring(0, 1) === "%") {
+      if (format === "%l\n" && from < upto) {
+        const s = f.lineStarts[from + f.lineBase];
+        let e = f.lineStarts[upto + f.lineBase];
+        if (f.buf.charCodeAt(e - 1) !== 10) e += 1;
+        this.out += f.buf.substring(s, e);
+        return;
+      }
+      if (format === "%L") {
+        const s = f.lineStarts[from + f.lineBase];
+        const e = f.lineStarts[upto + f.lineBase];
+        this.out += f.buf.substring(s, e);
+        return;
+      }
+    }
+    for (let n = from; n < upto; n++) {
+      let p = 0;
+      while (p < format.length) {
+        const c = format.substring(p, p + 1);
+        p += 1;
+        if (c === "%") {
+          const p1 = p;
+          if (p >= format.length) {
+            this.out += "%";
+            break;
+          }
+          const d = format.substring(p, p + 1);
+          p += 1;
+          if (d === "%") {
+            this.out += "%";
+            continue;
+          }
+          if (d === "l") {
+            const s = f.lineStarts[n + f.lineBase];
+            const e = f.lineStarts[n + 1 + f.lineBase];
+            const lim = f.buf.charCodeAt(e - 1) === 10 ? e - 1 : e;
+            this.output1Line(f, s, lim, "", "");
+            continue;
+          }
+          if (d === "L") {
+            const s = f.lineStarts[n + f.lineBase];
+            const e = f.lineStarts[n + 1 + f.lineBase];
+            this.output1Line(f, s, e, "", "");
+            continue;
+          }
+          const r = this.doPrintfSpec(format, p - 2, f, n, null, null, true);
+          if (r >= 0) {
+            p = r;
+            continue;
+          }
+          this.out += "%";
+          p = p1;
+          continue;
+        }
+        this.out += c;
+      }
+    }
+  }
+
+  doPrintfSpec(format: string, specStart: number, file: FileData | null, n: number, g0: Group | null, g1: Group | null, emit: boolean): number {
+    let f = specStart + 1;
+    let flags = "";
+    while (f < format.length) {
+      const c = format.substring(f, f + 1);
+      if (c === "-" || c === "'" || c === "0") {
+        flags += c;
+        f += 1;
+      } else break;
+    }
+    let width = "";
+    while (f < format.length && isDigitChar(format.substring(f, f + 1))) {
+      width += format.substring(f, f + 1);
+      f += 1;
+    }
+    let prec = "";
+    if (f < format.length && format.substring(f, f + 1) === ".") {
+      f += 1;
+      while (f < format.length && isDigitChar(format.substring(f, f + 1))) {
+        prec += format.substring(f, f + 1);
+        f += 1;
+      }
+    }
+    if (f >= format.length) return -1;
+    const conv = format.substring(f, f + 1);
+    f += 1;
+    if (f >= format.length) return -1;
+    const c1 = format.substring(f, f + 1);
+    f += 1;
+    if (conv === "c") {
+      if (c1 !== "'") return -1;
+      if (f >= format.length) return -1;
+      const ch = format.substring(f, f + 1);
+      if (ch === "'" || ch === "\u0000") return -1;
+      if (ch === "\\") {
+        f += 1;
+        let value = 0;
+        let digits = 0;
+        while (f < format.length && format.substring(f, f + 1) !== "'") {
+          const d = format.substring(f, f + 1);
+          if (d < "0" || d > "7") return -1;
+          value = value * 8 + (format.charCodeAt(f) - 48);
+          f += 1;
+          digits += 1;
+        }
+        if (f >= format.length) return -1;
+        if (digits < 1 || digits > 3) return -1;
+        f += 1;
+        if (emit) this.out += String.fromCharCode(value & 255);
+        return f;
+      }
+      f += 1;
+      if (f >= format.length || format.substring(f, f + 1) !== "'") return -1;
+      f += 1;
+      if (emit) this.out += ch;
+      return f;
+    }
+    if (conv === "d" || conv === "o" || conv === "x" || conv === "X") {
+      let value = 0;
+      if (file !== null) {
+        if (c1 !== "n") return -1;
+        value = this.translateLineNumber(file, n);
+      } else {
+        if (g0 === null || g1 === null) return -1;
+        value = this.groupsLetterValue(g0, g1, c1);
+        if (value < 0) return -1;
+      }
+      if (emit) this.out += formatInt(value, flags, width, prec, conv);
+      return f;
+    }
+    return -1;
+  }
+
+  printIfdefScript(script: Change[]): void {
+    this.nextLine0 = -this.files[0].prefixLines;
+    this.nextLine1 = -this.files[0].prefixLines;
+    for (const ch of script) {
+      const one: Change[] = [ch];
+      this.printIfdefHunk(one);
+    }
+    if (this.nextLine0 < this.files[0].validLines || this.nextLine1 < this.files[1].validLines) {
+      this.beginOutput();
+      this.formatIfdef(this.opts.groupFormat[0], this.nextLine0, this.files[0].validLines, this.nextLine1, this.files[1].validLines);
+    }
+  }
+
+  printIfdefHunk(hunk: Change[]): void {
+    const info = analyzeHunk(hunk, this.files, this.opts);
+    if (info.changes === 0) return;
+    this.beginOutput();
+    if (this.nextLine0 < info.first0 || this.nextLine1 < info.first1) {
+      this.formatIfdef(this.opts.groupFormat[0], this.nextLine0, info.first0, this.nextLine1, info.first1);
+    }
+    this.nextLine0 = info.last0 + 1;
+    this.nextLine1 = info.last1 + 1;
+    this.formatIfdef(this.opts.groupFormat[info.changes], info.first0, this.nextLine0, info.first1, this.nextLine1);
+  }
+
+  tabFromTo(from: number, to: number): number {
+    let f = from;
+    if (!this.opts.expandTabs) {
+      const tabSize = this.opts.tabsize;
+      let tab = f + tabSize - (f % tabSize);
+      while (tab <= to) {
+        this.out += "\t";
+        f = tab;
+        tab += tabSize;
+      }
+    }
+    while (f < to) {
+      this.out += " ";
+      f += 1;
+    }
+    return to;
+  }
+
+  printHalfLine(f: FileData, i: number, indent: number, outBound: number): number {
+    const b = f.buf;
+    const tabSize = this.opts.tabsize;
+    let inPos = 0;
+    let outPos = 0;
+    let tp = f.lineStarts[i + f.lineBase];
+    const limit = f.lineStarts[i + 1 + f.lineBase];
+    while (tp < limit) {
+      const c = b.charCodeAt(tp);
+      tp += 1;
+      if (c === 9) {
+        const spaces = tabSize - (inPos % tabSize);
+        let tabstop = inPos + spaces;
+        if (inPos === outPos) {
+          if (this.opts.expandTabs) {
+            if (outBound < tabstop) tabstop = outBound;
+            while (outPos < tabstop) {
+              this.out += " ";
+              outPos += 1;
+            }
+          } else if (tabstop < outBound) {
+            outPos = tabstop;
+            this.out += "\t";
+          }
+        }
+        inPos = tabstop;
+      } else if (c === 13) {
+        this.out += "\r";
+        this.tabFromTo(0, indent);
+        inPos = 0;
+        outPos = 0;
+      } else if (c === 8) {
+        if (inPos !== 0) {
+          inPos -= 1;
+          if (inPos < outBound) {
+            if (outPos <= inPos) {
+              while (outPos < inPos) {
+                this.out += " ";
+                outPos += 1;
+              }
+            } else {
+              outPos = inPos;
+              this.out += "\b";
+            }
+          }
+        }
+      } else if (c === 10) {
+        return outPos;
+      } else if (c === 0 || c === 7 || c === 12 || c === 11) {
+        if (inPos <= outBound) this.out += b.substring(tp - 1, tp);
+      } else {
+        let width = 0;
+        if (c >= 32 && c < 127) width = 1;
+        else if (c >= 128) width = 1;
+        if (width > 0) inPos += width;
+        if (inPos <= outBound) {
+          outPos = inPos;
+          this.out += b.substring(tp - 1, tp);
+        }
+      }
+    }
+    return outPos;
+  }
+
+  print1SdiffLine(left: FileData | null, li: number, sepIn: string, right: FileData | null, ri: number): void {
+    const hw = this.opts.halfWidth;
+    const c2o = this.opts.column2Offset;
+    let col = 0;
+    let putNewline = false;
+    let colorToReset = false;
+    let sep = sepIn;
+    if (sep === "<") {
+      this.setColor("delete");
+      colorToReset = true;
+    } else if (sep === ">") {
+      this.setColor("add");
+      colorToReset = true;
+    }
+    if (left !== null) {
+      if (left.buf.charCodeAt(left.lineStarts[li + 1 + left.lineBase] - 1) === 10) putNewline = true;
+      col = this.printHalfLine(left, li, 0, hw);
+    }
+    if (sep !== " ") {
+      col = this.tabFromTo(col, Math.floor((hw + c2o - 1) / 2)) + 1;
+      if (sep === "|" && right !== null) {
+        const rnl = right.buf.charCodeAt(right.lineStarts[ri + 1 + right.lineBase] - 1) === 10;
+        if (putNewline !== rnl) sep = putNewline ? "/" : "\\";
+      }
+      this.out += sep;
+    }
+    if (right !== null) {
+      if (right.buf.charCodeAt(right.lineStarts[ri + 1 + right.lineBase] - 1) === 10) putNewline = true;
+      const rs = right.lineStarts[ri + right.lineBase];
+      if (right.buf.charCodeAt(rs) !== 10) {
+        col = this.tabFromTo(col, c2o);
+        this.printHalfLine(right, ri, col, hw);
+      }
+    }
+    if (putNewline) this.out += "\n";
+    if (colorToReset) this.setColor("reset");
+  }
+
+  printSdiffCommonLines(limit0: number, limit1: number): void {
+    let i0 = this.next0;
+    let i1 = this.next1;
+    const o = this.opts;
+    if (!o.suppressCommonLines && (i0 !== limit0 || i1 !== limit1)) {
+      if (o.sdiffMergeAssist) this.out += "i" + String(limit0 - i0) + "," + String(limit1 - i1) + "\n";
+      if (!o.leftColumn) {
+        while (i0 !== limit0 && i1 !== limit1) {
+          this.print1SdiffLine(this.files[0], i0, " ", this.files[1], i1);
+          i0 += 1;
+          i1 += 1;
+        }
+        while (i1 !== limit1) {
+          this.print1SdiffLine(null, 0, ")", this.files[1], i1);
+          i1 += 1;
+        }
+      }
+      while (i0 !== limit0) {
+        this.print1SdiffLine(this.files[0], i0, "(", null, 0);
+        i0 += 1;
+      }
+    }
+    this.next0 = limit0;
+    this.next1 = limit1;
+  }
+
+  printSdiffHunk(hunk: Change[]): void {
+    const info = analyzeHunk(hunk, this.files, this.opts);
+    if (info.changes === 0) return;
+    this.printSdiffCommonLines(info.first0, info.first1);
+    if (this.opts.sdiffMergeAssist) {
+      this.out += "c" + String(info.last0 - info.first0 + 1) + "," + String(info.last1 - info.first1 + 1) + "\n";
+    }
+    let changes = info.changes;
+    let first0 = info.first0;
+    let first1 = info.first1;
+    if (changes === 3) {
+      let i = first0;
+      let j = first1;
+      while (i <= info.last0 && j <= info.last1) {
+        this.print1SdiffLine(this.files[0], i, "|", this.files[1], j);
+        i += 1;
+        j += 1;
+      }
+      changes = (i <= info.last0 ? 1 : 0) + (j <= info.last1 ? 2 : 0);
+      this.next0 = i;
+      first0 = i;
+      this.next1 = j;
+      first1 = j;
+    }
+    if ((changes & 2) !== 0) {
+      let j = first1;
+      while (j <= info.last1) {
+        this.print1SdiffLine(null, 0, ">", this.files[1], j);
+        j += 1;
+      }
+      this.next1 = j;
+    }
+    if ((changes & 1) !== 0) {
+      let i = first0;
+      while (i <= info.last0) {
+        this.print1SdiffLine(this.files[0], i, "<", null, 0);
+        i += 1;
+      }
+      this.next0 = i;
+    }
+  }
+
+  printSdiffScript(script: Change[]): void {
+    this.beginOutput();
+    this.next0 = -this.files[0].prefixLines;
+    this.next1 = -this.files[0].prefixLines;
+    for (const ch of script) {
+      const one: Change[] = [ch];
+      this.printSdiffHunk(one);
+    }
+    this.printSdiffCommonLines(this.files[0].validLines, this.files[1].validLines);
+  }
+
+  printScript(script: Change[]): void {
+    const style = this.opts.style;
+    if (style === "normal") this.printNormalScript(script);
+    else if (style === "unified") this.printContextScript(script, true);
+    else if (style === "context") this.printContextScript(script, false);
+    else if (style === "ed") this.printEdScript(script);
+    else if (style === "forward-ed") this.printForwardEdScript(script);
+    else if (style === "rcs") this.printRcsScript(script);
+    else if (style === "ifdef") this.printIfdefScript(script);
+    else if (style === "sdiff") this.printSdiffScript(script);
+  }
+}
+
