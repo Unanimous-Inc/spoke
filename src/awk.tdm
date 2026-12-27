@@ -1,0 +1,383 @@
+// awk: the pattern scanning and processing language, with GNU awk's surface
+// and exit codes. The lexer and parser build an AST; the interpreter walks it
+// over records read from files or standard input. Values follow awk's four
+// kinds (uninitialised, number, string, strnum) and number formatting goes
+// through decimal.tdm so %g, %e and %f round the way glibc does.
+
+import { Result } from "./grep.tdm";
+import {
+  Value, uninitVal, numVal, strVal, strnumVal, toNum, toStr, toOutStr, isTrue,
+  compare, truncNum, formatPrintf, formatOne, normalizeRegex, validateRegex,
+  fixBracketFirst, inputVal, K_UNINIT, K_NUM, K_STR, K_STRNUM
+} from "./awkval.tdm";
+import { posixClasses } from "./pattern.tdm";
+
+class Token {
+  kind: string = "";
+  text: string = "";
+  num: number = 0;
+  pos: number = 0;
+  line: number = 1;
+  constructor(kind: string, text: string, pos: number, line: number) {
+    this.kind = kind;
+    this.text = text;
+    this.pos = pos;
+    this.line = line;
+  }
+}
+
+fn isKeyword(s: string): boolean {
+  if (s === "BEGIN" || s === "END" || s === "function" || s === "func") return true;
+  if (s === "if" || s === "else" || s === "while" || s === "do" || s === "for") return true;
+  if (s === "in" || s === "break" || s === "continue" || s === "next" || s === "nextfile") return true;
+  if (s === "exit" || s === "return" || s === "delete" || s === "print" || s === "printf") return true;
+  if (s === "getline") return true;
+  return false;
+}
+
+fn hexDigit(c: number): number {
+  if (c >= 48 && c <= 57) return c - 48;
+  if (c >= 65 && c <= 70) return c - 55;
+  if (c >= 97 && c <= 102) return c - 87;
+  return -1;
+}
+
+fn isDigitCode(c: number): boolean { return c >= 48 && c <= 57; }
+
+fn isSpaceCode(c: number): boolean {
+  return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+}
+
+fn isValidVarName(s: string): boolean {
+  if (s.length === 0) return false;
+  const c0 = s.charCodeAt(0);
+  if (!((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122) || c0 === 95)) return false;
+  for (let i = 1; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (!((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95)) return false;
+  }
+  return true;
+}
+
+fn escapeRegexChar(ch: string): string {
+  const c = ch.substring(0, 1);
+  if (".*+?()[]{}|^$\\/".indexOf(c) >= 0) return "\\" + c;
+  return c;
+}
+
+fn pathErrText(e: any): string {
+  let msg = "";
+  try {
+    msg = String(e);
+  } catch (e2) {
+    msg = "I/O error";
+  }
+  if (msg.indexOf("ENOENT") >= 0) return "No such file or directory";
+  if (msg.indexOf("EACCES") >= 0) return "Permission denied";
+  if (msg.indexOf("ENOTDIR") >= 0) return "Not a directory";
+  if (msg.indexOf("ELOOP") >= 0) return "Too many levels of symbolic links";
+  if (msg.indexOf("EISDIR") >= 0) return "Is a directory";
+  return msg;
+}
+
+class Lexer {
+  src: string = "";
+  pos: number = 0;
+  line: number = 1;
+
+  constructor(src: string) {
+    this.src = src;
+  }
+
+  readEscape(): string {
+    const s = this.src;
+    const n = s.length;
+    const c = s.charCodeAt(this.pos);
+    if (c === 110) { this.pos += 1; return "\n"; }
+    if (c === 116) { this.pos += 1; return "\t"; }
+    if (c === 114) { this.pos += 1; return "\r"; }
+    if (c === 102) { this.pos += 1; return "\f"; }
+    if (c === 118) { this.pos += 1; return "\v"; }
+    if (c === 97) { this.pos += 1; return "\u0007"; }
+    if (c === 98) { this.pos += 1; return "\b"; }
+    if (c === 92) { this.pos += 1; return "\\"; }
+    if (c === 34) { this.pos += 1; return "\""; }
+    if (c === 47) { this.pos += 1; return "/"; }
+    if (c === 120) {
+      let j = this.pos + 1;
+      let v = 0;
+      let cnt = 0;
+      while (j < n && cnt < 2) {
+        const h = hexDigit(s.charCodeAt(j));
+        if (h < 0) break;
+        v = v * 16 + h;
+        j += 1;
+        cnt += 1;
+      }
+      if (cnt === 0) {
+        this.pos += 1;
+        return "x";
+      }
+      this.pos = j;
+      return String.fromCharCode(v);
+    }
+    if (c >= 48 && c <= 55) {
+      let j = this.pos;
+      let v = 0;
+      let cnt = 0;
+      while (j < n && cnt < 3 && s.charCodeAt(j) >= 48 && s.charCodeAt(j) <= 55) {
+        v = v * 8 + (s.charCodeAt(j) - 48);
+        j += 1;
+        cnt += 1;
+      }
+      this.pos = j;
+      return String.fromCharCode(v & 255);
+    }
+    this.pos += 1;
+    return s.substring(this.pos - 1, this.pos);
+  }
+
+  next(): Token {
+    const s = this.src;
+    const n = s.length;
+    while (true) {
+      if (this.pos >= n) return new Token("eof", "", this.pos, this.line);
+      const c = s.charCodeAt(this.pos);
+      if (c === 32 || c === 9 || c === 13) {
+        this.pos += 1;
+        continue;
+      }
+      if (c === 92) {
+        let j = this.pos + 1;
+        if (j < n && s.charCodeAt(j) === 13) j += 1;
+        if (j < n && s.charCodeAt(j) === 10) {
+          this.pos = j + 1;
+          this.line += 1;
+          continue;
+        }
+        this.pos += 1;
+        continue;
+      }
+      if (c === 35) {
+        while (this.pos < n && s.charCodeAt(this.pos) !== 10) this.pos += 1;
+        continue;
+      }
+      if (c === 10) {
+        const t = new Token("newline", "\n", this.pos, this.line);
+        this.pos += 1;
+        this.line += 1;
+        return t;
+      }
+      break;
+    }
+    const start = this.pos;
+    const line = this.line;
+    const c = s.charCodeAt(this.pos);
+    if (isDigitCode(c) || (c === 46 && this.pos + 1 < n && isDigitCode(s.charCodeAt(this.pos + 1)))) {
+      let i = this.pos;
+      while (i < n && isDigitCode(s.charCodeAt(i))) i += 1;
+      if (i < n && s.charCodeAt(i) === 46) {
+        i += 1;
+        while (i < n && isDigitCode(s.charCodeAt(i))) i += 1;
+      }
+      if (i < n && (s.charCodeAt(i) === 101 || s.charCodeAt(i) === 69)) {
+        let j = i + 1;
+        if (j < n && (s.charCodeAt(j) === 43 || s.charCodeAt(j) === 45)) j += 1;
+        let cnt = 0;
+        while (j < n && isDigitCode(s.charCodeAt(j))) {
+          j += 1;
+          cnt += 1;
+        }
+        if (cnt > 0) i = j;
+      }
+      const text = s.substring(this.pos, i);
+      this.pos = i;
+      const t = new Token("num", text, start, line);
+      t.num = Number(text);
+      return t;
+    }
+    if (c === 34) {
+      this.pos += 1;
+      let out = "";
+      while (this.pos < n) {
+        const ch = s.charCodeAt(this.pos);
+        if (ch === 34) {
+          this.pos += 1;
+          return new Token("str", out, start, line);
+        }
+        if (ch === 10) throw new Flow("error", null, "newline in string at line " + String(this.line));
+        if (ch === 92) {
+          this.pos += 1;
+          if (this.pos >= n) break;
+          const e = s.charCodeAt(this.pos);
+          if (e === 10) {
+            this.pos += 1;
+            this.line += 1;
+            continue;
+          }
+          if (e === 13) {
+            this.pos += 1;
+            if (this.pos < n && s.charCodeAt(this.pos) === 10) {
+              this.pos += 1;
+              this.line += 1;
+            }
+            continue;
+          }
+          out += this.readEscape();
+          continue;
+        }
+        out += s.substring(this.pos, this.pos + 1);
+        this.pos += 1;
+      }
+      throw new Flow("error", null, "unterminated string at line " + String(line));
+    }
+    if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95) {
+      let i = this.pos + 1;
+      while (i < n) {
+        const d = s.charCodeAt(i);
+        if ((d >= 48 && d <= 57) || (d >= 65 && d <= 90) || (d >= 97 && d <= 122) || d === 95) i += 1;
+        else break;
+      }
+      const text = s.substring(this.pos, i);
+      this.pos = i;
+      if (isKeyword(text)) return new Token("kw", text, start, line);
+      return new Token("ident", text, start, line);
+    }
+    const three = s.substring(this.pos, this.pos + 3);
+    if (three === "**=") {
+      this.pos += 3;
+      return new Token("op", "**=", start, line);
+    }
+    const two = s.substring(this.pos, this.pos + 2);
+    if (two === "**" || two === "++" || two === "--" || two === "+=" || two === "-=" || two === "*=" || two === "/=" || two === "%=" || two === "^=" || two === "==" || two === "!=" || two === "<=" || two === ">=" || two === "&&" || two === "||" || two === "!~" || two === ">>") {
+      this.pos += 2;
+      return new Token("op", two, start, line);
+    }
+    const one = s.substring(this.pos, this.pos + 1);
+    if ("+-*/%^<>=!~?:()[]{},;$|".indexOf(one) >= 0) {
+      this.pos += 1;
+      return new Token("op", one, start, line);
+    }
+    throw new Flow("error", null, "unexpected character `" + one + "' at line " + String(line));
+  }
+
+  readRegexFrom(startPos: number): Token {
+    const s = this.src;
+    const n = s.length;
+    let i = startPos + 1;
+    let out = "";
+    let inBracket = false;
+    let first = false;
+    while (i < n) {
+      const ch = s.substring(i, i + 1);
+      if (ch === "\\") {
+        if (i + 1 >= n) throw new Flow("error", null, "unterminated regex");
+        out += "\\" + s.substring(i + 1, i + 2);
+        if (inBracket) first = false;
+        i += 2;
+        continue;
+      }
+      if (inBracket) {
+        if (ch === "[" && i + 1 < n && s.substring(i + 1, i + 2) === ":") {
+          const end = s.indexOf(":]", i + 2);
+          if (end >= 0) {
+            out += s.substring(i, end + 2);
+            i = end + 2;
+            first = false;
+            continue;
+          }
+        }
+        if (ch === "]" && !first) {
+          inBracket = false;
+          out += ch;
+          i += 1;
+          continue;
+        }
+        if (ch === "^" && first) {
+          out += ch;
+          i += 1;
+          continue;
+        }
+        out += ch;
+        first = false;
+        i += 1;
+        continue;
+      }
+      if (ch === "[") {
+        inBracket = true;
+        first = true;
+        out += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === "/") {
+        i += 1;
+        this.pos = i;
+        return new Token("regex", out, startPos, this.line);
+      }
+      if (ch === "\n") throw new Flow("error", null, "newline in regex at line " + String(this.line));
+      out += ch;
+      i += 1;
+    }
+    throw new Flow("error", null, "unterminated regex");
+  }
+}
+
+class Node {
+  kind: string = "";
+  op: string = "";
+  name: string = "";
+  num: number = 0;
+  str: string = "";
+  kids: Node[] = [];
+  a: Node | null = null;
+  b: Node | null = null;
+  c: Node | null = null;
+  d: Node | null = null;
+  line: number = 0;
+  re: any = null;
+  constructor(kind: string) {
+    this.kind = kind;
+  }
+}
+
+class Rule {
+  kind: string = "main";
+  pattern: Node | null = null;
+  pattern2: Node | null = null;
+  action: Node | null = null;
+  rangeActive: boolean = false;
+  constructor(kind: string, pattern: Node | null, pattern2: Node | null, action: Node | null) {
+    this.kind = kind;
+    this.pattern = pattern;
+    this.pattern2 = pattern2;
+    this.action = action;
+  }
+}
+
+class Func {
+  name: string = "";
+  params: string[] = [];
+  arrayParams: boolean[] = [];
+  body: Node;
+  constructor(name: string, params: string[], body: Node) {
+    this.name = name;
+    this.params = params;
+    this.body = body;
+    for (let i = 0; i < params.length; i++) this.arrayParams.push(false);
+  }
+}
+
+class Program {
+  rules: Rule[] = [];
+  funcs: Record<string, Func> = {};
+  funcNames: string[] = [];
+}
+
+fn isLvalueKind(k: string): boolean {
+  return k === "var" || k === "field" || k === "array";
+}
+
+fn isAssignOp(t: string): boolean {
+  return t === "=" || t === "+=" || t === "-=" || t === "*=" || t === "/=" || t === "%=" || t === "^=" || t === "**=";
+}
