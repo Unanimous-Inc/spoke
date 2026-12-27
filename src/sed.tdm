@@ -1231,6 +1231,34 @@ class Record {
   }
 }
 
+class RecordStream {
+  names: string[];
+  nameIdx: number = 0;
+  recs: Record[] = [];
+  recIdx: number = 0;
+  load: (name: string) => Record[] | null;
+  constructor(names: string[], load: (name: string) => Record[] | null) {
+    this.names = names;
+    this.load = load;
+  }
+  hasNext(): boolean {
+    while (this.recIdx >= this.recs.length) {
+      if (this.nameIdx >= this.names.length) return false;
+      const name = this.names[this.nameIdx];
+      this.nameIdx += 1;
+      const r = this.load(name);
+      this.recs = r === null ? [] : r;
+      this.recIdx = 0;
+    }
+    return true;
+  }
+  next(): Record {
+    const r = this.recs[this.recIdx];
+    this.recIdx += 1;
+    return r;
+  }
+}
+
 class SubResult {
   text: string = "";
   changed: boolean = false;
@@ -1328,6 +1356,9 @@ class Engine {
     this.lineNumber = 0;
     this.hold = "";
     this.holdChomped = true;
+    this.rNames = [];
+    this.rData = [];
+    this.rPos = [];
     for (let i = 0; i < this.cmds.length; i++) {
       this.rangeActive[i] = false;
       this.rangeDone[i] = false;
@@ -1510,10 +1541,10 @@ class Engine {
     return res;
   }
 
-  addressMatches(addr: Address, lineNo: number, isLast: boolean, pat: string): MatchResult {
+  addressMatches(addr: Address, lineNo: number, lastFn: () => boolean, pat: string): MatchResult {
     const res = new MatchResult();
     if (addr.kind === "line") { res.ok = lineNo === addr.num; return res; }
-    if (addr.kind === "last") { res.ok = isLast; return res; }
+    if (addr.kind === "last") { res.ok = lastFn(); return res; }
     if (addr.kind === "step") {
       if (addr.step === 0) { res.ok = lineNo === addr.num; return res; }
       if (lineNo < addr.num) { res.ok = false; return res; }
@@ -1529,12 +1560,12 @@ class Engine {
     return res;
   }
 
-  commandMatches(cmd: Command, pc: number, lineNo: number, isLast: boolean, pat: string): MatchResult {
+  commandMatches(cmd: Command, pc: number, lineNo: number, lastFn: () => boolean, pat: string): MatchResult {
     const res = new MatchResult();
     if (cmd.a1 === null) { res.ok = true; return res; }
     let matched = false;
     if (cmd.a2 === null) {
-      const m = this.addressMatches(cmd.a1, lineNo, isLast, pat);
+      const m = this.addressMatches(cmd.a1, lineNo, lastFn, pat);
       if (m.err !== "") { res.err = m.err; return res; }
       matched = m.ok;
     } else if (cmd.a1.kind === "line" && cmd.a1.num === 0) {
@@ -1542,12 +1573,12 @@ class Engine {
         matched = false;
       } else {
         matched = true;
-        const m2 = this.addressMatches(cmd.a2, lineNo, isLast, pat);
+        const m2 = this.addressMatches(cmd.a2, lineNo, lastFn, pat);
         if (m2.err !== "") { res.err = m2.err; return res; }
         if (m2.ok) this.rangeDone[pc] = true;
       }
     } else if (!this.rangeActive[pc]) {
-      const m1 = this.addressMatches(cmd.a1, lineNo, isLast, pat);
+      const m1 = this.addressMatches(cmd.a1, lineNo, lastFn, pat);
       if (m1.err !== "") { res.err = m1.err; return res; }
       if (m1.ok) {
         matched = true;
@@ -1556,7 +1587,7 @@ class Engine {
         if (cmd.a2.kind === "line") {
           if (lineNo >= cmd.a2.num) this.rangeActive[pc] = false;
         } else if (cmd.a2.kind === "last") {
-          if (isLast) this.rangeActive[pc] = false;
+          if (lastFn()) this.rangeActive[pc] = false;
         } else if (cmd.a2.kind === "plus") {
           this.rangeEnd[pc] = lineNo + cmd.a2.num;
           if (this.rangeEnd[pc] <= lineNo) this.rangeActive[pc] = false;
@@ -1579,11 +1610,11 @@ class Engine {
       if (cmd.a2.kind === "line") {
         if (lineNo >= cmd.a2.num) this.rangeActive[pc] = false;
       } else if (cmd.a2.kind === "last") {
-        if (isLast) this.rangeActive[pc] = false;
+        if (lastFn()) this.rangeActive[pc] = false;
       } else if (cmd.a2.kind === "plus" || cmd.a2.kind === "tilde") {
         if (lineNo >= this.rangeEnd[pc]) this.rangeActive[pc] = false;
       } else if (cmd.a2.kind === "regex") {
-        const m2 = this.addressMatches(cmd.a2, lineNo, isLast, pat);
+        const m2 = this.addressMatches(cmd.a2, lineNo, lastFn, pat);
         if (m2.err !== "") { res.err = m2.err; return res; }
         if (m2.ok) this.rangeActive[pc] = false;
       }
@@ -1739,13 +1770,10 @@ class Engine {
   // runRecords executes the program over one stream of records. When
   // separateFile is true, n/N at end of stream end this file rather than the
   // whole run.
-  runRecords(records: Record[], separateFile: boolean): void {
-    let idx = 0;
-    const total = records.length;
-    while (idx < total) {
+  runRecords(stream: RecordStream, separateFile: boolean): void {
+    while (stream.hasNext()) {
       if (this.quit) return;
-      const rec = records[idx];
-      idx += 1;
+      const rec = stream.next();
       this.lineNumber += 1;
       this.pat = rec.text;
       this.chomped = rec.chomped;
@@ -1757,8 +1785,7 @@ class Engine {
       let restart = false;
       while (pc < this.cmds.length) {
         const cmd = this.cmds[pc];
-        const isLast = idx >= total;
-        const mr = this.commandMatches(cmd, pc, this.lineNumber, isLast, this.pat);
+        const mr = this.commandMatches(cmd, pc, this.lineNumber, () => !stream.hasNext(), this.pat);
         if (mr.err !== "") {
           this.err += this.prog + ": " + mr.err + "\n";
           if (this.exitStatus < 1) this.exitStatus = 1;
@@ -1827,12 +1854,11 @@ class Engine {
         if (ch === "n") {
           if (!this.opts.quiet) this.sink.emit(this.pat, this.chomped);
           this.flushAppend();
-          if (idx >= total) {
+          if (!stream.hasNext()) {
             deleted = true;
             break;
           }
-          const next = records[idx];
-          idx += 1;
+          const next = stream.next();
           this.lineNumber += 1;
           this.pat = next.text;
           this.chomped = next.chomped;
@@ -1842,15 +1868,14 @@ class Engine {
           continue;
         }
         if (ch === "N") {
-          if (idx >= total) {
+          if (!stream.hasNext()) {
             if (!this.opts.quiet) this.sink.emit(this.pat, this.chomped);
             this.flushAppend();
             deleted = true;
             break;
           }
           this.flushAppend();
-          const next = records[idx];
-          idx += 1;
+          const next = stream.next();
           this.lineNumber += 1;
           this.pat = this.pat + this.sep + next.text;
           this.chomped = next.chomped;
@@ -2064,7 +2089,7 @@ class Engine {
       if (!st.isFile) {
         this.err += this.prog + ": couldn't edit " + file + ": not a regular file\n";
         if (this.exitStatus < 4) this.exitStatus = 4;
-        continue;
+        return;
       }
       let content = "";
       try {
@@ -2077,7 +2102,7 @@ class Engine {
       this.resetFileState();
       this.sink = new Sink(this.sep);
       const recs = splitRecords(content, this.sep, file);
-      this.runRecords(recs, true);
+      this.runRecords(new RecordStream([file], (n: string) => recs), true);
       const outText = this.sink.text();
       counter += 1;
       const tempPath = editPath + ".spoke-sed-tmp-" + String(os.getpid()) + "-" + String(counter);
@@ -2147,15 +2172,11 @@ class Engine {
         const recs = this.readInputFile(name, stdinOnce);
         if (recs === null) continue;
         this.resetFileState();
-        this.runRecords(recs, true);
+        this.runRecords(new RecordStream([name], (n: string) => recs), true);
       }
     } else {
-      const all: Record[] = [];
-      for (const name of names) {
-        const recs = this.readInputFile(name, stdinOnce);
-        if (recs !== null) for (const r of recs) all.push(r);
-      }
-      if (!this.quit) this.runRecords(all, false);
+      const stream = new RecordStream(names, (n: string) => this.readInputFile(n, stdinOnce));
+      this.runRecords(stream, false);
     }
     res.out = this.sink.text();
     res.err = this.err;
