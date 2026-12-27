@@ -381,3 +381,905 @@ fn isLvalueKind(k: string): boolean {
 fn isAssignOp(t: string): boolean {
   return t === "=" || t === "+=" || t === "-=" || t === "*=" || t === "/=" || t === "%=" || t === "^=" || t === "**=";
 }
+
+class Parser {
+  lx: Lexer;
+  cur: Token;
+  nextTok: Token | null = null;
+  noGT: boolean = false;
+  loopDepth: number = 0;
+  inFunction: boolean = false;
+  ruleKind: string = "main";
+
+  constructor(src: string) {
+    this.lx = new Lexer(src);
+    this.cur = this.lx.next();
+  }
+
+  advance(): void {
+    if (this.nextTok !== null) {
+      this.cur = this.nextTok;
+      this.nextTok = null;
+    } else {
+      this.cur = this.lx.next();
+    }
+  }
+
+  peek(): Token {
+    if (this.nextTok === null) this.nextTok = this.lx.next();
+    return this.nextTok;
+  }
+
+  isOp(t: string): boolean { return this.cur.kind === "op" && this.cur.text === t; }
+  isKw(t: string): boolean { return this.cur.kind === "kw" && this.cur.text === t; }
+
+  expectOp(t: string): void {
+    if (!this.isOp(t)) throw new Flow("error", null, "syntax error at line " + String(this.cur.line) + ": expected `" + t + "'");
+    this.advance();
+  }
+
+  expectKw(t: string): void {
+    if (!this.isKw(t)) throw new Flow("error", null, "syntax error at line " + String(this.cur.line) + ": expected `" + t + "'");
+    this.advance();
+  }
+
+  expectIdent(): string {
+    if (this.cur.kind !== "ident") throw new Flow("error", null, "syntax error at line " + String(this.cur.line) + ": expected identifier");
+    const n = this.cur.text;
+    this.advance();
+    return n;
+  }
+
+  skipNewlines(): void {
+    while (this.cur.kind === "newline") this.advance();
+  }
+
+  canStartExpr(): boolean {
+    if (this.cur.kind === "num" || this.cur.kind === "str" || this.cur.kind === "ident") return true;
+    if (this.cur.kind === "kw" && this.cur.text === "getline") return true;
+    if (this.cur.kind === "op") {
+      const t = this.cur.text;
+      if (t === "(" || t === "$" || t === "!" || t === "-" || t === "+" || t === "++" || t === "--" || t === "/" || t === "/=") return true;
+    }
+    return false;
+  }
+
+  canStartLvalue(): boolean {
+    if (this.cur.kind === "ident") return true;
+    return this.isOp("$");
+  }
+
+  canStartConcatOperand(): boolean {
+    if (this.cur.kind === "num" || this.cur.kind === "str" || this.cur.kind === "ident") return true;
+    if (this.cur.kind === "kw" && this.cur.text === "getline") return true;
+    if (this.cur.kind === "op") {
+      const t = this.cur.text;
+      if (t === "(" || t === "$" || t === "++" || t === "--" || t === "!") return true;
+    }
+    return false;
+  }
+
+  parseProgram(): Program {
+    const prog = new Program();
+    while (true) {
+      this.skipNewlines();
+      while (this.isOp(";")) {
+        this.advance();
+        this.skipNewlines();
+      }
+      if (this.cur.kind === "eof") break;
+      if (this.isKw("function") || this.isKw("func")) {
+        const f = this.parseFunction();
+        prog.funcs[f.name] = f;
+        prog.funcNames.push(f.name);
+        continue;
+      }
+      if (this.isKw("BEGIN")) {
+        this.advance();
+        this.skipNewlines();
+        this.ruleKind = "begin";
+        const body = this.parseBlock();
+        this.ruleKind = "main";
+        prog.rules.push(new Rule("begin", null, null, body));
+        continue;
+      }
+      if (this.isKw("END")) {
+        this.advance();
+        this.skipNewlines();
+        this.ruleKind = "end";
+        const body = this.parseBlock();
+        this.ruleKind = "main";
+        prog.rules.push(new Rule("end", null, null, body));
+        continue;
+      }
+      if (this.isOp("{")) {
+        const body = this.parseBlock();
+        prog.rules.push(new Rule("main", null, null, body));
+        continue;
+      }
+      const pat = this.parseExpr(true);
+      let pat2: Node | null = null;
+      if (this.isOp(",")) {
+        this.advance();
+        this.skipNewlines();
+        pat2 = this.parseExpr(true);
+      }
+      let action: Node | null = null;
+      if (this.isOp("{")) action = this.parseBlock();
+      prog.rules.push(new Rule("main", pat, pat2, action));
+    }
+    return prog;
+  }
+
+  parseFunction(): Func {
+    this.advance();
+    const name = this.expectIdent();
+    this.expectOp("(");
+    const params: string[] = [];
+    this.skipNewlines();
+    if (!this.isOp(")")) {
+      while (true) {
+        params.push(this.expectIdent());
+        this.skipNewlines();
+        if (this.isOp(",")) {
+          this.advance();
+          this.skipNewlines();
+          continue;
+        }
+        break;
+      }
+    }
+    this.expectOp(")");
+    this.skipNewlines();
+    const savedFn = this.inFunction;
+    const savedLoop = this.loopDepth;
+    const savedKind = this.ruleKind;
+    this.inFunction = true;
+    this.loopDepth = 0;
+    this.ruleKind = "function";
+    const body = this.parseBlock();
+    this.inFunction = savedFn;
+    this.loopDepth = savedLoop;
+    this.ruleKind = savedKind;
+    const f = new Func(name, params, body);
+    markArrayParams(f);
+    return f;
+  }
+
+  parseBlock(): Node {
+    this.expectOp("{");
+    const stmts: Node[] = [];
+    this.skipNewlines();
+    while (!this.isOp("}")) {
+      if (this.cur.kind === "eof") throw new Flow("error", null, "syntax error: unexpected end of program");
+      if (this.isOp(";")) {
+        this.advance();
+        this.skipNewlines();
+        continue;
+      }
+      const st = this.parseStatement();
+      stmts.push(st);
+      while (this.isOp(";") || this.cur.kind === "newline") this.advance();
+    }
+    this.expectOp("}");
+    const b = new Node("block");
+    b.kids = stmts;
+    return b;
+  }
+
+  parseStatement(): Node {
+    this.skipNewlines();
+    if (this.isOp("{")) return this.parseBlock();
+    if (this.isOp(";")) {
+      this.advance();
+      return new Node("empty");
+    }
+    if (this.isKw("if")) return this.parseIf();
+    if (this.isKw("while")) return this.parseWhile();
+    if (this.isKw("do")) return this.parseDo();
+    if (this.isKw("for")) return this.parseFor();
+    if (this.isKw("break")) {
+      if (this.loopDepth === 0) throw new Flow("error", null, "`break' is not allowed outside a loop");
+      this.advance();
+      return new Node("break");
+    }
+    if (this.isKw("continue")) {
+      if (this.loopDepth === 0) throw new Flow("error", null, "`continue' is not allowed outside a loop");
+      this.advance();
+      return new Node("continue");
+    }
+    if (this.isKw("next")) {
+      if (this.ruleKind === "begin") throw new Flow("error", null, "`next' used in BEGIN action");
+      if (this.ruleKind === "end") throw new Flow("error", null, "`next' used in END action");
+      this.advance();
+      return new Node("next");
+    }
+    if (this.isKw("nextfile")) {
+      if (this.ruleKind === "begin") throw new Flow("error", null, "`nextfile' used in BEGIN action");
+      if (this.ruleKind === "end") throw new Flow("error", null, "`nextfile' used in END action");
+      this.advance();
+      return new Node("nextfile");
+    }
+    if (this.isKw("exit")) {
+      this.advance();
+      const n = new Node("exit");
+      if (this.canStartExpr()) n.a = this.parseExpr(true);
+      return n;
+    }
+    if (this.isKw("return")) {
+      if (!this.inFunction) throw new Flow("error", null, "`return' used outside function context");
+      this.advance();
+      const n = new Node("return");
+      if (this.canStartExpr()) n.a = this.parseExpr(true);
+      return n;
+    }
+    if (this.isKw("delete")) return this.parseDelete();
+    if (this.isKw("print")) return this.parsePrint(false);
+    if (this.isKw("printf")) return this.parsePrint(true);
+    const e = this.parseExpr(true);
+    const n = new Node("expr");
+    n.a = e;
+    return n;
+  }
+
+  parseIf(): Node {
+    this.advance();
+    this.expectOp("(");
+    const saved = this.noGT;
+    this.noGT = false;
+    const cond = this.parseExpr(true);
+    this.noGT = saved;
+    this.expectOp(")");
+    this.skipNewlines();
+    const thenS = this.parseStatement();
+    while (this.isOp(";") || this.cur.kind === "newline") this.advance();
+    const n = new Node("if");
+    n.a = cond;
+    n.b = thenS;
+    if (this.isKw("else")) {
+      this.advance();
+      this.skipNewlines();
+      n.c = this.parseStatement();
+    }
+    return n;
+  }
+
+  parseWhile(): Node {
+    this.advance();
+    this.expectOp("(");
+    const saved = this.noGT;
+    this.noGT = false;
+    const cond = this.parseExpr(true);
+    this.noGT = saved;
+    this.expectOp(")");
+    this.skipNewlines();
+    this.loopDepth += 1;
+    const body = this.parseStatement();
+    this.loopDepth -= 1;
+    const n = new Node("while");
+    n.a = cond;
+    n.b = body;
+    return n;
+  }
+
+  parseDo(): Node {
+    this.advance();
+    this.skipNewlines();
+    this.loopDepth += 1;
+    const body = this.parseStatement();
+    this.loopDepth -= 1;
+    while (this.isOp(";") || this.cur.kind === "newline") this.advance();
+    this.expectKw("while");
+    this.expectOp("(");
+    const saved = this.noGT;
+    this.noGT = false;
+    const cond = this.parseExpr(true);
+    this.noGT = saved;
+    this.expectOp(")");
+    const n = new Node("do");
+    n.a = body;
+    n.b = cond;
+    return n;
+  }
+
+  parseFor(): Node {
+    this.advance();
+    this.expectOp("(");
+    if (this.cur.kind === "ident" && this.peek().kind === "kw" && this.peek().text === "in") {
+      const v = this.cur.text;
+      this.advance();
+      this.advance();
+      const arr = this.expectIdent();
+      this.expectOp(")");
+      this.skipNewlines();
+      this.loopDepth += 1;
+      const body = this.parseStatement();
+      this.loopDepth -= 1;
+      const n = new Node("forin");
+      n.name = v;
+      n.str = arr;
+      n.a = body;
+      return n;
+    }
+    const n = new Node("for");
+    const saved = this.noGT;
+    this.noGT = false;
+    if (!this.isOp(";")) n.a = this.parseExpr(true);
+    this.expectOp(";");
+    if (!this.isOp(";")) n.b = this.parseExpr(true);
+    this.expectOp(";");
+    if (!this.isOp(")")) n.c = this.parseExpr(true);
+    this.noGT = saved;
+    this.expectOp(")");
+    this.skipNewlines();
+    this.loopDepth += 1;
+    n.d = this.parseStatement();
+    this.loopDepth -= 1;
+    return n;
+  }
+
+  parseDelete(): Node {
+    this.advance();
+    const name = this.expectIdent();
+    const n = new Node("delete");
+    n.name = name;
+    if (this.isOp("[")) {
+      this.advance();
+      const saved = this.noGT;
+      this.noGT = false;
+      n.kids = this.parseExprListItems();
+      this.noGT = saved;
+      this.expectOp("]");
+    }
+    return n;
+  }
+
+  parsePrint(isPrintf: boolean): Node {
+    this.advance();
+    const n = new Node(isPrintf ? "printf" : "print");
+    const saved = this.noGT;
+    this.noGT = true;
+    const canArg = !(this.isOp(">") || this.isOp(">>") || this.isOp("|") || this.isOp(";") || this.isOp("}") || this.isOp(")") || this.cur.kind === "newline" || this.cur.kind === "eof");
+    if (canArg) {
+      const first = this.parseExpr(true);
+      if (first.kind === "list") {
+        n.kids = first.kids;
+      } else {
+        n.kids = [first];
+        while (this.isOp(",")) {
+          this.advance();
+          this.skipNewlines();
+          n.kids.push(this.parseExpr(true));
+        }
+      }
+    }
+    this.noGT = saved;
+    if (this.isOp(">") || this.isOp(">>") || this.isOp("|")) {
+      n.op = this.cur.text;
+      this.advance();
+      n.a = this.parseExpr(true);
+    }
+    return n;
+  }
+
+  parseExprListItems(): Node[] {
+    const items: Node[] = [];
+    items.push(this.parseExpr(true));
+    while (this.isOp(",")) {
+      this.advance();
+      this.skipNewlines();
+      items.push(this.parseExpr(true));
+    }
+    return items;
+  }
+
+  parseExprList(): Node {
+    const first = this.parseExpr(true);
+    if (!this.isOp(",")) return first;
+    const kids: Node[] = [first];
+    while (this.isOp(",")) {
+      this.advance();
+      this.skipNewlines();
+      kids.push(this.parseExpr(true));
+    }
+    const n = new Node("list");
+    n.kids = kids;
+    return n;
+  }
+
+  parseExpr(allowPipe: boolean): Node {
+    return this.parseAssign(allowPipe);
+  }
+
+  parseAssign(allowPipe: boolean): Node {
+    const left = this.parseTernary(allowPipe);
+    if (this.cur.kind === "op" && isAssignOp(this.cur.text)) {
+      const op = this.cur.text;
+      if (!isLvalueKind(left.kind)) throw new Flow("error", null, "syntax error at line " + String(this.cur.line) + ": assignment to a non-lvalue");
+      this.advance();
+      this.skipNewlines();
+      const right = this.parseAssign(allowPipe);
+      const n = new Node("assign");
+      n.op = op;
+      n.a = left;
+      n.b = right;
+      return n;
+    }
+    return left;
+  }
+
+  parseTernary(allowPipe: boolean): Node {
+    const cond = this.parseOr(allowPipe);
+    if (this.isOp("?")) {
+      this.advance();
+      this.skipNewlines();
+      const t = this.parseAssign(allowPipe);
+      this.skipNewlines();
+      this.expectOp(":");
+      this.skipNewlines();
+      const f = this.parseAssign(allowPipe);
+      const n = new Node("ternary");
+      n.a = cond;
+      n.b = t;
+      n.c = f;
+      return n;
+    }
+    return cond;
+  }
+
+  parseOr(allowPipe: boolean): Node {
+    let left = this.parseAnd(allowPipe);
+    while (this.isOp("||")) {
+      this.advance();
+      this.skipNewlines();
+      const right = this.parseAnd(allowPipe);
+      const n = new Node("bin");
+      n.op = "||";
+      n.a = left;
+      n.b = right;
+      left = n;
+    }
+    return left;
+  }
+
+  parseAnd(allowPipe: boolean): Node {
+    let left = this.parseIn(allowPipe);
+    while (this.isOp("&&")) {
+      this.advance();
+      this.skipNewlines();
+      const right = this.parseIn(allowPipe);
+      const n = new Node("bin");
+      n.op = "&&";
+      n.a = left;
+      n.b = right;
+      left = n;
+    }
+    return left;
+  }
+
+  parseIn(allowPipe: boolean): Node {
+    let left = this.parseMatch(allowPipe);
+    while (this.isKw("in")) {
+      this.advance();
+      const arr = this.expectIdent();
+      const n = new Node("in");
+      n.kids = [left];
+      n.name = arr;
+      left = n;
+    }
+    return left;
+  }
+
+  parseMatch(allowPipe: boolean): Node {
+    let left = this.parseRelational(allowPipe);
+    while (this.isOp("~") || this.isOp("!~")) {
+      const op = this.cur.text;
+      this.advance();
+      const right = this.parseRelational(allowPipe);
+      const n = new Node("match");
+      n.op = op;
+      n.a = left;
+      n.b = right;
+      left = n;
+    }
+    return left;
+  }
+
+  parseRelational(allowPipe: boolean): Node {
+    const left = this.parsePipeGetline(allowPipe);
+    if (this.cur.kind === "op") {
+      const t = this.cur.text;
+      if (t === "<" || t === "<=" || t === ">=" || t === "==" || t === "!=" || (t === ">" && !this.noGT)) {
+        this.advance();
+        const right = this.parsePipeGetline(allowPipe);
+        const n = new Node("bin");
+        n.op = t;
+        n.a = left;
+        n.b = right;
+        return n;
+      }
+    }
+    return left;
+  }
+
+  parsePipeGetline(allowPipe: boolean): Node {
+    let left = this.parseConcat();
+    while (allowPipe && !this.noGT && this.isOp("|") && this.peek().kind === "kw" && this.peek().text === "getline") {
+      this.advance();
+      this.advance();
+      const n = new Node("getline");
+      n.c = left;
+      if (this.canStartLvalue()) n.a = this.parseLvalue();
+      left = n;
+    }
+    return left;
+  }
+
+  parseConcat(): Node {
+    const first = this.parseAdditive();
+    const items: Node[] = [first];
+    while (this.canStartConcatOperand()) {
+      items.push(this.parseAdditive());
+    }
+    if (items.length === 1) return first;
+    const n = new Node("concat");
+    n.kids = items;
+    return n;
+  }
+
+  parseAdditive(): Node {
+    let left = this.parseMultiplicative();
+    while (this.isOp("+") || this.isOp("-")) {
+      const op = this.cur.text;
+      this.advance();
+      const right = this.parseMultiplicative();
+      const n = new Node("bin");
+      n.op = op;
+      n.a = left;
+      n.b = right;
+      left = n;
+    }
+    return left;
+  }
+
+  parseMultiplicative(): Node {
+    let left = this.parseUnary();
+    while (this.isOp("*") || this.isOp("/") || this.isOp("%")) {
+      const op = this.cur.text;
+      this.advance();
+      const right = this.parseUnary();
+      const n = new Node("bin");
+      n.op = op;
+      n.a = left;
+      n.b = right;
+      left = n;
+    }
+    return left;
+  }
+
+  parseUnary(): Node {
+    if (this.isOp("!") || this.isOp("-") || this.isOp("+")) {
+      const op = this.cur.text;
+      this.advance();
+      const n = new Node("unary");
+      n.op = op;
+      n.a = this.parseUnary();
+      return n;
+    }
+    if (this.isOp("++") || this.isOp("--")) {
+      const op = this.cur.text;
+      this.advance();
+      const operand = this.parseUnary();
+      if (!isLvalueKind(operand.kind)) throw new Flow("error", null, "syntax error at line " + String(this.cur.line) + ": increment of a non-lvalue");
+      const n = new Node("preinc");
+      n.op = op;
+      n.a = operand;
+      return n;
+    }
+    return this.parsePower();
+  }
+
+  parsePower(): Node {
+    const left = this.parseFieldOrPostfix();
+    if (this.isOp("^") || this.isOp("**")) {
+      this.advance();
+      const right = this.parseUnary();
+      const n = new Node("bin");
+      n.op = "^";
+      n.a = left;
+      n.b = right;
+      return n;
+    }
+    return left;
+  }
+
+  parseFieldOrPostfix(): Node {
+    let base: Node;
+    if (this.isOp("$")) {
+      this.advance();
+      const n = new Node("field");
+      n.a = this.parseFieldOperand();
+      base = n;
+    } else {
+      base = this.parsePrimary();
+    }
+    while (this.isOp("++") || this.isOp("--")) {
+      const op = this.cur.text;
+      if (!isLvalueKind(base.kind)) throw new Flow("error", null, "syntax error at line " + String(this.cur.line) + ": increment of a non-lvalue");
+      this.advance();
+      const n = new Node("postinc");
+      n.op = op;
+      n.a = base;
+      base = n;
+    }
+    return base;
+  }
+
+  parseFieldOperand(): Node {
+    if (this.isOp("$")) {
+      this.advance();
+      const n = new Node("field");
+      n.a = this.parseFieldOperand();
+      return n;
+    }
+    if (this.isOp("++") || this.isOp("--")) {
+      const op = this.cur.text;
+      this.advance();
+      const n = new Node("preinc");
+      n.op = op;
+      n.a = this.parseFieldOperand();
+      return n;
+    }
+    if (this.isOp("-") || this.isOp("+") || this.isOp("!")) {
+      const op = this.cur.text;
+      this.advance();
+      const n = new Node("unary");
+      n.op = op;
+      n.a = this.parseFieldOperand();
+      return n;
+    }
+    if (this.isOp("(")) {
+      this.advance();
+      const saved = this.noGT;
+      this.noGT = false;
+      const e = this.parseExpr(true);
+      this.noGT = saved;
+      this.expectOp(")");
+      return e;
+    }
+    if (this.cur.kind === "ident") {
+      const name = this.cur.text;
+      this.advance();
+      if (this.isOp("[")) {
+        this.advance();
+        const saved = this.noGT;
+        this.noGT = false;
+        const idx = this.parseExprListItems();
+        this.noGT = saved;
+        this.expectOp("]");
+        const n = new Node("array");
+        n.name = name;
+        n.kids = idx;
+        return n;
+      }
+      const n = new Node("var");
+      n.name = name;
+      return n;
+    }
+    if (this.cur.kind === "num") {
+      const n = new Node("num");
+      n.num = this.cur.num;
+      this.advance();
+      return n;
+    }
+    if (this.cur.kind === "str") {
+      const n = new Node("str");
+      n.str = this.cur.text;
+      this.advance();
+      return n;
+    }
+    throw new Flow("error", null, "syntax error at line " + String(this.cur.line) + ": bad field expression");
+  }
+
+  parseLvalue(): Node {
+    if (this.isOp("$")) {
+      this.advance();
+      const n = new Node("field");
+      n.a = this.parseFieldOperand();
+      return n;
+    }
+    const name = this.expectIdent();
+    if (this.isOp("[")) {
+      this.advance();
+      const saved = this.noGT;
+      this.noGT = false;
+      const idx = this.parseExprListItems();
+      this.noGT = saved;
+      this.expectOp("]");
+      const n = new Node("array");
+      n.name = name;
+      n.kids = idx;
+      return n;
+    }
+    const n = new Node("var");
+    n.name = name;
+    return n;
+  }
+
+  parsePrimary(): Node {
+    if (this.cur.kind === "num") {
+      const n = new Node("num");
+      n.num = this.cur.num;
+      this.advance();
+      return n;
+    }
+    if (this.cur.kind === "str") {
+      const n = new Node("str");
+      n.str = this.cur.text;
+      this.advance();
+      return n;
+    }
+    if (this.isOp("/") || this.isOp("/=")) {
+      const tok = this.lx.readRegexFrom(this.cur.pos);
+      this.cur = tok;
+      this.nextTok = null;
+      this.advance();
+      const n = new Node("regex");
+      n.str = tok.text;
+      return n;
+    }
+    if (this.isOp("(")) {
+      this.advance();
+      const saved = this.noGT;
+      this.noGT = false;
+      this.skipNewlines();
+      const first = this.parseExpr(true);
+      if (this.isOp(",")) {
+        const kids: Node[] = [first];
+        while (this.isOp(",")) {
+          this.advance();
+          this.skipNewlines();
+          kids.push(this.parseExpr(true));
+        }
+        this.expectOp(")");
+        this.noGT = saved;
+        if (this.isKw("in")) {
+          this.advance();
+          const arr = this.expectIdent();
+          const n = new Node("in");
+          n.kids = kids;
+          n.name = arr;
+          return n;
+        }
+        const n = new Node("list");
+        n.kids = kids;
+        return n;
+      }
+      this.expectOp(")");
+      this.noGT = saved;
+      return first;
+    }
+    if (this.isOp("$")) {
+      this.advance();
+      const n = new Node("field");
+      n.a = this.parseFieldOperand();
+      return n;
+    }
+    if (this.isKw("getline")) {
+      this.advance();
+      const n = new Node("getline");
+      if (this.canStartLvalue()) n.a = this.parseLvalue();
+      if (this.isOp("<")) {
+        this.advance();
+        n.b = this.parseConcat();
+      }
+      return n;
+    }
+    if (this.cur.kind === "ident") {
+      const name = this.cur.text;
+      const idEnd = this.cur.pos + name.length;
+      this.advance();
+      const adjacent = this.isOp("(") && this.cur.pos === idEnd;
+      if (this.isOp("(") && (adjacent || isBuiltin(name))) {
+        this.advance();
+        const saved = this.noGT;
+        this.noGT = false;
+        const args: Node[] = [];
+        this.skipNewlines();
+        if (!this.isOp(")")) {
+          while (true) {
+            args.push(this.parseExpr(true));
+            this.skipNewlines();
+            if (this.isOp(",")) {
+              this.advance();
+              this.skipNewlines();
+              continue;
+            }
+            break;
+          }
+        }
+        this.expectOp(")");
+        this.noGT = saved;
+        const n = new Node("call");
+        n.name = name;
+        n.kids = args;
+        return n;
+      }
+      if (this.isOp("[")) {
+        this.advance();
+        const saved = this.noGT;
+        this.noGT = false;
+        const idx = this.parseExprListItems();
+        this.noGT = saved;
+        this.expectOp("]");
+        const n = new Node("array");
+        n.name = name;
+        n.kids = idx;
+        return n;
+      }
+      if (name === "length") {
+        const n = new Node("call");
+        n.name = "length";
+        return n;
+      }
+      const n = new Node("var");
+      n.name = name;
+      return n;
+    }
+    throw new Flow("error", null, "syntax error at line " + String(this.cur.line));
+  }
+}
+
+fn validateProgram(prog: Program): void {
+  const varNames: string[] = [];
+  const callNames: string[] = [];
+  const walk = (n: Node | null): void => {
+    if (n === null) return;
+    if (n.kind === "var" || n.kind === "array" || n.kind === "in" || n.kind === "delete" || n.kind === "forin") {
+      let nm = n.name;
+      if (n.kind === "forin") nm = n.str;
+      if (nm in prog.funcs) throw new Flow("error", null, "function `" + nm + "' called with space between name and `(', or used as a variable or an array");
+      if (varNames.indexOf(nm) < 0) varNames.push(nm);
+    }
+    if (n.kind === "call") {
+      if (!isBuiltin(n.name) && callNames.indexOf(n.name) < 0) callNames.push(n.name);
+    }
+    for (const k of n.kids) walk(k);
+    walk(n.a);
+    walk(n.b);
+    walk(n.c);
+    walk(n.d);
+  };
+  for (const r of prog.rules) {
+    walk(r.pattern);
+    walk(r.pattern2);
+    walk(r.action);
+  }
+  for (const fname of prog.funcNames) walk(prog.funcs[fname].body);
+  for (const cn of callNames) {
+    if (!(cn in prog.funcs) && varNames.indexOf(cn) >= 0) {
+      throw new Flow("error", null, "attempt to use non-function `" + cn + "' in function call");
+    }
+  }
+}
+
+fn markArrayParams(f: Func): void {
+  const names: string[] = f.params;
+  const mark = (name: string): void => {
+    for (let i = 0; i < names.length; i++) {
+      if (names[i] === name) f.arrayParams[i] = true;
+    }
+  };
+  const walk = (n: Node | null): void => {
+    if (n === null) return;
+    if (n.kind === "array" || n.kind === "in" || n.kind === "delete") mark(n.name);
+    if (n.kind === "forin") mark(n.str);
+    if (n.kind === "call" && n.name === "split" && n.kids.length >= 2 && n.kids[1].kind === "var") mark(n.kids[1].name);
+    for (const k of n.kids) walk(k);
+    walk(n.a);
+    walk(n.b);
+    walk(n.c);
+    walk(n.d);
+  };
+  walk(f.body);
+}
