@@ -110,14 +110,14 @@ system close fflush`, `getline` in all its forms, output redirection
 `exit` and `return`, and GNU's printf conversions (`d i o u x X f F e E g G c
 s %`) with exact-decimal rounding and ties-to-even. `tests/compat-awk.tdm`
 runs GNU awk 5.4.2 and spoke's `awk` on identical inputs and requires
-identical stdout, exit status and written files: 565 cases including strnum
+identical stdout, exit status and written files: 564 cases including strnum
 comparisons, uninitialised values, field and record rebuilding, `gsub` empty
 matches, printf edge cases, getline from files and pipes, redirections,
 functions, recursion, arrays, regex classes and escapes, option parsing,
 syntax errors and exit codes. 26 cases are listed as known differences below.
 
-All twelve earlier applets are now in the tree, covered by GNU differential
-suites; `sed`, `od` and `awk` are the tier-2 applets.
+All fourteen applets are now in the tree, covered by GNU differential suites:
+the eleven tier-1 tools and the three tier-2 applets `sed`, `od` and `awk`.
 
 ## Layout
 
