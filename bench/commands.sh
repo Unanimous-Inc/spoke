@@ -79,5 +79,15 @@ run_case "grep -rc class"      "tree" grep -rc class "$tree"
 run_case "grep -rl class"      "tree" grep -rl class "$tree"
 run_case "grep -rn class"      "tree" grep -rn class "$tree"
 
+# diff needs a second file: a copy of the corpus with two lines changed.
+diff_copy=$(mktemp)
+sed -e '1000s/.*/changed line one/' -e '500000s/.*/changed line two/' "$big" > "$diff_copy"
+run_case "diff identical"      "big"  diff "$big" "$big"
+run_case "diff 2 lines"        "big"  diff "$big" "$diff_copy"
+run_case "diff -u 2 lines"     "big"  diff -u "$big" "$diff_copy"
+run_case "diff -q 2 lines"     "big"  diff -q "$big" "$diff_copy"
+run_case "diff -r tree"        "tree" diff -r "$tree" "$tree"
+rm -f "$diff_copy"
+
 echo
 echo "load after: $(awk '{print $1}' /proc/loadavg)"
