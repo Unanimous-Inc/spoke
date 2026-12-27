@@ -32,7 +32,6 @@ class Opts {
   hasPseudo: boolean = false;
 }
 
-
 class FloatParts {
   neg: boolean = false;
   cls: string = "finite";
@@ -334,7 +333,6 @@ fn formatGFromDigits(neg: boolean, ds: string, E: number, p: number): string {
   }
   return (neg ? "-" : "") + out;
 }
-
 
 fn digitVal(c: string): number {
   const code = c.charCodeAt(0);
@@ -771,7 +769,6 @@ fn pathErrText(e: any): string {
   return msg;
 }
 
-
 fn padLeft(s: string, width: number): string {
   if (s.length >= width) return s;
   return " ".repeat(width - s.length) + s;
@@ -891,7 +888,6 @@ class Input {
   }
 }
 
-
 class Engine {
   o: Opts;
   prog: string;
@@ -967,7 +963,6 @@ class Engine {
     while (highStr.length < 12) highStr = "0" + highStr;
     return highStr + lowStr;
   }
-
 
   formatGExact(neg: boolean, m: number, e: number, p: number): string {
     const D = exactDigits(m, e);
@@ -1214,7 +1209,6 @@ class Engine {
     return fp;
   }
 
-
   formatDatum(spec: Spec, block: number[], off: number): string {
     if (spec.fmt === "a") {
       const m = block[off] & 127;
@@ -1381,6 +1375,42 @@ class Engine {
     return currentOffset;
   }
 
+  dumpStrings(input: Input): void {
+    let address = this.o.skip;
+    const endOffset = this.o.limit < 0 ? -1 : this.o.skip + this.o.limit;
+    while (true) {
+      if (endOffset >= 0 && (endOffset <= address || endOffset - address < this.o.stringMin)) break;
+      const buf: number[] = [];
+      let c = 1;
+      while (!(endOffset >= 0 && endOffset <= address)) {
+        const b = input.readByte();
+        if (b < 0) return;
+        address += 1;
+        buf.push(b);
+        c = b;
+        if (b === 0) break;
+        if (!(b >= 32 && b <= 126)) {
+          c = -1;
+          break;
+        }
+      }
+      const len = buf.length - (c === 0 ? 1 : 0);
+      if (c < 0 || len < this.o.stringMin) continue;
+      this.out.push(this.formatAddress(address - buf.length, " "));
+      for (let i = 0; i < buf.length - 1; i++) {
+        const ch = buf[i];
+        if (ch === 7) this.out.push("\\a");
+        else if (ch === 8) this.out.push("\\b");
+        else if (ch === 12) this.out.push("\\f");
+        else if (ch === 10) this.out.push("\\n");
+        else if (ch === 13) this.out.push("\\r");
+        else if (ch === 9) this.out.push("\\t");
+        else if (ch === 11) this.out.push("\\v");
+        else this.out.push(String.fromCharCode(ch));
+      }
+      this.out.push("\n");
+    }
+  }
 
   run(read: () => number[]): Result {
     const res = new Result();
@@ -1443,9 +1473,13 @@ class Engine {
         return res;
       }
     }
-    const finalOffset = this.dump(input);
-    if (!input.failed || finalOffset > 0) {
-      this.out.push(this.formatAddress(finalOffset, "\n"));
+    if (this.o.strings) {
+      this.dumpStrings(input);
+    } else {
+      const finalOffset = this.dump(input);
+      if (!input.failed || finalOffset > 0) {
+        this.out.push(this.formatAddress(finalOffset, "\n"));
+      }
     }
     this.err += input.err;
     if (input.failed) this.exitStatus = 1;
@@ -1456,13 +1490,11 @@ class Engine {
   }
 }
 
-
 fn sameBytes(a: number[], b: number[], n: number): boolean {
   if (a.length < n || b.length < n) return false;
   for (let i = 0; i < n; i++) if (a[i] !== b[i]) return false;
   return true;
 }
-
 
 export fn runOd(argv: string[], read: () => number[], prog: string): Result {
   const res = new Result();
@@ -1485,7 +1517,6 @@ export fn runOd(argv: string[], read: () => number[], prog: string): Result {
   const eng = new Engine(o, prog);
   return eng.run(read);
 }
-
 
 export fn usageText(): string {
   return "Usage: od [OPTION]... [FILE]...\n" +
@@ -1535,4 +1566,3 @@ export fn usageText(): string {
     "Adding a z suffix to any type displays printable characters at the end of\n" +
     "each output line.\n";
 }
-
