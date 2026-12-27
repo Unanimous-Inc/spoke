@@ -84,7 +84,8 @@ suites; `sed` is the first tier-2 applet.
 ## Layout
 
 ```
-package.tdm        manifest, the shape loki reads
+package.tdm        package metadata (name, compiler, the loki.toon pointer)
+loki.toon          install and build information loki reads
 src/main.tdm       multicall dispatch
 src/grep.tdm       the searcher
 src/pattern.tdm    BRE -> ERE translation, POSIX classes, literal and regex engines
