@@ -3,7 +3,7 @@
 // RegExp the rest of spoke uses, fed a translated BRE or ERE.
 
 import { Result } from "./grep.tdm";
-import { posixClasses } from "./pattern.tdm";
+import { posixClasses, asciiLower } from "./pattern.tdm";
 
 export class ScriptSource {
   isFile: boolean = false;
@@ -1130,6 +1130,678 @@ export fn parseScript(script: string, extended: boolean, sandbox: boolean): Pars
   return r;
 }
 
+// ---------------------------------------------------------------------------
+// Execution engine
+// ---------------------------------------------------------------------------
+
+class Sink {
+  term: string = "\n";
+  missing: boolean = false;
+  chunks: string[] = [];
+  constructor(term: string) {
+    this.term = term;
+  }
+  emit(text: string, nl: boolean): void {
+    if (this.missing) {
+      this.chunks.push(this.term);
+      this.missing = false;
+    }
+    if (text.length > 0) this.chunks.push(text);
+    if (nl) {
+      this.chunks.push(this.term);
+      this.missing = false;
+    } else {
+      this.missing = true;
+    }
+  }
+  raw(text: string): void {
+    if (text.length === 0) return;
+    if (this.missing) {
+      this.chunks.push(this.term);
+      this.missing = false;
+    }
+    this.chunks.push(text);
+    this.missing = false;
+  }
+  text(): string {
+    return this.chunks.join("");
+  }
+}
+
+class Record {
+  text: string = "";
+  chomped: boolean = true;
+  file: string = "";
+  constructor(text: string, chomped: boolean, file: string) {
+    this.text = text;
+    this.chomped = chomped;
+    this.file = file;
+  }
+}
+
+class SubResult {
+  text: string = "";
+  changed: boolean = false;
+  err: string = "";
+}
+
+class MatchResult {
+  ok: boolean = false;
+  err: string = "";
+}
+
+fn asciiUpper(s: string): string {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    out += (c >= 97 && c <= 122) ? String.fromCharCode(c - 32) : s.substring(i, i + 1);
+  }
+  return out;
+}
+
+fn findLiteral(hay: string, needle: string, from: number, fold: boolean): number {
+  if (needle.length === 0) return from <= hay.length ? from : -1;
+  const h = fold ? asciiLower(hay) : hay;
+  const n = fold ? asciiLower(needle) : needle;
+  return h.indexOf(n, from);
+}
+
+fn splitRecords(content: string, sep: string, file: string): Record[] {
+  const recs: Record[] = [];
+  let start = 0;
+  while (start < content.length) {
+    const idx = content.indexOf(sep, start);
+    if (idx < 0) {
+      recs.push(new Record(content.substring(start), false, file));
+      break;
+    }
+    recs.push(new Record(content.substring(start, idx), true, file));
+    start = idx + sep.length;
+  }
+  return recs;
+}
+
+class Engine {
+  opts: SedOpts = new SedOpts();
+  cmds: Command[] = [];
+  prog: string = "";
+  sep: string = "\n";
+  sink: Sink = new Sink("\n");
+  err: string = "";
+  exitStatus: number = 0;
+  quit: boolean = false;
+  quitCode: number = 0;
+  lastRe: RegexInfo | null = null;
+  lineNumber: number = 0;
+  pat: string = "";
+  chomped: boolean = true;
+  hold: string = "";
+  holdChomped: boolean = true;
+  subFlag: boolean = false;
+  appendBuf: string = "";
+  rangeActive: boolean[] = [];
+  rangeDone: boolean[] = [];
+  rangeStart: number[] = [];
+  rangeEnd: number[] = [];
+  currentFile: string = "";
+
+  constructor(opts: SedOpts, cmds: Command[], prog: string) {
+    this.opts = opts;
+    this.cmds = cmds;
+    this.prog = prog;
+    this.sep = opts.nullData ? "\u0000" : "\n";
+    this.sink = new Sink(this.sep);
+    this.initRanges();
+  }
+
+  initRanges(): void {
+    this.rangeActive = [];
+    this.rangeDone = [];
+    this.rangeStart = [];
+    this.rangeEnd = [];
+    for (let i = 0; i < this.cmds.length; i++) {
+      this.rangeActive.push(false);
+      this.rangeDone.push(false);
+      this.rangeStart.push(0);
+      this.rangeEnd.push(0);
+    }
+  }
+
+  resetFileState(): void {
+    this.lineNumber = 0;
+    this.hold = "";
+    this.holdChomped = true;
+    for (let i = 0; i < this.cmds.length; i++) {
+      this.rangeActive[i] = false;
+      this.rangeDone[i] = false;
+      this.rangeStart[i] = 0;
+      this.rangeEnd[i] = 0;
+    }
+  }
+
+  expandReplacement(spec: SubSpec, m: any, matchText: string): string {
+    let out = "";
+    let mode = "";
+    let one = "";
+    for (const part of spec.repl) {
+      if (part.kind === "case") {
+        if (part.caseOp === "u") one = "u";
+        else if (part.caseOp === "l") one = "l";
+        else if (part.caseOp === "U") mode = "U";
+        else if (part.caseOp === "L") mode = "L";
+        else if (part.caseOp === "E") { mode = ""; one = ""; }
+        continue;
+      }
+      let text = "";
+      if (part.kind === "lit") text = part.text;
+      else if (part.kind === "whole") text = matchText;
+      else if (part.kind === "group") {
+        if (part.num < m.length) text = m[part.num];
+        else text = "";
+      }
+      if (text.length === 0) continue;
+      let res = "";
+      let start = 0;
+      if (one !== "") {
+        const c = text.substring(0, 1);
+        res += one === "u" ? asciiUpper(c) : asciiLower(c);
+        start = 1;
+        one = "";
+      }
+      const rest = text.substring(start);
+      if (mode === "U") res += asciiUpper(rest);
+      else if (mode === "L") res += asciiLower(rest);
+      else res += rest;
+      out += res;
+    }
+    return out;
+  }
+
+  substitute(spec: SubSpec, pat: string): SubResult {
+    const res = new SubResult();
+    let info = spec.info;
+    if (spec.emptyPattern) {
+      if (this.lastRe === null) {
+        res.err = "no previous regular expression";
+        return res;
+      }
+      info = this.lastRe;
+    }
+    if (info === null) {
+      res.err = "no previous regular expression";
+      return res;
+    }
+    const shadow = this.sep === "\u0000" ? pat.replaceAll("\u0000", "\n") : pat;
+    const len = pat.length;
+    if (!spec.global && spec.nth === 0) {
+      if (info.literal) {
+        const idx = findLiteral(shadow, info.lit, 0, info.fold);
+        if (idx < 0) { res.text = pat; return res; }
+        const mt = pat.substring(idx, idx + info.lit.length);
+        res.text = pat.substring(0, idx) + this.expandReplacement(spec, [mt], mt) + pat.substring(idx + info.lit.length);
+        res.changed = true;
+        return res;
+      }
+      const re = info.re;
+      re.lastIndex = 0;
+      const m = re.exec(shadow);
+      if (m === null) { res.text = pat; return res; }
+      const ms = m.index;
+      const me = ms + m[0].length;
+      const mt = pat.substring(ms, me);
+      res.text = pat.substring(0, ms) + this.expandReplacement(spec, m, mt) + pat.substring(me);
+      res.changed = true;
+      return res;
+    }
+    let out = "";
+    let lastEnd = 0;
+    let pos = 0;
+    let matchIndex = 0;
+    let replaced = false;
+    let skipEmptyAt = -1;
+    if (info.literal) {
+      const needleLen = info.lit.length;
+      while (pos <= len) {
+        const idx = findLiteral(shadow, info.lit, pos, info.fold);
+        if (idx < 0) break;
+        const ms = idx;
+        const me = idx + needleLen;
+        if (needleLen === 0 && ms === skipEmptyAt) {
+          skipEmptyAt = -1;
+          if (ms >= len) break;
+          pos = ms + 1;
+          continue;
+        }
+        matchIndex += 1;
+        const should = (spec.nth === 0) || (spec.nth > 0 && (spec.global ? matchIndex >= spec.nth : matchIndex === spec.nth));
+        if (should) {
+          const mt = pat.substring(ms, me);
+          out += pat.substring(lastEnd, ms) + this.expandReplacement(spec, [mt], mt);
+          lastEnd = me;
+          replaced = true;
+        }
+        if (needleLen === 0) {
+          skipEmptyAt = -1;
+          if (ms >= len) break;
+          pos = ms + 1;
+        } else {
+          skipEmptyAt = me;
+          pos = me;
+          if (pos >= len) break;
+        }
+        if (!spec.global && spec.nth > 0 && matchIndex >= spec.nth) break;
+      }
+    } else {
+      const re = info.re;
+      while (pos <= len) {
+        re.lastIndex = pos;
+        const m = re.exec(shadow);
+        if (m === null) break;
+        const ms = m.index;
+        const me = ms + m[0].length;
+        if (me === ms && ms === skipEmptyAt) {
+          skipEmptyAt = -1;
+          if (ms >= len) break;
+          pos = ms + 1;
+          continue;
+        }
+        matchIndex += 1;
+        const should = (spec.nth === 0) || (spec.nth > 0 && (spec.global ? matchIndex >= spec.nth : matchIndex === spec.nth));
+        if (should) {
+          const mt = pat.substring(ms, me);
+          out += pat.substring(lastEnd, ms) + this.expandReplacement(spec, m, mt);
+          lastEnd = me;
+          replaced = true;
+        }
+        if (me === ms) {
+          skipEmptyAt = -1;
+          if (ms >= len) break;
+          pos = ms + 1;
+        } else {
+          skipEmptyAt = me;
+          pos = me;
+          if (pos >= len) break;
+        }
+        if (!spec.global && spec.nth > 0 && matchIndex >= spec.nth) break;
+      }
+    }
+    if (!replaced) { res.text = pat; return res; }
+    out += pat.substring(lastEnd);
+    res.text = out;
+    res.changed = true;
+    return res;
+  }
+
+  regexMatches(info: RegexInfo, pat: string): MatchResult {
+    const res = new MatchResult();
+    let use = info;
+    if (info.empty) {
+      if (this.lastRe === null) {
+        res.err = "no previous regular expression";
+        return res;
+      }
+      use = this.lastRe;
+    }
+    const shadow = this.sep === "\u0000" ? pat.replaceAll("\u0000", "\n") : pat;
+    if (use.literal) {
+      res.ok = findLiteral(shadow, use.lit, 0, use.fold) >= 0;
+      return res;
+    }
+    const re = use.re;
+    re.lastIndex = 0;
+    res.ok = re.exec(shadow) !== null;
+    return res;
+  }
+
+  addressMatches(addr: Address, lineNo: number, isLast: boolean, pat: string): MatchResult {
+    const res = new MatchResult();
+    if (addr.kind === "line") { res.ok = lineNo === addr.num; return res; }
+    if (addr.kind === "last") { res.ok = isLast; return res; }
+    if (addr.kind === "step") {
+      if (addr.step === 0) { res.ok = lineNo === addr.num; return res; }
+      if (lineNo < addr.num) { res.ok = false; return res; }
+      res.ok = (lineNo - addr.num) % addr.step === 0;
+      return res;
+    }
+    if (addr.kind === "regex") {
+      if (addr.info === null) { res.ok = false; return res; }
+      if (!addr.info.empty) this.lastRe = addr.info;
+      return this.regexMatches(addr.info, pat);
+    }
+    res.ok = false;
+    return res;
+  }
+
+  commandMatches(cmd: Command, pc: number, lineNo: number, isLast: boolean, pat: string): MatchResult {
+    const res = new MatchResult();
+    if (cmd.a1 === null) { res.ok = true; return res; }
+    let matched = false;
+    if (cmd.a2 === null) {
+      const m = this.addressMatches(cmd.a1, lineNo, isLast, pat);
+      if (m.err !== "") { res.err = m.err; return res; }
+      matched = m.ok;
+    } else if (cmd.a1.kind === "line" && cmd.a1.num === 0) {
+      if (this.rangeDone[pc]) {
+        matched = false;
+      } else {
+        matched = true;
+        const m2 = this.addressMatches(cmd.a2, lineNo, isLast, pat);
+        if (m2.err !== "") { res.err = m2.err; return res; }
+        if (m2.ok) this.rangeDone[pc] = true;
+      }
+    } else if (!this.rangeActive[pc]) {
+      const m1 = this.addressMatches(cmd.a1, lineNo, isLast, pat);
+      if (m1.err !== "") { res.err = m1.err; return res; }
+      if (m1.ok) {
+        matched = true;
+        this.rangeActive[pc] = true;
+        this.rangeStart[pc] = lineNo;
+        if (cmd.a2.kind === "line") {
+          if (lineNo >= cmd.a2.num) this.rangeActive[pc] = false;
+        } else if (cmd.a2.kind === "plus") {
+          this.rangeEnd[pc] = lineNo + cmd.a2.num;
+          if (this.rangeEnd[pc] <= lineNo) this.rangeActive[pc] = false;
+        } else if (cmd.a2.kind === "tilde") {
+          if (cmd.a2.num <= 0) {
+            this.rangeEnd[pc] = lineNo;
+            this.rangeActive[pc] = false;
+          } else {
+            let end = lineNo + 1;
+            const rem = end % cmd.a2.num;
+            if (rem !== 0) end += cmd.a2.num - rem;
+            this.rangeEnd[pc] = end;
+          }
+        }
+      } else {
+        matched = false;
+      }
+    } else {
+      matched = true;
+      if (cmd.a2.kind === "line") {
+        if (lineNo >= cmd.a2.num) this.rangeActive[pc] = false;
+      } else if (cmd.a2.kind === "plus" || cmd.a2.kind === "tilde") {
+        if (lineNo >= this.rangeEnd[pc]) this.rangeActive[pc] = false;
+      } else if (cmd.a2.kind === "regex") {
+        const m2 = this.addressMatches(cmd.a2, lineNo, isLast, pat);
+        if (m2.err !== "") { res.err = m2.err; return res; }
+        if (m2.ok) this.rangeActive[pc] = false;
+      }
+    }
+    if (cmd.negate) matched = !matched;
+    res.ok = matched;
+    return res;
+  }
+
+  translateY(ymap: number[], pat: string): string {
+    let out = "";
+    for (let i = 0; i < pat.length; i++) {
+      const code = pat.charCodeAt(i) & 255;
+      const to = ymap[code];
+      if (to >= 0) out += String.fromCharCode(to);
+      else out += pat.substring(i, i + 1);
+    }
+    return out;
+  }
+
+  escapeL(pat: string, width: number): string {
+    let tokens: string[] = [];
+    for (let i = 0; i < pat.length; i++) {
+      const code = pat.charCodeAt(i);
+      if (code === 7) tokens.push("\\a");
+      else if (code === 8) tokens.push("\\b");
+      else if (code === 9) tokens.push("\\t");
+      else if (code === 10) tokens.push("\\n");
+      else if (code === 11) tokens.push("\\v");
+      else if (code === 12) tokens.push("\\f");
+      else if (code === 13) tokens.push("\\r");
+      else if (code === 92) tokens.push("\\\\");
+      else if (code >= 32 && code <= 126) tokens.push(pat.substring(i, i + 1));
+      else {
+        let oct = "";
+        let v = code & 255;
+        for (let k = 0; k < 3; k++) {
+          oct = String.fromCharCode(48 + (v % 8)) + oct;
+          v = (v - (v % 8)) / 8;
+        }
+        tokens.push("\\" + oct);
+      }
+    }
+    let out = "";
+    if (width <= 0) {
+      for (const t of tokens) out += t;
+      out += "$";
+      return out;
+    }
+    const max = width - 1;
+    let cur = "";
+    for (const t of tokens) {
+      if (cur.length + t.length > max) {
+        out += cur + "\\" + this.sep;
+        cur = "";
+      }
+      cur += t;
+    }
+    out += cur + "$";
+    return out;
+  }
+
+  emitL(pat: string, width: number): void {
+    const s = this.escapeL(pat, width);
+    const parts = s.split(this.sep);
+    for (const p of parts) this.sink.emit(p, true);
+  }
+
+  // runRecords executes the program over one stream of records. When
+  // separateFile is true, n/N at end of stream end this file rather than the
+  // whole run.
+  runRecords(records: Record[], separateFile: boolean): void {
+    let idx = 0;
+    const total = records.length;
+    while (idx < total) {
+      if (this.quit) return;
+      const rec = records[idx];
+      idx += 1;
+      this.lineNumber += 1;
+      this.pat = rec.text;
+      this.chomped = rec.chomped;
+      this.currentFile = rec.file;
+      this.subFlag = false;
+      this.appendBuf = "";
+      let pc = 0;
+      let deleted = false;
+      let restart = false;
+      while (pc < this.cmds.length) {
+        const cmd = this.cmds[pc];
+        const isLast = idx >= total;
+        const mr = this.commandMatches(cmd, pc, this.lineNumber, isLast, this.pat);
+        if (mr.err !== "") {
+          this.err += this.prog + ": " + mr.err + "\n";
+          this.exitStatus = 1;
+          this.quit = true;
+          return;
+        }
+        if (!mr.ok) {
+          if (cmd.cmd === "{") pc = cmd.blockEnd;
+          else pc += 1;
+          continue;
+        }
+        const ch = cmd.cmd;
+        if (ch === "{") { pc += 1; continue; }
+        if (ch === "s") {
+          const spec = cmd.sub;
+          if (spec !== null) {
+            if (!spec.emptyPattern && spec.info !== null) this.lastRe = spec.info;
+            const sr = this.substitute(spec, this.pat);
+            if (sr.err !== "") {
+              this.err += this.prog + ": " + sr.err + "\n";
+              this.exitStatus = 1;
+              this.quit = true;
+              return;
+            }
+            if (sr.changed) {
+              this.pat = sr.text;
+              this.subFlag = true;
+              if (spec.print) this.sink.emit(this.pat, this.chomped);
+            }
+          }
+          pc += 1;
+          continue;
+        }
+        if (ch === "y") {
+          this.pat = this.translateY(cmd.ymap, this.pat);
+          pc += 1;
+          continue;
+        }
+        if (ch === "p") {
+          this.sink.emit(this.pat, this.chomped);
+          pc += 1;
+          continue;
+        }
+        if (ch === "P") {
+          const nl = this.pat.indexOf(this.sep);
+          if (nl >= 0) this.sink.emit(this.pat.substring(0, nl), true);
+          else this.sink.emit(this.pat, this.chomped);
+          pc += 1;
+          continue;
+        }
+        if (ch === "d") {
+          deleted = true;
+          break;
+        }
+        if (ch === "D") {
+          const nl = this.pat.indexOf(this.sep);
+          if (nl >= 0) {
+            this.pat = this.pat.substring(nl + this.sep.length);
+            pc = 0;
+            continue;
+          }
+          deleted = true;
+          break;
+        }
+        if (ch === "n") {
+          if (!this.opts.quiet) this.sink.emit(this.pat, this.chomped);
+          if (idx >= total) {
+            deleted = true;
+            break;
+          }
+          const next = records[idx];
+          idx += 1;
+          this.lineNumber += 1;
+          this.pat = next.text;
+          this.chomped = next.chomped;
+          this.currentFile = next.file;
+          this.subFlag = false;
+          pc += 1;
+          continue;
+        }
+        if (ch === "N") {
+          if (idx >= total) {
+            if (!this.opts.quiet) this.sink.emit(this.pat, this.chomped);
+            deleted = true;
+            break;
+          }
+          const next = records[idx];
+          idx += 1;
+          this.lineNumber += 1;
+          this.pat = this.pat + this.sep + next.text;
+          this.chomped = next.chomped;
+          this.currentFile = next.file;
+          pc += 1;
+          continue;
+        }
+        if (ch === "q") {
+          if (!this.opts.quiet) this.sink.emit(this.pat, true);
+          if (this.exitStatus === 0) this.exitStatus = cmd.num & 255;
+          this.quit = true;
+          return;
+        }
+        if (ch === "Q") {
+          if (this.exitStatus === 0) this.exitStatus = cmd.num & 255;
+          this.quit = true;
+          return;
+        }
+        if (ch === "=") {
+          this.sink.emit(String(this.lineNumber), true);
+          pc += 1;
+          continue;
+        }
+        if (ch === "l") {
+          const width = cmd.num >= 0 ? cmd.num : this.opts.lineLength;
+          this.emitL(this.pat, width);
+          pc += 1;
+          continue;
+        }
+        if (ch === "z") {
+          this.pat = "";
+          pc += 1;
+          continue;
+        }
+        if (ch === "F") {
+          this.sink.emit(this.currentFile, true);
+          pc += 1;
+          continue;
+        }
+        pc += 1;
+      }
+      if (this.quit) return;
+      if (restart) continue;
+      if (!deleted && !this.opts.quiet) this.sink.emit(this.pat, this.chomped);
+    }
+  }
+
+  readInputFile(name: string, stdinOnce: () => string): Record[] | null {
+    let content = "";
+    if (name === "-") {
+      content = stdinOnce();
+    } else {
+      let st: any = null;
+      try {
+        st = fs.stat(name);
+      } catch (e) {
+        this.err += this.prog + ": can't read " + name + ": " + pathErrText(e) + "\n";
+        this.exitStatus = 2;
+        return null;
+      }
+      if (st.isDirectory) {
+        this.err += this.prog + ": read error on " + name + ": Is a directory\n";
+        this.exitStatus = 4;
+        return null;
+      }
+      try {
+        content = fs.readFile(name);
+      } catch (e) {
+        this.err += this.prog + ": can't read " + name + ": " + pathErrText(e) + "\n";
+        this.exitStatus = 2;
+        return null;
+      }
+    }
+    return splitRecords(content, this.sep, name);
+  }
+
+  run(read: () => string): Result {
+    const res = new Result();
+    let stdinUsed = false;
+    const stdinOnce = (): string => {
+      if (stdinUsed) return "";
+      stdinUsed = true;
+      return read();
+    };
+    const names: string[] = [];
+    if (this.opts.files.length === 0) names.push("-");
+    else for (const f of this.opts.files) names.push(f);
+    const all: Record[] = [];
+    for (const name of names) {
+      const recs = this.readInputFile(name, stdinOnce);
+      if (recs !== null) for (const r of recs) all.push(r);
+    }
+    if (!this.quit) this.runRecords(all, false);
+    res.out = this.sink.text();
+    res.err = this.err;
+    res.code = this.exitStatus;
+    return res;
+  }
+}
+
 export fn runSed(argv: string[], read: () => string, prog: string): Result {
   const res = new Result();
   let o = new SedOpts();
@@ -1153,12 +1825,18 @@ export fn runSed(argv: string[], read: () => string, prog: string): Result {
     res.code = 1;
     return res;
   }
+  let stdinUsed = false;
+  const readOnce = (): string => {
+    if (stdinUsed) return "";
+    stdinUsed = true;
+    return read();
+  };
   let script = "";
   for (const src of o.sources) {
     let text = src.value;
     if (src.isFile) {
       try {
-        if (src.value === "-") text = read();
+        if (src.value === "-") text = readOnce();
         else text = fs.readFile(src.value);
       } catch (e) {
         res.err = prog + ": couldn't open file " + src.value + ": " + pathErrText(e) + "\n";
@@ -1185,5 +1863,6 @@ export fn runSed(argv: string[], read: () => string, prog: string): Result {
     res.code = parsed.code;
     return res;
   }
-  return res;
+  const eng = new Engine(o, parsed.cmds, prog);
+  return eng.run(readOnce);
 }
