@@ -1,0 +1,250 @@
+// sed: a stream editor with GNU's script language, option surface and exit
+// status. The pattern space is a tandem string; the regex engine is the same
+// RegExp the rest of spoke uses, fed a translated BRE or ERE.
+
+import { Result } from "./grep.tdm";
+
+export class ScriptSource {
+  isFile: boolean = false;
+  value: string = "";
+  constructor(isFile: boolean, value: string) {
+    this.isFile = isFile;
+    this.value = value;
+  }
+}
+
+export class SedOpts {
+  quiet: boolean = false;
+  extended: boolean = false;
+  inPlace: boolean = false;
+  suffix: string = "";
+  separate: boolean = false;
+  nullData: boolean = false;
+  lineLength: number = 70;
+  followSymlinks: boolean = false;
+  sandbox: boolean = false;
+  posix: boolean = false;
+  unbuffered: boolean = false;
+  sources: ScriptSource[] = [];
+  files: string[] = [];
+  help: boolean = false;
+  version: boolean = false;
+  hadScriptOption: boolean = false;
+}
+
+fn parseNumberArg(v: string, what: string): number {
+  if (v.length === 0) throw new Error("invalid " + what);
+  for (let i = 0; i < v.length; i++) {
+    const c = v.charCodeAt(i);
+    if (c < 48 || c > 57) throw new Error("invalid " + what);
+  }
+  return Number(v);
+}
+
+// parseArgs reads GNU's option grammar: clustered short options, long options
+// with = or a following word, options after operands, and --.
+export fn parseArgs(argv: string[]): SedOpts {
+  const o = new SedOpts();
+  const operands: string[] = [];
+  let i = 0;
+  let endOpts = false;
+  const need = (name: string): string => {
+    if (i + 1 >= argv.length) throw new Error("option requires an argument -- '" + name + "'");
+    i += 1;
+    return argv[i];
+  };
+  while (i < argv.length) {
+    const a = argv[i];
+    if (endOpts) {
+      operands.push(a);
+      i += 1;
+      continue;
+    }
+    if (a === "--") {
+      endOpts = true;
+      i += 1;
+      continue;
+    }
+    if (a.length > 2 && a.substring(0, 2) === "--") {
+      let name = a.substring(2);
+      let val = "";
+      let hasVal = false;
+      const eq = name.indexOf("=");
+      if (eq >= 0) {
+        val = name.substring(eq + 1);
+        hasVal = true;
+        name = name.substring(0, eq);
+      }
+      if (name === "quiet" || name === "silent") o.quiet = true;
+      else if (name === "regexp-extended") o.extended = true;
+      else if (name === "separate") o.separate = true;
+      else if (name === "null-data") o.nullData = true;
+      else if (name === "unbuffered") o.unbuffered = true;
+      else if (name === "posix") o.posix = true;
+      else if (name === "sandbox") o.sandbox = true;
+      else if (name === "follow-symlinks") o.followSymlinks = true;
+      else if (name === "help") o.help = true;
+      else if (name === "version") o.version = true;
+      else if (name === "expression") {
+        const v = hasVal ? val : need(name);
+        o.sources.push(new ScriptSource(false, v));
+        o.hadScriptOption = true;
+      } else if (name === "file") {
+        const v = hasVal ? val : need(name);
+        o.sources.push(new ScriptSource(true, v));
+        o.hadScriptOption = true;
+      } else if (name === "in-place") {
+        o.inPlace = true;
+        if (hasVal) o.suffix = val;
+      } else if (name === "line-length") {
+        const v = hasVal ? val : need(name);
+        o.lineLength = parseNumberArg(v, "line length");
+      } else {
+        throw new Error("unrecognized option '--" + name + "'");
+      }
+      i += 1;
+      continue;
+    }
+    if (a.length > 1 && a.substring(0, 1) === "-") {
+      let j = 1;
+      while (j < a.length) {
+        const c = a.substring(j, j + 1);
+        if (c === "n") o.quiet = true;
+        else if (c === "E" || c === "r") o.extended = true;
+        else if (c === "s") o.separate = true;
+        else if (c === "z") o.nullData = true;
+        else if (c === "u") o.unbuffered = true;
+        else if (c === "e") {
+          let v = "";
+          if (j + 1 < a.length) v = a.substring(j + 1);
+          else v = need("e");
+          o.sources.push(new ScriptSource(false, v));
+          o.hadScriptOption = true;
+          j = a.length;
+          continue;
+        } else if (c === "f") {
+          let v = "";
+          if (j + 1 < a.length) v = a.substring(j + 1);
+          else v = need("f");
+          o.sources.push(new ScriptSource(true, v));
+          o.hadScriptOption = true;
+          j = a.length;
+          continue;
+        } else if (c === "l") {
+          let v = "";
+          if (j + 1 < a.length) v = a.substring(j + 1);
+          else v = need("l");
+          o.lineLength = parseNumberArg(v, "line length");
+          j = a.length;
+          continue;
+        } else if (c === "i") {
+          o.inPlace = true;
+          if (j + 1 < a.length) o.suffix = a.substring(j + 1);
+          j = a.length;
+          continue;
+        } else {
+          throw new Error("invalid option -- '" + c + "'");
+        }
+        j += 1;
+      }
+      i += 1;
+      continue;
+    }
+    operands.push(a);
+    i += 1;
+  }
+  if (!o.hadScriptOption) {
+    if (operands.length > 0) {
+      o.sources.push(new ScriptSource(false, operands[0]));
+      for (let k = 1; k < operands.length; k++) o.files.push(operands[k]);
+    }
+  } else {
+    for (const op of operands) o.files.push(op);
+  }
+  return o;
+}
+
+fn pathErrText(e: any): string {
+  let msg = "";
+  try {
+    msg = String(e);
+  } catch (e2) {
+    msg = "I/O error";
+  }
+  if (msg.indexOf("ENOENT") >= 0) return "No such file or directory";
+  if (msg.indexOf("EACCES") >= 0) return "Permission denied";
+  if (msg.indexOf("ENOTDIR") >= 0) return "Not a directory";
+  if (msg.indexOf("ELOOP") >= 0) return "Too many levels of symbolic links";
+  if (msg.indexOf("EISDIR") >= 0) return "Is a directory";
+  return msg;
+}
+
+export fn usageText(): string {
+  return "Usage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...\n\n" +
+    "  -n, --quiet, --silent\n                 suppress automatic printing of pattern space\n" +
+    "  -e script, --expression=script\n                 add the script to the commands to be executed\n" +
+    "  -f script-file, --file=script-file\n                 add the contents of script-file to the commands to be executed\n" +
+    "  --follow-symlinks\n                 follow symlinks when processing in place\n" +
+    "  -i[SUFFIX], --in-place[=SUFFIX]\n                 edit files in place (makes backup if SUFFIX supplied)\n" +
+    "  -l N, --line-length=N\n                 specify the desired line-wrap length for the 'l' command\n" +
+    "  --posix\n                 disable all GNU extensions.\n" +
+    "  -E, -r, --regexp-extended\n                 use extended regular expressions in the script\n" +
+    "  -s, --separate\n                 consider files as separate rather than as a single stream\n" +
+    "  --sandbox\n                 operate in sandbox mode (disable e/r/w commands).\n" +
+    "  -u, --unbuffered\n                 load minimal amounts of data from the input files\n" +
+    "  -z, --null-data\n                 separate lines by NUL characters\n" +
+    "      --help     display this help and exit\n" +
+    "      --version  output version information and exit\n";
+}
+
+export fn runSed(argv: string[], read: () => string, prog: string): Result {
+  const res = new Result();
+  let o = new SedOpts();
+  try {
+    o = parseArgs(argv);
+  } catch (e) {
+    res.err = prog + ": " + e.message + "\n";
+    res.code = 1;
+    return res;
+  }
+  if (o.help) {
+    res.out = usageText();
+    return res;
+  }
+  if (o.version) {
+    res.out = prog + " (spoke) 0.1.0\n";
+    return res;
+  }
+  if (o.sources.length === 0) {
+    res.err = usageText();
+    res.code = 1;
+    return res;
+  }
+  let script = "";
+  for (const src of o.sources) {
+    let text = src.value;
+    if (src.isFile) {
+      try {
+        if (src.value === "-") text = read();
+        else text = fs.readFile(src.value);
+      } catch (e) {
+        res.err = prog + ": couldn't open file " + src.value + ": " + pathErrText(e) + "\n";
+        res.code = 4;
+        return res;
+      }
+    }
+    if (script.length > 0) script += "\n";
+    script += text;
+  }
+  if (script.length >= 2 && script.substring(0, 2) === "#n") {
+    o.quiet = true;
+    const nl = script.indexOf("\n");
+    script = nl >= 0 ? script.substring(nl + 1) : "";
+  }
+  if (o.inPlace && o.files.length === 0) {
+    res.err = prog + ": no input files\n";
+    res.code = 4;
+    return res;
+  }
+  return res;
+}
