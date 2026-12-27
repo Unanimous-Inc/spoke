@@ -744,6 +744,7 @@ class Parser {
         this.pos += 1;
         return raw;
       }
+      if (c === "\n") throw new Error("unterminated " + what);
       raw += c;
       this.pos += 1;
     }
