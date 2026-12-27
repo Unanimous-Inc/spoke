@@ -1905,6 +1905,66 @@ class Engine {
           pc += 1;
           continue;
         }
+        if (ch === "b") {
+          if (cmd.target >= 0) { pc = cmd.target; continue; }
+          break;
+        }
+        if (ch === "t") {
+          if (this.subFlag) {
+            this.subFlag = false;
+            if (cmd.target >= 0) { pc = cmd.target; continue; }
+            break;
+          }
+          pc += 1;
+          continue;
+        }
+        if (ch === "T") {
+          if (!this.subFlag) {
+            this.subFlag = false;
+            if (cmd.target >= 0) { pc = cmd.target; continue; }
+            break;
+          }
+          pc += 1;
+          continue;
+        }
+        if (ch === ":") {
+          pc += 1;
+          continue;
+        }
+        if (ch === "h") {
+          this.hold = this.pat;
+          this.holdChomped = this.chomped;
+          pc += 1;
+          continue;
+        }
+        if (ch === "H") {
+          this.hold = this.hold + this.sep + this.pat;
+          this.holdChomped = this.chomped;
+          pc += 1;
+          continue;
+        }
+        if (ch === "g") {
+          this.pat = this.hold;
+          this.chomped = this.holdChomped;
+          pc += 1;
+          continue;
+        }
+        if (ch === "G") {
+          this.pat = this.pat + this.sep + this.hold;
+          this.chomped = this.holdChomped;
+          pc += 1;
+          continue;
+        }
+        if (ch === "x") {
+          const tp = this.pat;
+          this.pat = this.hold;
+          this.hold = tp;
+          const tc = this.chomped;
+          this.chomped = this.holdChomped;
+          this.holdChomped = tc;
+          pc += 1;
+          continue;
+        }
         pc += 1;
       }
       if (this.quit) return;
