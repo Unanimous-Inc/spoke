@@ -166,6 +166,5 @@ requested one.
 
 ## Installing the tool names
 
-`spoke` installs as one file; `loki` creates the symlinks. The manifest asks for
-them with `bin` and `links`, which loki v1 does not yet read (spec decision 8
-leaves binary packages out of v1) — that gap is reported, not worked around.
+`spoke` installs as one file; `loki` reads `bin` and `links` from the manifest
+and creates the symlinks beside it.
