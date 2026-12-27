@@ -1283,3 +1283,692 @@ fn markArrayParams(f: Func): void {
   };
   walk(f.body);
 }
+
+class AwkArray {
+  map: Record<string, Value> = {};
+  count: number = 0;
+  order: string[] = [];
+}
+
+class Frame {
+  pnames: string[] = [];
+  vars: Record<string, Value> = {};
+  arrs: Record<string, AwkArray> = {};
+}
+
+class Flow {
+  kind: string = "";
+  value: Value | null = null;
+  message: string = "";
+  constructor(kind: string, value: Value | null, message: string) {
+    this.kind = kind;
+    this.value = value;
+    this.message = message;
+  }
+}
+
+class Reader {
+  content: string = "";
+  pos: number = 0;
+  name: string = "";
+  isStdin: boolean = false;
+}
+
+class OutStream {
+  kind: string = "";
+  name: string = "";
+  parts: string[] = [];
+}
+
+class CmdStream {
+  lines: string[] = [];
+  idx: number = 0;
+  status: number = 0;
+}
+
+class FileStream {
+  content: string = "";
+  pos: number = 0;
+}
+
+class RecResult {
+  ok: boolean = false;
+  text: string = "";
+  next: number = 0;
+}
+
+class SubResult {
+  text: string = "";
+  count: number = 0;
+}
+
+fn nn(n: Node | null): Node {
+  if (n === null) throw new Flow("error", null, "internal: missing node");
+  return n;
+}
+
+fn isBuiltin(name: string): boolean {
+  if (name === "length" || name === "substr" || name === "index" || name === "split") return true;
+  if (name === "sub" || name === "gsub" || name === "match" || name === "sprintf") return true;
+  if (name === "sin" || name === "cos" || name === "atan2" || name === "exp" || name === "log" || name === "sqrt" || name === "int") return true;
+  if (name === "rand" || name === "srand" || name === "tolower" || name === "toupper") return true;
+  if (name === "system" || name === "close" || name === "fflush") return true;
+  return false;
+}
+
+fn expandRepl(repl: string, matched: string): string {
+  let out = "";
+  let i = 0;
+  const n = repl.length;
+  while (i < n) {
+    const ch = repl.substring(i, i + 1);
+    if (ch === "&") {
+      out += matched;
+      i += 1;
+      continue;
+    }
+    if (ch === "\\") {
+      const rest = repl.substring(i);
+      if (rest.startsWith("\\\\\\&")) {
+        out += "\\&";
+        i += 4;
+      } else if (rest.startsWith("\\\\\\\\")) {
+        out += "\\\\";
+        i += 4;
+      } else if (rest.startsWith("\\\\&")) {
+        out += "\\" + matched;
+        i += 3;
+      } else if (repl.substring(i + 1, i + 2) === "&") {
+        out += "&";
+        i += 2;
+      } else {
+        out += "\\";
+        i += 1;
+      }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+class Interp {
+  prog: Program;
+  globals: Record<string, Value> = {};
+  arrays: Record<string, AwkArray> = {};
+  frames: Frame[] = [];
+  record: string = "";
+  fields: string[] = [];
+  nf: number = 0;
+  fieldsSplit: boolean = true;
+  pendingFS: string = " ";
+  pendingRS: string = "\n";
+  outParts: string[] = [];
+  pendingParts: string[] = [];
+  errParts: string[] = [];
+  exitCode: number = 0;
+  exiting: boolean = false;
+  argvIndex: number = 1;
+  curReader: Reader | null = null;
+  stdinUsed: boolean = false;
+  stdinContent: string = "";
+  openedAnyFile: boolean = false;
+  readFn: () => string;
+  outStreams: Record<string, OutStream> = {};
+  outOrder: string[] = [];
+  inFiles: Record<string, FileStream> = {};
+  cmdStreams: Record<string, CmdStream> = {};
+  regexCache: Record<string, any> = {};
+  rngState: number = 1;
+  seed: number = 1;
+  curFS: string = " ";
+  curRS: string = "\n";
+  curOFS: string = " ";
+  curORS: string = "\n";
+  curSUBSEP: string = "\u001c";
+  curCONVFMT: string = "%.6g";
+  curOFMT: string = "%.6g";
+  nr: number = 0;
+  fnr: number = 0;
+  rstart: number = 0;
+  rlength: number = 0;
+
+  constructor(prog: Program, read: () => string) {
+    this.prog = prog;
+    this.readFn = read;
+  }
+
+  initVars(): void {
+    this.globals["FS"] = strVal(" ");
+    this.globals["RS"] = strVal("\n");
+    this.globals["OFS"] = strVal(" ");
+    this.globals["ORS"] = strVal("\n");
+    this.globals["SUBSEP"] = strVal("\u001c");
+    this.globals["CONVFMT"] = strVal("%.6g");
+    this.globals["OFMT"] = strVal("%.6g");
+    this.globals["NR"] = numVal(0);
+    this.globals["FNR"] = numVal(0);
+    this.globals["FILENAME"] = strVal("");
+    this.globals["RSTART"] = numVal(0);
+    this.globals["RLENGTH"] = numVal(0);
+    this.globals["ARGC"] = numVal(1);
+    const argv = new AwkArray();
+    argv.map["0"] = strVal("awk");
+    argv.count = 1;
+    argv.order.push("0");
+    this.arrays["ARGV"] = argv;
+    const env = new AwkArray();
+    for (const k in process.env) {
+      env.map[k] = inputVal(process.env[k]);
+      env.count += 1;
+      env.order.push(k);
+    }
+    this.arrays["ENVIRON"] = env;
+  }
+
+  curFrame(): Frame | null {
+    if (this.frames.length === 0) return null;
+    return this.frames[this.frames.length - 1];
+  }
+
+  getVar(name: string): Value {
+    if (name === "NF") return numVal(this.getNF());
+    const f = this.curFrame();
+    if (f !== null && name in f.vars) return f.vars[name];
+    if (f !== null && name in f.arrs) throw new Flow("error", null, "attempt to use array `" + name + "' in a scalar context");
+    if (name === "NR") return numVal(this.nr);
+    if (name === "FNR") return numVal(this.fnr);
+    if (name === "RSTART") return numVal(this.rstart);
+    if (name === "RLENGTH") return numVal(this.rlength);
+    if (name in this.arrays) throw new Flow("error", null, "attempt to use array `" + name + "' in a scalar context");
+    if (name in this.globals) return this.globals[name];
+    return uninitVal();
+  }
+
+  setVar(name: string, v: Value): void {
+    if (name === "NF") {
+      this.setNF(truncNum(toNum(v)));
+      return;
+    }
+    const f = this.curFrame();
+    if (f !== null && (name in f.vars || name in f.arrs || f.pnames.indexOf(name) >= 0)) {
+      if (name in f.arrs) throw new Flow("error", null, "attempt to use array `" + name + "' in a scalar context");
+      f.vars[name] = v;
+      return;
+    }
+    if (name in this.arrays) throw new Flow("error", null, "attempt to use array `" + name + "' in a scalar context");
+    this.globals[name] = v;
+    if (name === "FS") this.curFS = toStr(v, this.curCONVFMT);
+    else if (name === "RS") this.curRS = toStr(v, this.curCONVFMT);
+    else if (name === "OFS") this.curOFS = toStr(v, this.curCONVFMT);
+    else if (name === "ORS") this.curORS = toStr(v, this.curCONVFMT);
+    else if (name === "SUBSEP") this.curSUBSEP = toStr(v, this.curCONVFMT);
+    else if (name === "CONVFMT") this.curCONVFMT = toStr(v, "%.6g");
+    else if (name === "OFMT") this.curOFMT = toStr(v, "%.6g");
+    else if (name === "NR") this.nr = toNum(v);
+    else if (name === "FNR") this.fnr = toNum(v);
+    else if (name === "RSTART") this.rstart = toNum(v);
+    else if (name === "RLENGTH") this.rlength = toNum(v);
+  }
+
+  getStrVar(name: string): string {
+    return toStr(this.getVar(name), this.convfmt());
+  }
+
+  convfmt(): string { return this.curCONVFMT; }
+  ofmt(): string { return this.curOFMT; }
+  subsep(): string { return this.curSUBSEP; }
+
+  getArr(name: string): AwkArray {
+    const f = this.curFrame();
+    if (f !== null && name in f.arrs) return f.arrs[name];
+    if (f !== null && f.pnames.indexOf(name) >= 0) {
+      if (name in f.vars) throw new Flow("error", null, "attempt to use scalar `" + name + "' as an array");
+      const a = new AwkArray();
+      f.arrs[name] = a;
+      return a;
+    }
+    if (name in this.arrays) return this.arrays[name];
+    if (name in this.globals) throw new Flow("error", null, "attempt to use scalar `" + name + "' as an array");
+    const a = new AwkArray();
+    this.arrays[name] = a;
+    return a;
+  }
+
+  hasArr(name: string): boolean {
+    const f = this.curFrame();
+    if (f !== null && name in f.arrs) return true;
+    return name in this.arrays;
+  }
+
+  setRecord(rec: string): void {
+    this.record = rec;
+    this.fieldsSplit = false;
+    this.pendingFS = this.curFS;
+    this.pendingRS = this.curRS;
+  }
+
+  flushPending(): void {
+    if (this.pendingParts.length > 0) {
+      this.outParts.push(this.pendingParts.join(""));
+      this.pendingParts = [];
+    }
+  }
+
+  finalOut(): string {
+    return this.outParts.join("") + this.pendingParts.join("");
+  }
+
+  errText(): string {
+    return this.errParts.join("");
+  }
+
+  flushOutStream(st: OutStream): void {
+    if (st.parts.length === 0) return;
+    const data = st.parts.join("");
+    st.parts = [];
+    if (st.kind === "pipe") return;
+    try {
+      fs.appendFile(st.name, data);
+    } catch (e) {
+      throw new Flow("error", null, "cannot redirect to `" + st.name + "': " + pathErrText(e));
+    }
+  }
+
+  flushFileStreams(): void {
+    for (const name of this.outOrder) {
+      if (name in this.outStreams) {
+        const st = this.outStreams[name];
+        if (st.kind !== "pipe") this.flushOutStream(st);
+      }
+    }
+  }
+
+  ensureFields(): void {
+    if (this.fieldsSplit) return;
+    this.fieldsSplit = true;
+    this.fields = [];
+    this.nf = 0;
+    const parts = this.splitByFS(this.record, this.pendingFS, this.pendingRS === "");
+    for (const p of parts) this.fields.push(p);
+    this.nf = this.fields.length;
+  }
+
+  splitWhitespace(rec: string): string[] {
+    const out: string[] = [];
+    let i = 0;
+    const n = rec.length;
+    while (i < n) {
+      while (i < n && isSpaceCode(rec.charCodeAt(i))) i += 1;
+      if (i >= n) break;
+      const start = i;
+      while (i < n && !isSpaceCode(rec.charCodeAt(i))) i += 1;
+      out.push(rec.substring(start, i));
+    }
+    return out;
+  }
+
+  splitLiteral(rec: string, ch: string): string[] {
+    const out: string[] = [];
+    let start = 0;
+    let i = rec.indexOf(ch);
+    while (i >= 0) {
+      out.push(rec.substring(start, i));
+      start = i + 1;
+      i = rec.indexOf(ch, start);
+    }
+    out.push(rec.substring(start));
+    return out;
+  }
+
+  splitRegex(rec: string, re: any): string[] {
+    const fields: string[] = [];
+    let pos = 0;
+    let lastEnd = 0;
+    let anyMatch = false;
+    const len = rec.length;
+    while (pos <= len) {
+      re.lastIndex = pos;
+      const m = re.exec(rec);
+      if (m === null) break;
+      const ms = m.index;
+      const me = ms + m[0].length;
+      if (ms === me) {
+        if (ms >= len) break;
+        pos = ms + 1;
+        continue;
+      }
+      fields.push(rec.substring(lastEnd, ms));
+      lastEnd = me;
+      pos = me;
+      anyMatch = true;
+    }
+    if (!anyMatch) return [rec];
+    fields.push(rec.substring(lastEnd));
+    return fields;
+  }
+
+  splitByFS(s: string, fs: string, paragraph: boolean): string[] {
+    if (s.length === 0) return [];
+    if (fs === " ") return this.splitWhitespace(s);
+    if (fs === "") {
+      const out: string[] = [];
+      for (let i = 0; i < s.length; i++) out.push(s.substring(i, i + 1));
+      return out;
+    }
+    if (fs.length === 1 && !paragraph) return this.splitLiteral(s, fs);
+    let pat = "";
+    if (fs.length === 1) pat = escapeRegexChar(fs);
+    else pat = normalizeRegex(fs);
+    if (paragraph) pat = "(" + pat + ")|\n";
+    pat = fixBracketFirst(pat);
+    if (validateRegex(pat) !== "") pat = escapeRegexChar(fs);
+    const re = new RegExp(pat, "g");
+    return this.splitRegex(s, re);
+  }
+
+  getField(i: number): Value {
+    if (i !== i) i = 0;
+    if (i < 0) throw new Flow("error", null, "attempt to access field " + String(i));
+    if (i === 0) return inputVal(this.record);
+    this.ensureFields();
+    if (i > this.nf) return strVal("");
+    return inputVal(this.fields[i - 1]);
+  }
+
+  setField(i: number, v: Value): void {
+    if (i !== i) i = 0;
+    if (i < 0) throw new Flow("error", null, "attempt to access field " + String(i));
+    if (i === 0) {
+      this.setRecord(toStr(v, this.convfmt()));
+      return;
+    }
+    this.ensureFields();
+    while (this.fields.length < i) this.fields.push("");
+    this.fields[i - 1] = toStr(v, this.convfmt());
+    if (i > this.nf) this.nf = i;
+    this.rebuildRecord();
+  }
+
+  rebuildRecord(): void {
+    const ofs = this.curOFS;
+    let s = "";
+    for (let k = 0; k < this.nf; k++) {
+      if (k > 0) s += ofs;
+      s += this.fields[k];
+    }
+    this.record = s;
+  }
+
+  getNF(): number {
+    this.ensureFields();
+    return this.nf;
+  }
+
+  setNF(n: number): void {
+    if (n !== n) n = 0;
+    if (n < 0) throw new Flow("error", null, "NF set to negative value");
+    this.ensureFields();
+    while (this.fields.length < n) this.fields.push("");
+    if (this.fields.length > n) this.fields.splice(n, this.fields.length - n);
+    this.nf = n;
+    this.rebuildRecord();
+  }
+
+  compileRegex(src: string): any {
+    if (src in this.regexCache) return this.regexCache[src];
+    let bs = 0;
+    let bi = src.length - 1;
+    while (bi >= 0 && src.charCodeAt(bi) === 92) {
+      bs += 1;
+      bi -= 1;
+    }
+    if (bs % 2 === 1) throw new Flow("error", null, "invalid regexp: trailing backslash: /" + src + "/");
+    const pat = fixBracketFirst(posixClasses(normalizeRegex(src)));
+    const verr = validateRegex(pat);
+    if (verr !== "") throw new Flow("error", null, "invalid regexp: " + verr + ": /" + src + "/");
+    let re: any;
+    try {
+      re = new RegExp(pat, "g");
+    } catch (e) {
+      throw new Flow("error", null, "invalid regexp: /" + src + "/");
+    }
+    this.regexCache[src] = re;
+    return re;
+  }
+
+  regexFromNode(n: Node): any {
+    if (n.kind === "regex") {
+      if (n.re === null) n.re = this.compileRegex(n.str);
+      return n.re;
+    }
+    const s = toStr(this.evalExpr(n), this.convfmt());
+    return this.compileRegex(s);
+  }
+
+  regexTest(re: any, s: string): boolean {
+    re.lastIndex = 0;
+    return re.exec(s) !== null;
+  }
+
+  indexKey(kids: Node[]): string {
+    const cf = this.convfmt();
+    if (kids.length === 1) return toStr(this.evalExpr(kids[0]), cf);
+    const sep = this.subsep();
+    let key = "";
+    for (let i = 0; i < kids.length; i++) {
+      if (i > 0) key += sep;
+      key += toStr(this.evalExpr(kids[i]), cf);
+    }
+    return key;
+  }
+
+  evalExpr(n: Node): Value {
+    const k = n.kind;
+    if (k === "num") return numVal(n.num);
+    if (k === "str") return strVal(n.str);
+    if (k === "regex") {
+      if (n.re === null) n.re = this.compileRegex(n.str);
+      return numVal(this.regexTest(n.re, this.record) ? 1 : 0);
+    }
+    if (k === "var") return this.getVar(n.name);
+    if (k === "field") {
+      if (n.a !== null && n.a.kind === "num") return this.getField(n.a.num);
+      const idx = truncNum(toNum(this.evalExpr(nn(n.a))));
+      return this.getField(idx);
+    }
+    if (k === "array") {
+      const arr = this.getArr(n.name);
+      const key = this.indexKey(n.kids);
+      if (!(key in arr.map)) {
+        arr.map[key] = uninitVal();
+        arr.count += 1;
+        arr.order.push(key);
+      }
+      return arr.map[key];
+    }
+    if (k === "assign") return this.evalAssign(n);
+    if (k === "bin") return this.evalBin(n);
+    if (k === "unary") return this.evalUnary(n);
+    if (k === "preinc" || k === "postinc") return this.evalInc(n);
+    if (k === "ternary") {
+      if (isTrue(this.evalExpr(nn(n.a)))) return this.evalExpr(nn(n.b));
+      return this.evalExpr(nn(n.c));
+    }
+    if (k === "concat") {
+      const cf = this.convfmt();
+      let s = "";
+      for (const kid of n.kids) s += toStr(this.evalExpr(kid), cf);
+      return strVal(s);
+    }
+    if (k === "match") {
+      const left = toStr(this.evalExpr(nn(n.a)), this.convfmt());
+      const re = this.regexFromNode(nn(n.b));
+      const m = this.regexTest(re, left);
+      if (n.op === "~") return numVal(m ? 1 : 0);
+      return numVal(m ? 0 : 1);
+    }
+    if (k === "in") {
+      const arr = this.getArr(n.name);
+      const key = this.indexKey(n.kids);
+      return numVal(key in arr.map ? 1 : 0);
+    }
+    if (k === "call") return this.evalCall(n);
+    if (k === "getline") return this.evalGetline(n);
+    if (k === "list") {
+      let v = uninitVal();
+      for (const kid of n.kids) v = this.evalExpr(kid);
+      return v;
+    }
+    throw new Flow("error", null, "internal: bad expression " + k);
+  }
+
+  assignTo(lv: Node, v: Value): void {
+    if (lv.kind === "var") {
+      this.setVar(lv.name, v);
+      return;
+    }
+    if (lv.kind === "field") {
+      const idx = truncNum(toNum(this.evalExpr(nn(lv.a))));
+      this.setField(idx, v);
+      return;
+    }
+    if (lv.kind === "array") {
+      const arr = this.getArr(lv.name);
+      const key = this.indexKey(lv.kids);
+      if (!(key in arr.map)) {
+        arr.count += 1;
+        arr.order.push(key);
+      }
+      arr.map[key] = v;
+      return;
+    }
+    throw new Flow("error", null, "assignment to a non-lvalue");
+  }
+
+  evalAssign(n: Node): Value {
+    const op = n.op;
+    let v: Value;
+    if (op === "=") {
+      v = this.evalExpr(nn(n.b));
+    } else {
+      const cur = this.evalExpr(nn(n.a));
+      const rhs = this.evalExpr(nn(n.b));
+      const a = toNum(cur);
+      const b = toNum(rhs);
+      let r = 0;
+      if (op === "+=") r = a + b;
+      else if (op === "-=") r = a - b;
+      else if (op === "*=") r = a * b;
+      else if (op === "/=") {
+        if (b === 0) throw new Flow("error", null, "division by zero attempted");
+        r = a / b;
+      } else if (op === "%=") {
+        if (b === 0) throw new Flow("error", null, "division by zero attempted in `%'");
+        r = a % b;
+      } else if (op === "^=" || op === "**=") r = Math.pow(a, b);
+      v = numVal(r);
+    }
+    this.assignTo(nn(n.a), v);
+    return v;
+  }
+
+  evalBin(n: Node): Value {
+    const op = n.op;
+    if (op === "&&") {
+      if (!isTrue(this.evalExpr(nn(n.a)))) return numVal(0);
+      return numVal(isTrue(this.evalExpr(nn(n.b))) ? 1 : 0);
+    }
+    if (op === "||") {
+      if (isTrue(this.evalExpr(nn(n.a)))) return numVal(1);
+      return numVal(isTrue(this.evalExpr(nn(n.b))) ? 1 : 0);
+    }
+    const av = this.evalExpr(nn(n.a));
+    const bv = this.evalExpr(nn(n.b));
+    if (op === "+") return numVal(toNum(av) + toNum(bv));
+    if (op === "-") return numVal(toNum(av) - toNum(bv));
+    if (op === "*") return numVal(toNum(av) * toNum(bv));
+    if (op === "/") {
+      const b = toNum(bv);
+      if (b === 0) throw new Flow("error", null, "division by zero attempted");
+      return numVal(toNum(av) / b);
+    }
+    if (op === "%") {
+      const b = toNum(bv);
+      if (b === 0) throw new Flow("error", null, "division by zero attempted in `%'");
+      return numVal(toNum(av) % b);
+    }
+    if (op === "^") return numVal(Math.pow(toNum(av), toNum(bv)));
+    const c = compare(av, bv, this.convfmt());
+    if (op === "==") return numVal(c === 0 ? 1 : 0);
+    if (op === "!=") return numVal(c !== 0 ? 1 : 0);
+    if (op === "<") return numVal(c === -1 ? 1 : 0);
+    if (op === "<=") return numVal(c === -1 || c === 0 ? 1 : 0);
+    if (op === ">") return numVal(c === 1 ? 1 : 0);
+    if (op === ">=") return numVal(c === 1 || c === 0 ? 1 : 0);
+    throw new Flow("error", null, "internal: bad operator " + op);
+  }
+
+  evalUnary(n: Node): Value {
+    const v = this.evalExpr(nn(n.a));
+    if (n.op === "!") return numVal(isTrue(v) ? 0 : 1);
+    if (n.op === "-") return numVal(-toNum(v));
+    return numVal(toNum(v));
+  }
+
+  evalInc(n: Node): Value {
+    const cur = this.evalExpr(nn(n.a));
+    const old = toNum(cur);
+    const delta = n.op === "++" ? 1 : -1;
+    const nv = numVal(old + delta);
+    this.assignTo(nn(n.a), nv);
+    if (n.kind === "preinc") return nv;
+    return numVal(old);
+  }
+
+  evalCall(n: Node): Value {
+    const name = n.name;
+    if (isBuiltin(name)) return this.callBuiltin(name, n.kids);
+    if (!(name in this.prog.funcs)) throw new Flow("error", null, "function `" + name + "' not defined");
+    const f = this.prog.funcs[name];
+    const frame = new Frame();
+    for (let i = 0; i < f.params.length; i++) {
+      const pname = f.params[i];
+      frame.pnames.push(pname);
+      if (f.arrayParams[i]) {
+        if (i < n.kids.length && n.kids[i].kind === "var") {
+          frame.arrs[pname] = this.getArr(n.kids[i].name);
+        } else {
+          frame.arrs[pname] = new AwkArray();
+        }
+      } else {
+        if (i < n.kids.length) {
+          const argNode = n.kids[i];
+          if (argNode.kind === "var" && this.hasArr(argNode.name)) {
+            throw new Flow("error", null, "attempt to use array `" + argNode.name + "' in a scalar context");
+          }
+          frame.vars[pname] = this.evalExpr(argNode);
+        } else {
+          frame.vars[pname] = uninitVal();
+        }
+      }
+    }
+    for (let i = f.params.length; i < n.kids.length; i++) this.evalExpr(n.kids[i]);
+    this.frames.push(frame);
+    let result = uninitVal();
+    try {
+      this.execStmt(f.body);
+    } catch (e) {
+      if (e.kind === "return") {
+        if (e.value !== null) result = e.value;
+        else result = uninitVal();
+      } else {
+        this.frames.pop();
+        throw e;
+      }
+    }
+    this.frames.pop();
+    return result;
+  }
+}
