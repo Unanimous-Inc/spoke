@@ -1,0 +1,814 @@
+// awk's value model: the four kinds a value can have (uninitialised, number,
+// string, strnum), the conversions between them, the comparison rules, the
+// printf formatter, and the regex normaliser. Number formatting goes through
+// decimal.tdm so that %g, %e and %f round the way glibc does.
+
+import { formatG, formatE, formatF, integerDigits } from "./decimal.tdm";
+import { posixClasses } from "./pattern.tdm";
+
+export const K_UNINIT = 0;
+export const K_NUM = 1;
+export const K_STR = 2;
+export const K_STRNUM = 3;
+
+export class Value {
+  kind: number = 0;
+  num: number = 0;
+  str: string = "";
+  constructor(kind: number, num: number, str: string) {
+    this.kind = kind;
+    this.num = num;
+    this.str = str;
+  }
+}
+
+export fn uninitVal(): Value { return new Value(K_UNINIT, 0, ""); }
+export fn numVal(x: number): Value { return new Value(K_NUM, x, ""); }
+export fn strVal(s: string): Value { return new Value(K_STR, 0, s); }
+
+export fn strnumVal(s: string): Value {
+  const v = new Value(K_STRNUM, 0, s);
+  v.num = parseNumPrefix(s);
+  return v;
+}
+
+fn isFullNumber(s: string): boolean {
+  let i = 0;
+  const n = s.length;
+  while (i < n && isSpaceCode(s.charCodeAt(i))) i += 1;
+  let j = n;
+  while (j > i && isSpaceCode(s.charCodeAt(j - 1))) j -= 1;
+  if (i >= j) return false;
+  const c = s.charCodeAt(i);
+  let hadSign = false;
+  if (c === 43 || c === 45) {
+    hadSign = true;
+    i += 1;
+  }
+  if (hadSign && i + 3 === j) {
+    const w = lowerAscii(s.substring(i, i + 3));
+    if (w === "inf" || w === "nan") return true;
+  }
+  let digits = 0;
+  while (i < j && isDigitCode(s.charCodeAt(i))) {
+    i += 1;
+    digits += 1;
+  }
+  if (i < j && s.charCodeAt(i) === 46) {
+    i += 1;
+    while (i < j && isDigitCode(s.charCodeAt(i))) {
+      i += 1;
+      digits += 1;
+    }
+  }
+  if (digits === 0) return false;
+  if (i < j && (s.charCodeAt(i) === 101 || s.charCodeAt(i) === 69)) {
+    i += 1;
+    if (i < j && (s.charCodeAt(i) === 43 || s.charCodeAt(i) === 45)) i += 1;
+    let ed = 0;
+    while (i < j && isDigitCode(s.charCodeAt(i))) {
+      i += 1;
+      ed += 1;
+    }
+    if (ed === 0) return false;
+  }
+  return i === j;
+}
+
+// inputVal is the value of a string that came from input (a field, getline,
+// split, -v or a var=value operand): a strnum when the whole string is a
+// number, a plain string otherwise.
+export fn inputVal(s: string): Value {
+  if (isFullNumber(s)) return strnumVal(s);
+  return strVal(s);
+}
+
+fn isDigitCode(c: number): boolean { return c >= 48 && c <= 57; }
+
+fn isSpaceCode(c: number): boolean {
+  return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+}
+
+fn isAlnumCode(c: number): boolean {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
+}
+
+fn lowerAscii(s: string): string {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 65 && c <= 90) out += String.fromCharCode(c + 32);
+    else out += s.substring(i, i + 1);
+  }
+  return out;
+}
+
+// parseNumPrefix reads the longest numeric prefix of a string, the way awk
+// converts a string to a number: leading whitespace, an optional sign, then
+// digits, a decimal point and an exponent. A signed inf or nan is accepted;
+// an unsigned one is not.
+export fn parseNumPrefix(s: string): number {
+  let i = 0;
+  const n = s.length;
+  while (i < n) {
+    const c = s.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11) i += 1;
+    else break;
+  }
+  if (i >= n) return 0;
+  let neg = false;
+  let hadSign = false;
+  let c = s.charCodeAt(i);
+  if (c === 43) { hadSign = true; i += 1; }
+  else if (c === 45) { hadSign = true; neg = true; i += 1; }
+  if (hadSign && i + 3 <= n) {
+    const w = lowerAscii(s.substring(i, i + 3));
+    if (w === "inf" || w === "nan") {
+      if (i + 3 === n || !isAlnumCode(s.charCodeAt(i + 3))) {
+        if (w === "inf") return neg ? -Infinity : Infinity;
+        return NaN;
+      }
+      return 0;
+    }
+  }
+  const start = i;
+  let intDigits = 0;
+  while (i < n && isDigitCode(s.charCodeAt(i))) { i += 1; intDigits += 1; }
+  let fracDigits = 0;
+  if (i < n && s.charCodeAt(i) === 46) {
+    i += 1;
+    while (i < n && isDigitCode(s.charCodeAt(i))) { i += 1; fracDigits += 1; }
+  }
+  if (intDigits === 0 && fracDigits === 0) return 0;
+  let end = i;
+  if (i < n && (s.charCodeAt(i) === 101 || s.charCodeAt(i) === 69)) {
+    let j = i + 1;
+    if (j < n && (s.charCodeAt(j) === 43 || s.charCodeAt(j) === 45)) j += 1;
+    let expDigits = 0;
+    while (j < n && isDigitCode(s.charCodeAt(j))) { j += 1; expDigits += 1; }
+    if (expDigits > 0) end = j;
+  }
+  const v = Number(s.substring(start, end));
+  if (v !== v) return 0;
+  return neg ? -v : v;
+}
+
+export fn toNum(v: Value): number {
+  if (v.kind === K_NUM || v.kind === K_STRNUM) return v.num;
+  if (v.kind === K_STR) return parseNumPrefix(v.str);
+  return 0;
+}
+
+export fn truncNum(x: number): number {
+  if (x !== x) return 0;
+  if (x === Infinity || x === -Infinity) return x;
+  return x < 0 ? Math.ceil(x) : Math.floor(x);
+}
+
+export fn numToStr(x: number, fmt: string): string {
+  if (x !== x) return "nan";
+  if (x === Infinity) return "+inf";
+  if (x === -Infinity) return "-inf";
+  if (x === 0) return "0";
+  if (Number.isInteger(x)) return integerDigits(x);
+  return formatOne(fmt, x);
+}
+
+export fn toStr(v: Value, convfmt: string): string {
+  if (v.kind === K_NUM) return numToStr(v.num, convfmt);
+  if (v.kind === K_STR || v.kind === K_STRNUM) return v.str;
+  return "";
+}
+
+export fn toOutStr(v: Value, convfmt: string, ofmt: string): string {
+  if (v.kind === K_NUM) return numToStr(v.num, ofmt);
+  return toStr(v, convfmt);
+}
+
+export fn isTrue(v: Value): boolean {
+  if (v.kind === K_NUM || v.kind === K_STRNUM) return v.num !== 0;
+  if (v.kind === K_STR) return v.str !== "";
+  return false;
+}
+
+// compare returns -1, 0 or 1, or -2 when either side is NaN (every ordered
+// comparison with NaN is false).
+export fn compare(a: Value, b: Value, convfmt: string): number {
+  const an = a.kind === K_NUM || a.kind === K_STRNUM || a.kind === K_UNINIT;
+  const bn = b.kind === K_NUM || b.kind === K_STRNUM || b.kind === K_UNINIT;
+  if (an && bn) {
+    const x = toNum(a);
+    const y = toNum(b);
+    if (x !== x || y !== y) return -2;
+    if (x < y) return -1;
+    if (x > y) return 1;
+    return 0;
+  }
+  const xs = toStr(a, convfmt);
+  const ys = toStr(b, convfmt);
+  if (xs < ys) return -1;
+  if (xs > ys) return 1;
+  return 0;
+}
+
+fn padZeros(s: string, n: number): string {
+  let out = s;
+  while (out.length < n) out = "0" + out;
+  return out;
+}
+
+fn padSpaces(s: string, width: number, left: boolean): string {
+  let out = s;
+  while (out.length < width) {
+    if (left) out += " ";
+    else out = " " + out;
+  }
+  return out;
+}
+
+fn decCmp(a: string, b: string): number {
+  if (a.length < b.length) return -1;
+  if (a.length > b.length) return 1;
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+fn decSub(a: string, b: string): string {
+  let out = "";
+  let borrow = 0;
+  let i = a.length - 1;
+  let j = b.length - 1;
+  while (i >= 0) {
+    let d = (a.charCodeAt(i) - 48) - borrow;
+    if (j >= 0) d -= (b.charCodeAt(j) - 48);
+    if (d < 0) {
+      d += 10;
+      borrow = 1;
+    } else {
+      borrow = 0;
+    }
+    out = String.fromCharCode(48 + d) + out;
+    i -= 1;
+    j -= 1;
+  }
+  let k = 0;
+  while (k < out.length - 1 && out.substring(k, k + 1) === "0") k += 1;
+  return out.substring(k);
+}
+
+fn decToBase(digits: string, base: number): string {
+  if (digits === "0") return "0";
+  const hex = "0123456789abcdef";
+  let cur = digits;
+  let out = "";
+  while (cur.length > 0 && cur !== "0") {
+    let rem = 0;
+    let q = "";
+    for (let i = 0; i < cur.length; i++) {
+      const v = rem * 10 + (cur.charCodeAt(i) - 48);
+      const qd = Math.floor(v / base);
+      rem = v % base;
+      if (q.length > 0 || qd > 0) q += String.fromCharCode(48 + qd);
+    }
+    out = hex.substring(rem, rem + 1) + out;
+    cur = q;
+  }
+  if (out === "") out = "0";
+  return out;
+}
+
+fn formatNum(sign: string, prefix: string, body: string, width: number, left: boolean, zeroPad: boolean): string {
+  let b = body;
+  if (zeroPad) {
+    const need = width - sign.length - prefix.length;
+    if (b.length < need) b = padZeros(b, need);
+  }
+  return padSpaces(sign + prefix + b, width, left);
+}
+
+fn formatConv(conv: string, arg: Value, left: boolean, plus: boolean, space: boolean, zero: boolean, alt: boolean, width: number, prec: number, convfmt: string): string {
+  if (conv === "s") {
+    let s = toStr(arg, convfmt);
+    if (prec >= 0 && s.length > prec) s = s.substring(0, prec);
+    return padSpaces(s, width, left);
+  }
+  if (conv === "c") {
+    let s = "";
+    if (arg.kind === K_NUM || arg.kind === K_STRNUM) {
+      let code = truncNum(toNum(arg));
+      if (code !== code) code = 0;
+      if (code === Infinity || code === -Infinity) code = 0;
+      let c = code % 256;
+      if (c < 0) c += 256;
+      s = String.fromCharCode(c);
+    } else {
+      const t = toStr(arg, convfmt);
+      if (t.length === 0) s = "\u0000";
+      else s = t.substring(0, 1);
+    }
+    return padSpaces(s, width, left);
+  }
+  const x = toNum(arg);
+  if (conv === "d" || conv === "i") {
+    if (x !== x) return padSpaces("nan", width, left);
+    if (x === Infinity) return padSpaces("+inf", width, left);
+    if (x === -Infinity) return padSpaces("-inf", width, left);
+    const t = truncNum(x);
+    const neg = t < 0;
+    let digits = "";
+    if (t === 0) digits = (prec === 0) ? "" : "0";
+    else digits = integerDigits(neg ? -t : t);
+    if (prec > 0) digits = padZeros(digits, prec);
+    let sign = "";
+    if (neg) sign = "-";
+    else if (plus) sign = "+";
+    else if (space) sign = " ";
+    return formatNum(sign, "", digits, width, left, zero && !left && prec < 0);
+  }
+  if (conv === "o" || conv === "u" || conv === "x" || conv === "X") {
+    if (x !== x) return padSpaces("nan", width, left);
+    if (x === Infinity) return padSpaces("+inf", width, left);
+    if (x === -Infinity) return padSpaces("-inf", width, left);
+    const t = truncNum(x);
+    let ud = "";
+    let fallback = false;
+    if (t < 0) {
+      const mag = integerDigits(-t);
+      if (decCmp(mag, "18446744073709551616") > 0) fallback = true;
+      else ud = decSub("18446744073709551616", mag);
+    } else {
+      if (t >= 18446744073709551616) fallback = true;
+      else ud = integerDigits(t);
+    }
+    if (fallback) return padSpaces(formatG(t, 6, alt), width, left);
+    let base = 10;
+    if (conv === "o") base = 8;
+    else if (conv === "x" || conv === "X") base = 16;
+    let digits = decToBase(ud, base);
+    if (conv === "X") digits = digits.toUpperCase();
+    if (prec === 0 && ud === "0") digits = "";
+    if (prec > 0) digits = padZeros(digits, prec);
+    let prefix = "";
+    if (alt) {
+      if (conv === "x" && ud !== "0") prefix = "0x";
+      else if (conv === "X" && ud !== "0") prefix = "0X";
+      else if (conv === "o" && digits.substring(0, 1) !== "0") prefix = "0";
+    }
+    return formatNum("", prefix, digits, width, left, zero && !left && prec < 0);
+  }
+  if (conv === "e" || conv === "E" || conv === "f" || conv === "F" || conv === "g" || conv === "G") {
+    const upper = conv === "E" || conv === "G";
+    let lc = conv;
+    if (conv === "E") lc = "e";
+    else if (conv === "G") lc = "g";
+    else if (conv === "F") lc = "f";
+    if (x !== x) return padSpaces(upper ? "NAN" : "nan", width, left);
+    if (x === Infinity || x === -Infinity) {
+      let s = (x < 0) ? "-inf" : "+inf";
+      if (upper) s = (x < 0) ? "-INF" : "+INF";
+      return padSpaces(s, width, left);
+    }
+    let p = prec;
+    let s = "";
+    if (lc === "e") {
+      if (p < 0) p = 6;
+      s = formatE(x, p, alt);
+    } else if (lc === "f") {
+      if (p < 0) p = 6;
+      s = formatF(x, p, alt);
+    } else {
+      if (p < 0) p = 6;
+      if (p === 0) p = 1;
+      s = formatG(x, p, alt);
+    }
+    if (upper) s = s.toUpperCase();
+    let sign = "";
+    let body = s;
+    if (body.substring(0, 1) === "-") {
+      sign = "-";
+      body = body.substring(1);
+    } else if (plus) {
+      sign = "+";
+    } else if (space) {
+      sign = " ";
+    }
+    return formatNum(sign, "", body, width, left, zero && !left);
+  }
+  throw new Error("invalid format conversion `" + conv + "'");
+}
+
+export fn formatPrintf(fmt: string, args: Value[], convfmt: string): string {
+  let out = "";
+  let ai = 0;
+  let i = 0;
+  const n = fmt.length;
+  while (i < n) {
+    const ch = fmt.substring(i, i + 1);
+    if (ch !== "%") {
+      out += ch;
+      i += 1;
+      continue;
+    }
+    i += 1;
+    if (i >= n) {
+      out += "%";
+      break;
+    }
+    if (fmt.substring(i, i + 1) === "%") {
+      out += "%";
+      i += 1;
+      continue;
+    }
+    let left = false;
+    let plus = false;
+    let space = false;
+    let zero = false;
+    let alt = false;
+    while (i < n) {
+      const f = fmt.substring(i, i + 1);
+      if (f === "-") { left = true; i += 1; }
+      else if (f === "+") { plus = true; i += 1; }
+      else if (f === " ") { space = true; i += 1; }
+      else if (f === "0") { zero = true; i += 1; }
+      else if (f === "#") { alt = true; i += 1; }
+      else break;
+    }
+    let width = 0;
+    if (i < n && fmt.substring(i, i + 1) === "*") {
+      i += 1;
+      if (ai >= args.length) throw new Error("not enough arguments to satisfy format string");
+      width = truncNum(toNum(args[ai]));
+      ai += 1;
+      if (width !== width) width = 0;
+      if (width < 0) {
+        left = true;
+        width = -width;
+      }
+    } else {
+      while (i < n && isDigitCode(fmt.charCodeAt(i))) {
+        width = width * 10 + (fmt.charCodeAt(i) - 48);
+        i += 1;
+      }
+    }
+    let prec = -1;
+    if (i < n && fmt.substring(i, i + 1) === ".") {
+      i += 1;
+      prec = 0;
+      if (i < n && fmt.substring(i, i + 1) === "*") {
+        i += 1;
+        if (ai >= args.length) throw new Error("not enough arguments to satisfy format string");
+        prec = truncNum(toNum(args[ai]));
+        ai += 1;
+        if (prec !== prec) prec = 0;
+        if (prec < 0) prec = -1;
+      } else {
+        while (i < n && isDigitCode(fmt.charCodeAt(i))) {
+          prec = prec * 10 + (fmt.charCodeAt(i) - 48);
+          i += 1;
+        }
+      }
+    }
+    if (i >= n) throw new Error("not enough arguments to satisfy format string");
+    const conv = fmt.substring(i, i + 1);
+    i += 1;
+    if (conv === "%") {
+      out += "%";
+      continue;
+    }
+    if (ai >= args.length) throw new Error("not enough arguments to satisfy format string");
+    const arg = args[ai];
+    ai += 1;
+    out += formatConv(conv, arg, left, plus, space, zero, alt, width, prec, convfmt);
+  }
+  return out;
+}
+
+export fn formatOne(fmt: string, x: number): string {
+  if (fmt.indexOf("%") < 0) return formatG(x, 6, false);
+  const args: Value[] = [numVal(x)];
+  try {
+    const s = formatPrintf(fmt, args, "%.6g");
+    if (s === fmt) return formatG(x, 6, false);
+    return s;
+  } catch (e) {
+    return formatG(x, 6, false);
+  }
+}
+
+fn hexVal(c: number): number {
+  if (c >= 48 && c <= 57) return c - 48;
+  if (c >= 65 && c <= 70) return c - 55;
+  if (c >= 97 && c <= 102) return c - 87;
+  return -1;
+}
+
+fn hexByte(v: number): string {
+  const hex = "0123456789abcdef";
+  const hi = (v >> 4) & 15;
+  const lo = v & 15;
+  return "\\x" + hex.substring(hi, hi + 1) + hex.substring(lo, lo + 1);
+}
+
+// normalizeRegex rewrites an awk ERE into the dialect JS any reads: `.`
+// matches newline, `\a` and `\b` are control characters, octal and hex
+// escapes become \xHH, and escapes of ordinary letters (`\d`, `\w`, `\s`)
+// are the plain letters, as POSIX awk treats them.
+export fn normalizeRegex(src: string): string {
+  let out = "";
+  let i = 0;
+  const n = src.length;
+  let inBracket = false;
+  let bracketFirst = false;
+  while (i < n) {
+    const ch = src.substring(i, i + 1);
+    if (inBracket) {
+      if (ch === "\\") {
+        if (i + 1 >= n) {
+          out += "\\\\";
+          i += 1;
+          continue;
+        }
+        const c = src.substring(i + 1, i + 2);
+        const cc = src.charCodeAt(i + 1);
+        if (c === "a") { out += "\\x07"; i += 2; }
+        else if (c === "b") { out += "\\x08"; i += 2; }
+        else if (c === "t" || c === "n" || c === "r" || c === "f" || c === "v") { out += "\\" + c; i += 2; }
+        else if (c === "x") {
+          let j = i + 2;
+          let hv = 0;
+          let cnt = 0;
+          while (j < n && cnt < 2 && hexVal(src.charCodeAt(j)) >= 0) {
+            hv = hv * 16 + hexVal(src.charCodeAt(j));
+            j += 1;
+            cnt += 1;
+          }
+          if (cnt === 0) { out += "x"; i += 2; }
+          else { out += hexByte(hv); i = j; }
+        }
+        else if (cc >= 48 && cc <= 55) {
+          let j = i + 1;
+          let ov = 0;
+          let cnt = 0;
+          while (j < n && cnt < 3 && src.charCodeAt(j) >= 48 && src.charCodeAt(j) <= 55) {
+            ov = ov * 8 + (src.charCodeAt(j) - 48);
+            j += 1;
+            cnt += 1;
+          }
+          out += hexByte(ov & 255);
+          i = j;
+        }
+        else if (c === "\\" || c === "]" || c === "[" || c === "^" || c === "-" || c === "/") { out += "\\" + c; i += 2; }
+        else { out += c; i += 2; }
+        continue;
+      }
+      if (ch === "]" && !bracketFirst) {
+        inBracket = false;
+        out += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === "[" && i + 1 < n && src.substring(i + 1, i + 2) === ":") {
+        const end = src.indexOf(":]", i + 2);
+        if (end >= 0) {
+          out += src.substring(i, end + 2);
+          i = end + 2;
+          bracketFirst = false;
+          continue;
+        }
+      }
+      if (ch === "^" && bracketFirst) {
+        out += ch;
+        i += 1;
+        continue;
+      }
+      out += ch;
+      bracketFirst = false;
+      i += 1;
+      continue;
+    }
+    if (ch === "[") {
+      inBracket = true;
+      bracketFirst = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === ".") {
+      out += "[\\s\\S]";
+      i += 1;
+      continue;
+    }
+    if (ch === "\\") {
+      if (i + 1 >= n) {
+        out += "\\\\";
+        i += 1;
+        continue;
+      }
+      const c = src.substring(i + 1, i + 2);
+      const cc = src.charCodeAt(i + 1);
+      if (c === "a") { out += "\\x07"; i += 2; }
+      else if (c === "b") { out += "\\x08"; i += 2; }
+      else if (c === "t" || c === "n" || c === "r" || c === "f" || c === "v") { out += "\\" + c; i += 2; }
+      else if (c === "x") {
+        let j = i + 2;
+        let hv = 0;
+        let cnt = 0;
+        while (j < n && cnt < 2 && hexVal(src.charCodeAt(j)) >= 0) {
+          hv = hv * 16 + hexVal(src.charCodeAt(j));
+          j += 1;
+          cnt += 1;
+        }
+        if (cnt === 0) { out += "x"; i += 2; }
+        else { out += hexByte(hv); i = j; }
+      }
+      else if (cc >= 48 && cc <= 55) {
+        let j = i + 1;
+        let ov = 0;
+        let cnt = 0;
+        while (j < n && cnt < 3 && src.charCodeAt(j) >= 48 && src.charCodeAt(j) <= 55) {
+          ov = ov * 8 + (src.charCodeAt(j) - 48);
+          j += 1;
+          cnt += 1;
+        }
+        out += hexByte(ov & 255);
+        i = j;
+      }
+      else if (c === "." || c === "*" || c === "+" || c === "?" || c === "(" || c === ")" || c === "[" || c === "]" || c === "{" || c === "}" || c === "|" || c === "^" || c === "$" || c === "\\" || c === "/") {
+        out += "\\" + c;
+        i += 2;
+      }
+      else { out += c; i += 2; }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+// fixBracketFirst rewrites a bracket expression whose first character is `]`
+// into the escaped form JS RegExp reads, since `[]` is an empty class there.
+export fn fixBracketFirst(pat: string): string {
+  let out = "";
+  let i = 0;
+  const n = pat.length;
+  while (i < n) {
+    const ch = pat.substring(i, i + 1);
+    if (ch === "\\") {
+      if (i + 1 < n) {
+        out += pat.substring(i, i + 2);
+        i += 2;
+      } else {
+        out += ch;
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "[") {
+      out += "[";
+      i += 1;
+      if (i < n && pat.substring(i, i + 1) === "^") {
+        out += "^";
+        i += 1;
+      }
+      if (i < n && pat.substring(i, i + 1) === "]") {
+        out += "\\]";
+        i += 1;
+      }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+// validateRegex reports the first structural error in a normalised ERE, so
+// that an invalid pattern becomes an awk fatal error instead of a runtime
+// crash inside the regex engine.
+export fn validateRegex(pat: string): string {
+  let i = 0;
+  const n = pat.length;
+  let depth = 0;
+  let hasAtom = false;
+  while (i < n) {
+    const ch = pat.substring(i, i + 1);
+    if (ch === "\\") {
+      if (i + 1 >= n) return "trailing backslash";
+      i += 2;
+      hasAtom = true;
+      continue;
+    }
+    if (ch === "[") {
+      let j = i + 1;
+      if (j < n && pat.substring(j, j + 1) === "^") j += 1;
+      if (j < n && pat.substring(j, j + 1) === "]") j += 1;
+      let closed = false;
+      let prev = -1;
+      while (j < n) {
+        const d = pat.substring(j, j + 1);
+        if (d === "\\") {
+          j += 2;
+          prev = -1;
+          continue;
+        }
+        if (d === "[" && j + 1 < n) {
+          const k = pat.substring(j + 1, j + 2);
+          if (k === ":" || k === "." || k === "=") {
+            const end = pat.indexOf(k + "]", j + 2);
+            if (end < 0) return "unbalanced [";
+            j = end + 2;
+            prev = -1;
+            continue;
+          }
+        }
+        if (d === "]") {
+          closed = true;
+          j += 1;
+          break;
+        }
+        if (d === "-" && prev >= 0 && j + 1 < n && pat.substring(j + 1, j + 2) !== "]") {
+          const nxt = pat.charCodeAt(j + 1);
+          if (nxt < prev) return "invalid range end";
+          prev = -1;
+          j += 2;
+          continue;
+        }
+        prev = pat.charCodeAt(j);
+        j += 1;
+      }
+      if (!closed) return "unbalanced [";
+      i = j;
+      hasAtom = true;
+      continue;
+    }
+    if (ch === "(") {
+      depth += 1;
+      hasAtom = false;
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      if (depth === 0) return "unbalanced )";
+      depth -= 1;
+      hasAtom = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "|") {
+      hasAtom = false;
+      i += 1;
+      continue;
+    }
+    if (ch === "*" || ch === "+" || ch === "?") {
+      if (!hasAtom) return "nothing to repeat";
+      hasAtom = false;
+      i += 1;
+      continue;
+    }
+    if (ch === "{") {
+      let j = i + 1;
+      let m = "";
+      while (j < n && pat.charCodeAt(j) >= 48 && pat.charCodeAt(j) <= 57) {
+        m += pat.substring(j, j + 1);
+        j += 1;
+      }
+      let hasComma = false;
+      let nn = "";
+      if (j < n && pat.substring(j, j + 1) === ",") {
+        hasComma = true;
+        j += 1;
+        while (j < n && pat.charCodeAt(j) >= 48 && pat.charCodeAt(j) <= 57) {
+          nn += pat.substring(j, j + 1);
+          j += 1;
+        }
+      }
+      if (j < n && pat.substring(j, j + 1) === "}" && (m.length > 0 || hasComma)) {
+        if (!hasAtom) return "nothing to repeat";
+        if (hasComma && nn.length > 0 && m.length > 0 && Number(m) > Number(nn)) return "invalid interval";
+        hasAtom = false;
+        i = j + 1;
+        continue;
+      }
+      hasAtom = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "^" || ch === "$") {
+      hasAtom = false;
+      i += 1;
+      continue;
+    }
+    hasAtom = true;
+    i += 1;
+  }
+  if (depth > 0) return "unbalanced (";
+  return "";
+}
+
+export fn compileAwkRegex(src: string): any {
+  const norm = normalizeRegex(src);
+  const pat = posixClasses(norm);
+  return new RegExp(pat, "g");
+}
