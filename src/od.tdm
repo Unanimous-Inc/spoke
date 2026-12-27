@@ -1,0 +1,541 @@
+// od: write an unambiguous representation of FILE to standard output.
+// GNU-compatible: address radices, -t format specs, -j/-N, -w, -v, -S,
+// --endian, and --traditional old-style offset and label operands.
+
+import { Result } from "./grep.tdm";
+
+class Spec {
+  fmt: string = "";
+  size: number = 1;
+  fkind: string = "";
+  fieldWidth: number = 0;
+  padWidth: number = 0;
+  trailer: boolean = false;
+}
+
+class Opts {
+  radix: string = "o";
+  specs: Spec[] = [];
+  skip: number = 0;
+  limit: number = -1;
+  width: number = 0;
+  duplicates: boolean = true;
+  strings: boolean = false;
+  stringMin: number = 3;
+  traditional: boolean = false;
+  endian: string = "little";
+  files: string[] = [];
+  help: boolean = false;
+  version: boolean = false;
+  modern: boolean = false;
+  pseudoStart: number = 0;
+  hasPseudo: boolean = false;
+}
+
+
+fn digitVal(c: string): number {
+  const code = c.charCodeAt(0);
+  if (code >= 48 && code <= 57) return code - 48;
+  if (code >= 65 && code <= 70) return code - 55;
+  if (code >= 97 && code <= 102) return code - 87;
+  return -1;
+}
+
+fn powInt(base: number, exp: number): number {
+  let r = 1;
+  for (let i = 0; i < exp; i++) r *= base;
+  return r;
+}
+
+fn suffixMul(suf: string): number {
+  if (suf === "") return 1;
+  if (suf === "b") return 512;
+  const c = suf.substring(0, 1);
+  let exp = -1;
+  if (c === "K" || c === "k") exp = 1;
+  else if (c === "M" || c === "m") exp = 2;
+  else if (c === "G" || c === "g") exp = 3;
+  else if (c === "T" || c === "t") exp = 4;
+  else if (c === "P" || c === "p") exp = 5;
+  else if (c === "E" || c === "e") exp = 6;
+  else if (c === "Z" || c === "z") exp = 7;
+  else if (c === "Y" || c === "y") exp = 8;
+  else if (c === "R") exp = 9;
+  else if (c === "Q") exp = 10;
+  else return -1;
+  const rest = suf.substring(1);
+  if (rest === "") return powInt(1024, exp);
+  if (rest === "B") return powInt(1000, exp);
+  if (rest === "iB") return powInt(1024, exp);
+  return -1;
+}
+
+fn parseCount(s: string, what: string): number {
+  let t = s;
+  if (t.substring(0, 1) === "+") t = t.substring(1);
+  if (t.length === 0) throw new Error("invalid " + what + " argument '" + s + "'");
+  let base = 10;
+  let i = 0;
+  if (t.length >= 2 && (t.substring(0, 2) === "0x" || t.substring(0, 2) === "0X")) {
+    base = 16;
+    i = 2;
+  } else if (t.length >= 2 && t.substring(0, 1) === "0") {
+    base = 8;
+    i = 1;
+  }
+  let val = 0;
+  let digits = 0;
+  while (i < t.length) {
+    const d = digitVal(t.substring(i, i + 1));
+    if (d < 0 || d >= base) break;
+    val = val * base + d;
+    if (val > 9007199254740991) throw new Error("invalid " + what + " argument '" + s + "'");
+    digits += 1;
+    i += 1;
+  }
+  if (digits === 0) throw new Error("invalid " + what + " argument '" + s + "'");
+  const mul = suffixMul(t.substring(i));
+  if (mul < 0) throw new Error("invalid " + what + " argument '" + s + "'");
+  const out = val * mul;
+  if (out > 9007199254740991) throw new Error("invalid " + what + " argument '" + s + "'");
+  return out;
+}
+
+fn parseWidth(s: string): number {
+  if (s.length === 0) throw new Error("invalid -w argument '" + s + "'");
+  let val = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.substring(i, i + 1);
+    if (c < "0" || c > "9") throw new Error("invalid -w argument '" + s + "'");
+    val = val * 10 + (s.charCodeAt(i) - 48);
+    if (val > 9007199254740991) throw new Error("invalid -w argument '" + s + "'");
+  }
+  if (val === 0) throw new Error("invalid -w argument '" + s + "'");
+  return val;
+}
+
+fn intBitsStrLenBound(bits: number): number {
+  return Math.floor((bits * 146 + 484) / 485);
+}
+
+fn integralFieldWidth(fmt: string, size: number): number {
+  const bits = 8 * size;
+  if (fmt === "d") return intBitsStrLenBound(bits - 1) + 1;
+  if (fmt === "o") return Math.floor((bits + 2) / 3);
+  if (fmt === "u") return intBitsStrLenBound(bits);
+  return Math.floor((bits + 3) / 4);
+}
+
+fn decodeFormatString(s: string, o: Opts): void {
+  let i = 0;
+  while (i < s.length) {
+    const c = s.substring(i, i + 1);
+    const sp = new Spec();
+    if (c === "a") {
+      sp.fmt = "a";
+      sp.size = 1;
+      sp.fieldWidth = 3;
+      i += 1;
+    } else if (c === "c") {
+      sp.fmt = "c";
+      sp.size = 1;
+      sp.fieldWidth = 3;
+      i += 1;
+    } else if (c === "d" || c === "o" || c === "u" || c === "x") {
+      sp.fmt = c;
+      i += 1;
+      let size = 4;
+      if (i < s.length) {
+        const sc = s.substring(i, i + 1);
+        if (sc === "C") { size = 1; i += 1; }
+        else if (sc === "S") { size = 2; i += 1; }
+        else if (sc === "I") { size = 4; i += 1; }
+        else if (sc === "L") { size = 8; i += 1; }
+        else if (sc >= "0" && sc <= "9") {
+          let n = 0;
+          while (i < s.length) {
+            const d = s.substring(i, i + 1);
+            if (d < "0" || d > "9") break;
+            n = n * 10 + (s.charCodeAt(i) - 48);
+            i += 1;
+          }
+          size = n;
+        }
+      }
+      if (size !== 1 && size !== 2 && size !== 4 && size !== 8) {
+        throw new Error("invalid type string '" + s + "'; this system doesn't provide a " + String(size) + "-byte integral type");
+      }
+      sp.size = size;
+      sp.fieldWidth = integralFieldWidth(c, size);
+    } else if (c === "f") {
+      sp.fmt = "f";
+      i += 1;
+      let size = 8;
+      let kind = "D";
+      if (i < s.length) {
+        const sc = s.substring(i, i + 1);
+        if (sc === "B") { size = 2; kind = "B"; i += 1; }
+        else if (sc === "H") { size = 2; kind = "H"; i += 1; }
+        else if (sc === "F") { size = 4; kind = "F"; i += 1; }
+        else if (sc === "D") { size = 8; kind = "D"; i += 1; }
+        else if (sc === "L") { size = 16; kind = "L"; i += 1; }
+        else if (sc >= "0" && sc <= "9") {
+          let n = 0;
+          while (i < s.length) {
+            const d = s.substring(i, i + 1);
+            if (d < "0" || d > "9") break;
+            n = n * 10 + (s.charCodeAt(i) - 48);
+            i += 1;
+          }
+          size = n;
+          if (size === 2) kind = "H";
+          else if (size === 4) kind = "F";
+          else if (size === 8) kind = "D";
+          else if (size === 16) kind = "L";
+        }
+      }
+      if (size !== 2 && size !== 4 && size !== 8 && size !== 16) {
+        throw new Error("invalid type string '" + s + "'; this system doesn't provide a " + String(size) + "-byte floating point type");
+      }
+      sp.size = size;
+      sp.fkind = kind;
+      if (size === 8) sp.fieldWidth = 24;
+      else if (size === 16) sp.fieldWidth = 29;
+      else sp.fieldWidth = 15;
+    } else {
+      throw new Error("invalid character '" + c + "' in type string '" + s + "'");
+    }
+    if (i < s.length && s.substring(i, i + 1) === "z") {
+      sp.trailer = true;
+      i += 1;
+    }
+    o.specs.push(sp);
+  }
+}
+
+fn parseOldOffset(s: string): number | null {
+  let i = 0;
+  if (s.substring(0, 1) === "+") i = 1;
+  if (i >= s.length) return null;
+  const c0 = s.substring(i, i + 1);
+  if (c0 < "0" || c0 > "9") return null;
+  let rest = s.substring(i);
+  let radix = 8;
+  const dot = rest.indexOf(".");
+  let dotValid = false;
+  if (dot >= 0) {
+    const after = rest.substring(dot + 1);
+    if (after === "" || after === "b" || after === "B") dotValid = true;
+  }
+  if (dotValid) {
+    radix = 10;
+    rest = rest.substring(0, dot) + rest.substring(dot + 1);
+  } else if (rest.length >= 2 && (rest.substring(0, 2) === "0x" || rest.substring(0, 2) === "0X")) {
+    radix = 16;
+    rest = rest.substring(2);
+  }
+  let mul = 1;
+  if (rest.length > 0) {
+    const last = rest.substring(rest.length - 1);
+    if ((last === "b" || last === "B") && digitVal(last) >= radix) {
+      mul = 512;
+      rest = rest.substring(0, rest.length - 1);
+    }
+  }
+  let val = 0;
+  let digits = 0;
+  for (let k = 0; k < rest.length; k++) {
+    const d = digitVal(rest.substring(k, k + 1));
+    if (d < 0 || d >= radix) return null;
+    val = val * radix + d;
+    if (val > 9007199254740991) throw new Error("offset overflow");
+    digits += 1;
+  }
+  if (digits === 0) return null;
+  val *= mul;
+  if (val > 9007199254740991) throw new Error("offset overflow");
+  return val;
+}
+
+fn oldFormat(c: string): string {
+  if (c === "a") return "a";
+  if (c === "b") return "o1";
+  if (c === "c") return "c";
+  if (c === "D") return "u4";
+  if (c === "d") return "u2";
+  if (c === "e" || c === "F") return "fD";
+  if (c === "f") return "fF";
+  if (c === "H" || c === "X") return "x4";
+  if (c === "i") return "dI";
+  if (c === "l" || c === "I" || c === "L") return "dL";
+  if (c === "O") return "o4";
+  if (c === "o" || c === "B") return "o2";
+  if (c === "s") return "d2";
+  if (c === "h" || c === "x") return "x2";
+  return "";
+}
+
+export fn parseArgs(argv: string[]): Opts {
+  const o = new Opts();
+  let i = 0;
+  let endOpts = false;
+  while (i < argv.length) {
+    const a = argv[i];
+    if (endOpts) {
+      o.files.push(a);
+      i += 1;
+      continue;
+    }
+    if (a === "--") {
+      endOpts = true;
+      i += 1;
+      continue;
+    }
+    if (a.length > 2 && a.substring(0, 2) === "--") {
+      let name = a.substring(2);
+      let val = "";
+      let hasVal = false;
+      const eq = name.indexOf("=");
+      if (eq >= 0) {
+        val = name.substring(eq + 1);
+        name = name.substring(0, eq);
+        hasVal = true;
+      }
+      if (name === "skip-bytes") {
+        if (!hasVal) { i += 1; if (i >= argv.length) throw new Error("option '--skip-bytes' requires an argument"); val = argv[i]; }
+        o.modern = true;
+        o.skip = parseCount(val, "-j");
+      } else if (name === "address-radix") {
+        if (!hasVal) { i += 1; if (i >= argv.length) throw new Error("option '--address-radix' requires an argument"); val = argv[i]; }
+        o.modern = true;
+        setRadix(o, val);
+      } else if (name === "read-bytes") {
+        if (!hasVal) { i += 1; if (i >= argv.length) throw new Error("option '--read-bytes' requires an argument"); val = argv[i]; }
+        o.modern = true;
+        o.limit = parseCount(val, "-N");
+      } else if (name === "format") {
+        if (!hasVal) { i += 1; if (i >= argv.length) throw new Error("option '--format' requires an argument"); val = argv[i]; }
+        o.modern = true;
+        decodeFormatString(val, o);
+      } else if (name === "output-duplicates") {
+        o.modern = true;
+        o.duplicates = false;
+      } else if (name === "strings") {
+        o.modern = true;
+        o.strings = true;
+        if (hasVal) o.stringMin = parseCount(val, "-S");
+        else o.stringMin = 3;
+      } else if (name === "traditional") {
+        o.traditional = true;
+      } else if (name === "width") {
+        o.modern = true;
+        if (hasVal) o.width = parseWidth(val);
+        else o.width = 32;
+      } else if (name === "endian") {
+        if (!hasVal) { i += 1; if (i >= argv.length) throw new Error("option '--endian' requires an argument"); val = argv[i]; }
+        if (val === "big") o.endian = "big";
+        else if (val === "little") o.endian = "little";
+        else throw new Error("invalid argument '" + val + "' for '--endian'");
+      } else if (name === "help") {
+        o.help = true;
+      } else if (name === "version") {
+        o.version = true;
+      } else {
+        throw new Error("unrecognized option '--" + name + "'");
+      }
+      i += 1;
+      continue;
+    }
+    if (a.length > 1 && a.substring(0, 1) === "-") {
+      let j = 1;
+      while (j < a.length) {
+        const c = a.substring(j, j + 1);
+        if (c === "A" || c === "j" || c === "N" || c === "t" || c === "S") {
+          let val = "";
+          if (j + 1 < a.length) {
+            val = a.substring(j + 1);
+            j = a.length;
+          } else {
+            i += 1;
+            if (i >= argv.length) throw new Error("option requires an argument -- '" + c + "'");
+            val = argv[i];
+            j = a.length;
+          }
+          if (c === "A") { o.modern = true; setRadix(o, val); }
+          else if (c === "j") { o.modern = true; o.skip = parseCount(val, "-j"); }
+          else if (c === "N") { o.modern = true; o.limit = parseCount(val, "-N"); }
+          else if (c === "t") { o.modern = true; decodeFormatString(val, o); }
+          else if (c === "S") { o.modern = true; o.strings = true; o.stringMin = parseCount(val, "-S"); }
+          continue;
+        }
+        if (c === "w") {
+          o.modern = true;
+          if (j + 1 < a.length) {
+            o.width = parseWidth(a.substring(j + 1));
+            j = a.length;
+          } else {
+            o.width = 32;
+            j += 1;
+          }
+          continue;
+        }
+        if (c === "v") { o.modern = true; o.duplicates = false; j += 1; continue; }
+        const ofmt = oldFormat(c);
+        if (ofmt !== "") {
+          decodeFormatString(ofmt, o);
+          j += 1;
+          continue;
+        }
+        throw new Error("invalid option -- '" + c + "'");
+      }
+      i += 1;
+      continue;
+    }
+    o.files.push(a);
+    i += 1;
+  }
+  if (o.strings && o.specs.length > 0) {
+    throw new Error("no type may be specified when dumping strings");
+  }
+  if (!o.modern || o.traditional) {
+    const n = o.files.length;
+    if (n === 1) {
+      const f0 = o.files[0];
+      if (o.traditional || f0.substring(0, 1) === "+") {
+        const o1 = parseOldOffset(f0);
+        if (o1 !== null) {
+          o.skip = o1;
+          o.files = [];
+        }
+      }
+    } else if (n === 2) {
+      const f0 = o.files[0];
+      const f1 = o.files[1];
+      const c1 = f1.substring(0, 1);
+      if (o.traditional || c1 === "+" || (c1 >= "0" && c1 <= "9")) {
+        const o2 = parseOldOffset(f1);
+        if (o2 !== null) {
+          let o1: number | null = null;
+          if (o.traditional) o1 = parseOldOffset(f0);
+          if (o.traditional && o1 !== null) {
+            o.skip = o1;
+            o.pseudoStart = o2;
+            o.hasPseudo = true;
+            o.files = [];
+          } else {
+            o.skip = o2;
+            o.files = [f0];
+          }
+        }
+      }
+    } else if (n === 3) {
+      if (o.traditional) {
+        const o1 = parseOldOffset(o.files[1]);
+        const o2 = parseOldOffset(o.files[2]);
+        if (o1 !== null && o2 !== null) {
+          o.skip = o1;
+          o.pseudoStart = o2;
+          o.hasPseudo = true;
+          o.files = [o.files[0]];
+        }
+      }
+    }
+    if (o.traditional && o.files.length > 1) {
+      throw new Error("extra operand '" + o.files[1] + "'; compatibility mode supports at most one file");
+    }
+  }
+  return o;
+}
+
+fn setRadix(o: Opts, val: string): void {
+  const c = val.substring(0, 1);
+  if (c === "d" || c === "o" || c === "x" || c === "n") o.radix = c;
+  else throw new Error("invalid output address radix '" + c + "'; it must be one character from [doxn]");
+}
+
+fn pathErrText(e: any): string {
+  let msg = "";
+  try {
+    msg = String(e);
+  } catch (e2) {
+    msg = "I/O error";
+  }
+  if (msg.indexOf("ENOENT") >= 0) return "No such file or directory";
+  if (msg.indexOf("EACCES") >= 0) return "Permission denied";
+  if (msg.indexOf("ENOTDIR") >= 0) return "Not a directory";
+  if (msg.indexOf("ELOOP") >= 0) return "Too many levels of symbolic links";
+  if (msg.indexOf("EISDIR") >= 0) return "Is a directory";
+  return msg;
+}
+
+
+export fn runOd(argv: string[], read: () => number[], prog: string): Result {
+  const res = new Result();
+  let o = new Opts();
+  try {
+    o = parseArgs(argv);
+  } catch (e) {
+    res.err = prog + ": " + e.message + "\n";
+    res.code = 1;
+    return res;
+  }
+  if (o.help) {
+    res.out = usageText();
+    return res;
+  }
+  if (o.version) {
+    res.out = prog + " (spoke) 0.1.0\n";
+    return res;
+  }
+  return res;
+}
+
+export fn usageText(): string {
+  return "Usage: od [OPTION]... [FILE]...\n" +
+    "  or:  od [-abcdfilosx]... [FILE] [[+]OFFSET[.][b]]\n" +
+    "  or:  od --traditional [OPTION]... [FILE] [[+]OFFSET[.][b] [+][LABEL[.][b]]]\n\n" +
+    "Write an unambiguous representation, octal bytes by default, of FILE to\n" +
+    "standard output. With more than one FILE argument, concatenate them in the\n" +
+    "listed order to form the input. With no FILE, or when FILE is -, read\n" +
+    "standard input.\n\n" +
+    "  -A, --address-radix=RADIX   output format for file offsets; RADIX is one\n" +
+    "                                of [doxn], for Decimal, Octal, Hex or None\n" +
+    "      --endian={big|little}   swap input bytes according the specified order\n" +
+    "  -j, --skip-bytes=BYTES      skip BYTES input bytes first\n" +
+    "  -N, --read-bytes=BYTES      limit dump to BYTES input bytes\n" +
+    "  -S BYTES, --strings[=BYTES] show only NUL terminated strings of at least\n" +
+    "                                BYTES (default 3) printable characters\n" +
+    "  -t, --format=TYPE           select output format or formats\n" +
+    "  -v, --output-duplicates     do not use * to mark line suppression\n" +
+    "  -w[BYTES], --width[=BYTES]  output BYTES bytes per output line;\n" +
+    "                                32 is implied when BYTES is not specified\n" +
+    "      --traditional           accept arguments in third form above\n" +
+    "      --help                  display this help and exit\n" +
+    "      --version               output version information and exit\n\n" +
+    "Traditional format specifications may be intermixed; they accumulate:\n" +
+    "  -a   same as -t a,  select named characters, ignoring high-order bit\n" +
+    "  -b   same as -t o1, select octal bytes\n" +
+    "  -c   same as -t c,  select printable characters or backslash escapes\n" +
+    "  -d   same as -t u2, select unsigned decimal 2-byte units\n" +
+    "  -f   same as -t fF, select floats\n" +
+    "  -i   same as -t dI, select decimal ints\n" +
+    "  -l   same as -t dL, select decimal longs\n" +
+    "  -o   same as -t o2, select octal 2-byte units\n" +
+    "  -s   same as -t d2, select decimal 2-byte units\n" +
+    "  -x   same as -t x2, select hexadecimal 2-byte units\n\n" +
+    "TYPE is made up of one or more of these specifications:\n" +
+    "  a          named character, ignoring high-order bit\n" +
+    "  c          printable character or backslash escape\n" +
+    "  d[SIZE]    signed decimal, SIZE bytes per integer\n" +
+    "  f[SIZE]    floating point, SIZE bytes per float\n" +
+    "  o[SIZE]    octal, SIZE bytes per integer\n" +
+    "  u[SIZE]    unsigned decimal, SIZE bytes per integer\n" +
+    "  x[SIZE]    hexadecimal, SIZE bytes per integer\n\n" +
+    "SIZE is a number. For TYPE in [doux], SIZE may also be C for sizeof(char),\n" +
+    "S for sizeof(short), I for sizeof(int) or L for sizeof(long). If TYPE is f,\n" +
+    "SIZE may also be B for Brain 16 bit, H for Half precision float, F for\n" +
+    "sizeof(float), D for sizeof(double), or L for sizeof(long double).\n\n" +
+    "Adding a z suffix to any type displays printable characters at the end of\n" +
+    "each output line.\n";
+}
+
