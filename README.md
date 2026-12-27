@@ -1,7 +1,7 @@
 # spoke
 
-A rewrite of `grep` and the core unix utilities **in tandem**, installable with
-`loki add spoke`.
+A rewrite of `grep` and the core unix utilities **in tandem**, built with the
+tandem compiler.
 
 One repository, one binary called `spoke` that dispatches on the name it was
 invoked under, busybox style, plus the real names installed as symlinks by
@@ -62,7 +62,7 @@ holds 40 differential cases.
 bytes and exit status 1 on unreadable destinations. `tests/compat-tee.tdm`
 holds 20 differential cases.
 
-All nine tier-1 tools are now in the tree, each with a GNU differential suite.
+All eleven applets are now in the tree, covered by GNU differential suites.
 
 ## Layout
 
@@ -161,8 +161,8 @@ requested one.
   such default. The compat suite prints this case as a known difference rather
   than passing it.
 - `spoke` reads a file whole into a string, so a match for a very large file
-  costs memory in proportion to the file. GNU streams. The throughput table in
-  the pull request shows what that costs.
+  costs memory in proportion to the file. GNU streams. The throughput table
+  above shows what that costs.
 
 ## Installing the tool names
 
