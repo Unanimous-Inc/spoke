@@ -1,0 +1,800 @@
+// The differential suite for sed: every case runs real GNU sed and spoke's
+// sed on the same bytes and requires identical stdout, exit status and files.
+//
+//   tandem run tests/compat-sed.tdm
+
+import { runSed } from "../src/sed.tdm";
+
+class Fixture {
+  name: string;
+  content: string;
+  constructor(name: string, content: string) {
+    this.name = name;
+    this.content = content;
+  }
+}
+
+class Link {
+  name: string;
+  target: string;
+  constructor(name: string, target: string) {
+    this.name = name;
+    this.target = target;
+  }
+}
+
+class Case {
+  name: string;
+  args: string[];
+  stdin: string = "";
+  fixtures: Fixture[] = [];
+  dirs: string[] = [];
+  links: Link[] = [];
+  checkFiles: string[] = [];
+  constructor(name: string, args: string[]) {
+    this.name = name;
+    this.args = args;
+  }
+  withStdin(s: string): Case { this.stdin = s; return this; }
+  withFile(name: string, content: string): Case {
+    this.fixtures.push(new Fixture(name, content));
+    return this;
+  }
+  withDir(name: string): Case { this.dirs.push(name); return this; }
+  withSymlink(name: string, target: string): Case {
+    this.links.push(new Link(name, target));
+    return this;
+  }
+  checks(names: string[]): Case { this.checkFiles = names; return this; }
+}
+
+fn cases(): Case[] {
+  const cs: Case[] = [];
+  const add = (name: string, args: string[]): Case => {
+    const c = new Case(name, args);
+    cs.push(c);
+    return c;
+  };
+  const IN3 = "a\nb\nc\n";
+  const IN5 = "1\n2\n3\n4\n5\n";
+
+  // printing, deleting, quitting
+  add("print -n", ["-n", "p"]).withStdin(IN3);
+  add("print auto", ["p"]).withStdin(IN3);
+  add("delete", ["d"]).withStdin(IN3);
+  add("delete line 2", ["2d"]).withStdin(IN3);
+  add("delete last", ["$d"]).withStdin(IN3);
+  add("quit", ["2q"]).withStdin(IN3);
+  add("quit code", ["2q5"]).withStdin(IN3);
+  add("quit code 256", ["1q256"]).withStdin(IN3);
+  add("quit no print", ["2Q"]).withStdin(IN3);
+  add("quit no print code", ["2Q7"]).withStdin(IN3);
+  add("equals", ["-n", "="]).withStdin(IN3);
+  add("equals auto", ["="]).withStdin(IN3);
+  add("F stdin", ["-n", "F"]).withStdin(IN3);
+  add("z", ["1z"]).withStdin(IN3);
+  add("z -n", ["-n", "1z;p"]).withStdin(IN3);
+  add("P single", ["-n", "P"]).withStdin(IN3);
+  add("P joined", ["-n", "N;P"]).withStdin(IN3);
+  add("P twice", ["-n", "N;P;P"]).withStdin(IN3);
+  add("D joined", ["-n", "N;N;P;D"]).withStdin(IN3);
+  add("D no newline", ["N;D"]).withStdin("a\nb");
+  add("D no newline p", ["-n", "N;D;p"]).withStdin("a\nb");
+  add("n", ["n"]).withStdin(IN3);
+  add("n p", ["-n", "n;p"]).withStdin(IN3);
+  add("n auto p", ["n;p"]).withStdin(IN3);
+  add("n eof", ["n"]).withStdin("a\n");
+  add("n eof -n", ["-n", "n;p"]).withStdin("a\n");
+  add("N", ["N"]).withStdin(IN3);
+  add("N sub", ["N;s/\\n/+/"]).withStdin(IN3);
+  add("N eof", ["N"]).withStdin("a\n");
+  add("N eof -n", ["-n", "N;p"]).withStdin("a\n");
+  add("N three", ["N;s/\\n/+/"]).withStdin("a\nb\nc\n");
+  add("empty input", ["p"]).withStdin("");
+  add("empty input s", ["s/a/b/"]).withStdin("");
+  add("empty input =", ["="]).withStdin("");
+  add("empty input l", ["-n", "l"]).withStdin("");
+  add("empty input q", ["q"]).withStdin("");
+
+  // no trailing newline
+  add("no nl p", ["p"]).withStdin("abc");
+  add("no nl -n p", ["-n", "p"]).withStdin("abc");
+  add("no nl p twice", ["-n", "p;p"]).withStdin("abc");
+  add("no nl s", ["s/b/B/"]).withStdin("abc");
+  add("no nl s p", ["s/b/B/p"]).withStdin("abc");
+  add("no nl =", ["="]).withStdin("abc");
+  add("no nl l", ["-n", "l"]).withStdin("abc");
+  add("no nl q", ["q"]).withStdin("abc");
+  add("no nl Q", ["Q"]).withStdin("abc");
+  add("no nl N", ["N"]).withStdin("a\nb");
+  add("no nl N p", ["-n", "N;p"]).withStdin("a\nb");
+  add("no nl N p twice", ["-n", "N;p;p"]).withStdin("a\nb");
+  add("no nl N auto p", ["N;p"]).withStdin("a\nb");
+  add("no nl N l", ["-n", "N;l"]).withStdin("a\nb");
+  add("no nl N =", ["-n", "N;="]).withStdin("a\nb");
+  add("no nl N G", ["-n", "N;G;p"]).withStdin("a\nb");
+  add("no nl N x", ["-n", "N;x;p"]).withStdin("a\nb");
+  add("no nl N h", ["-n", "N;h;p"]).withStdin("a\nb");
+  add("no nl N z", ["-n", "N;z;p"]).withStdin("a\nb");
+  add("no nl N y", ["-n", "N;y/ab/AB/;p"]).withStdin("a\nb");
+  add("no nl N q", ["N;q"]).withStdin("a\nb");
+  add("no nl n", ["n"]).withStdin("a\nb");
+  add("no nl n p", ["-n", "n;p"]).withStdin("a\nb");
+  add("no nl n;p", ["n;p"]).withStdin("a\nb");
+  add("no nl G", ["-n", "G;p"]).withStdin("abc");
+  add("no nl x", ["-n", "x;p"]).withStdin("abc");
+  add("no nl z", ["-n", "z;p"]).withStdin("abc");
+  add("no nl F", ["-n", "F"]).withStdin("abc");
+  add("no nl N single", ["N"]).withStdin("abc");
+
+  // l command
+  add("l tab", ["-n", "l"]).withStdin("a\tb\n");
+  add("l backslash", ["-n", "l"]).withStdin("a\\b\n");
+  add("l control", ["-n", "l"]).withStdin("a\u0001\u007f\n");
+  add("l high", ["-n", "l"]).withStdin("a\u00ff\u0080\n");
+  add("l wrap 70", ["-n", "l"]).withStdin("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n");
+  add("l 5", ["-n", "l 5"]).withStdin("abcdefgh\n");
+  add("l 5 attached", ["-n", "l5"]).withStdin("abcdefgh\n");
+  add("l 1", ["-n", "l 1"]).withStdin("abc\n");
+  add("l 2", ["-n", "l 2"]).withStdin("abc\n");
+  add("l 3", ["-n", "l 3"]).withStdin("abc\n");
+  add("l 4", ["-n", "l 4"]).withStdin("abc\n");
+  add("l 0", ["-n", "l 0"]).withStdin("abcdefgh\n");
+  add("l option", ["-n", "-l", "5", "l"]).withStdin("abcdefgh\n");
+  add("l option attached", ["-n", "-l5", "l"]).withStdin("abcdefgh\n");
+  add("l option long", ["-n", "--line-length=5", "l"]).withStdin("abcdefgh\n");
+  add("l override", ["-n", "-l", "5", "l 3"]).withStdin("abcdefgh\n");
+  add("l tab width", ["-n", "l 5"]).withStdin("a\tb\n");
+  add("l escape width", ["-n", "l 5"]).withStdin("a\u0001b\n");
+
+  // y command
+  add("y basic", ["y/abc/xyz/"]).withStdin("abc\n");
+  add("y literal dash", ["y/a-c/x-z/"]).withStdin("abcd-^]\n");
+  add("y tab", ["y/\t/_/"]).withStdin("a\tb\n");
+  add("y hex", ["y/\x09/_/"]).withStdin("a\tb\n");
+  add("y octal", ["y/\o011/_/"]).withStdin("a\tb\n");
+  add("y backslash", ["y/\\\\/X/"]).withStdin("a\\b\n");
+  add("y ctrl", ["y/\cA/X/"]).withStdin("a\u0001b\n");
+  add("y comma delim", ["y,a,b,"]).withStdin("a\n");
+  add("y space delim", ["y a b "]).withStdin("a\n");
+  add("y mismatch", ["y/ab/x/"]).withStdin("abc\n");
+  add("y then p", ["y/a/b/;p"]).withStdin("a\n");
+  add("y then comment", ["y/a/b/#x"]).withStdin("a\n");
+
+  // s command
+  add("s basic", ["s/b/B/"]).withStdin("abc\n");
+  add("s g", ["s/a/X/g"]).withStdin("aaa\n");
+  add("s nth", ["s/a/X/2"]).withStdin("a a a\n");
+  add("s nth g", ["s/a/X/2g"]).withStdin("a a a a\n");
+  add("s nth 10", ["s/a/X/10"]).withStdin("a\n");
+  add("s p", ["-n", "s/a/X/p"]).withStdin("a\n");
+  add("s p auto", ["s/a/X/p"]).withStdin("a\n");
+  add("s no match", ["s/z/Z/"]).withStdin("abc\n");
+  add("s no match p", ["-n", "s/z/Z/p"]).withStdin("abc\n");
+  add("s amp", ["s/b/[&]/"]).withStdin("ab\n");
+  add("s esc amp", ["s/b/[\\&]/"]).withStdin("ab\n");
+  add("s backslash", ["s/a/\\\\/"]).withStdin("a\n");
+  add("s unknown esc", ["s/a/\\q/"]).withStdin("a\n");
+  add("s newline", ["s/b/\\nX/"]).withStdin("ab\n");
+  add("s tab", ["s/b/\\tX/"]).withStdin("ab\n");
+  add("s hex", ["s/a/\\x41/"]).withStdin("a\n");
+  add("s octal", ["s/a/\\o101/"]).withStdin("a\n");
+  add("s decimal", ["s/a/\\d65/"]).withStdin("a\n");
+  add("s ctrl", ["s/a/\\cA/"]).withStdin("a\n");
+  add("s delim pipe", ["s|/|-|"]).withStdin("a/b\n");
+  add("s delim comma", ["s,b,X,"]).withStdin("a,b\n");
+  add("s delim space", ["s a b "]).withStdin("a\n");
+  add("s I", ["s/abc/x/I"]).withStdin("ABC\n");
+  add("s i", ["s/abc/x/i"]).withStdin("ABC\n");
+  add("s M", ["N;s/^b$/X/M"]).withStdin("a\nb\n");
+  add("s m", ["N;s/^b$/X/m"]).withStdin("a\nb\n");
+  add("s dot newline", ["N;s/./X/g"]).withStdin("a\nb\n");
+  add("s dot newline M", ["N;s/./X/gM"]).withStdin("a\nb\n");
+  add("s anchor", ["N;s/^/X/"]).withStdin("a\nb\n");
+  add("s anchor M", ["N;s/^/X/M"]).withStdin("a\nb\n");
+  add("s dollar", ["N;s/$/X/"]).withStdin("a\nb\n");
+  add("s dollar M", ["N;s/$/X/M"]).withStdin("a\nb\n");
+  add("s newline pattern", ["N;s/\\n/+/"]).withStdin("a\nb\n");
+  add("s tab pattern", ["s/\\t/X/"]).withStdin("a\tb\n");
+  add("s hex pattern", ["s/\\x09/X/"]).withStdin("a\tb\n");
+  add("s octal pattern", ["s/\\o011/X/"]).withStdin("a\tb\n");
+  add("s ctrl pattern", ["s/\\cA/X/"]).withStdin("a\u0001b\n");
+  add("s decimal pattern", ["s/\\d65/X/"]).withStdin("aAb\n");
+  add("s word boundary", ["s/\\bbar\\b/X/"]).withStdin("foo bar\n");
+  add("s word start", ["s/\\<bar/X/"]).withStdin("foo bar\n");
+  add("s word end", ["s/bar\\>/X/"]).withStdin("foo bar\n");
+  add("s word class", ["s/\\w\\+/X/"]).withStdin("ab cd\n");
+  add("s space class", ["s/\\s/X/"]).withStdin("a b\n");
+  add("s nonword class", ["s/\\W/X/"]).withStdin("a b\n");
+  add("s nonword class2", ["s/\\S/X/"]).withStdin("a b\n");
+  add("s backref", ["-E", "s/(foo) (bar)/\\2 \\1/"]).withStdin("foo bar\n");
+  add("s bre group", ["s/\\(a\\)b/\\1\\1/"]).withStdin("ab\n");
+  add("s bre backref", ["s/\\(a\\)\\1/X/"]).withStdin("aa\n");
+  add("s bre plus", ["s/a\\+/X/"]).withStdin("aaa\n");
+  add("s ere plus", ["-E", "s/a+/X/"]).withStdin("aaa\n");
+  add("s bre brace", ["s/a\\{2\\}/X/"]).withStdin("aaa\n");
+  add("s ere brace", ["-E", "s/a{2}/X/"]).withStdin("aaa\n");
+  add("s bre alt", ["s/a\\|b/X/"]).withStdin("b\n");
+  add("s ere alt", ["-E", "s/a|b/X/"]).withStdin("b\n");
+  add("s posix class", ["s/[[:digit:]]/X/"]).withStdin("a1b\n");
+  add("s posix class2", ["s/[[:alpha:]]/X/"]).withStdin("a1b\n");
+  add("s posix class3", ["s/[[:upper:]]/X/"]).withStdin("aBc\n");
+  add("s posix class4", ["s/[[:space:]]/X/"]).withStdin("a b\n");
+  add("s posix class5", ["s/[[:punct:]]/X/"]).withStdin("a,b\n");
+  add("s posix class6", ["s/[[:xdigit:]]/X/"]).withStdin("aGb\n");
+  add("s posix class7", ["s/[[:digit:][:alpha:]]/X/"]).withStdin("1a!\n");
+  add("s empty reuse", ["s/a/X/;s//Y/"]).withStdin("aba\n");
+  add("s empty reuse p", ["-n", "s/a/X/;s//Y/;p"]).withStdin("a\nb\n");
+  add("s empty reuse addr", ["-n", "/a/{s//X/;p}"]).withStdin("a\nb\n");
+  add("s empty reuse addr2", ["-n", "s/a/X/;/b/{s//Y/;p}"]).withStdin("a\nb\n");
+  add("s empty reuse order", ["-n", "/a/{s/b/X/;s//Y/;p}"]).withStdin("a\nb\n");
+  add("s empty reuse no prev", ["s//Y/;s/a/X/p"]).withStdin("a\n");
+  add("s empty reuse no prev2", ["-n", "//p"]).withStdin("a\n");
+  add("s empty reuse no prev3", ["-n", "s//X/p"]).withStdin("a\n");
+
+  // empty matches
+  add("s empty g", ["s/x*/-/g"]).withStdin("abc\n");
+  add("s empty g2", ["s/a*/X/g"]).withStdin("baaab\n");
+  add("s empty g3", ["s/a*/X/g"]).withStdin("ab\n");
+  add("s empty g4", ["s/a*/X/g"]).withStdin("aaa\n");
+  add("s empty g5", ["s/a*/X/g"]).withStdin("ba\n");
+  add("s empty g6", ["s/b*/X/g"]).withStdin("abc\n");
+  add("s empty g7", ["s/x*/-/g"]).withStdin("xaxbx\n");
+  add("s empty g8", ["s/^/-/g"]).withStdin("\n");
+  add("s empty g9", ["s/a*/X/g"]).withStdin("aab\n");
+  add("s empty g10", ["s/a*/X/g"]).withStdin("baa\n");
+  add("s empty g11", ["s/.*/-/g"]).withStdin("abc\n");
+  add("s empty g12", ["s/.*/-/2"]).withStdin("abc\n");
+  add("s empty g13", ["s/.*/-/2g"]).withStdin("abc\n");
+  add("s empty g14", ["s/.*/-/3"]).withStdin("abc\n");
+  add("s empty g15", ["s/.*/-/1g"]).withStdin("abc\n");
+
+  // case conversion
+  add("s case U", ["s/.*/\\U&/"]).withStdin("hello world\n");
+  add("s case L", ["s/.*/\\L&/"]).withStdin("HELLO\n");
+  add("s case u g", ["s/\\w\\+/\\u&/g"]).withStdin("hello world\n");
+  add("s case l g", ["s/\\w\\+/\\l&/g"]).withStdin("HELLO WORLD\n");
+  add("s case E", ["s/.*/\\U&\\E!/"]).withStdin("hello\n");
+  add("s case group", ["s/\\(h\\)\\(.*\\)/\\u\\1\\E\\2/"]).withStdin("hello world\n");
+  add("s case literal", ["s/a/\\Ux\\Ey/"]).withStdin("a\n");
+  add("s case mid", ["s/l/\\Ux/"]).withStdin("hello\n");
+  add("s case empty", ["s/a/\\u/"]).withStdin("a\n");
+  add("s case U u", ["s/a/\\U\\uxy/"]).withStdin("a\n");
+  add("s case U l", ["s/a/\\U\\lXY/"]).withStdin("a\n");
+  add("s case u U", ["s/a/\\u\\Uxy/"]).withStdin("a\n");
+  add("s case digit", ["s/a/\\u1x/"]).withStdin("a\n");
+  add("s case backref", ["s/\\(.*\\)/\\U\\1/"]).withStdin("foo\n");
+  add("s case amp mid", ["s/o/\\U&/"]).withStdin("foo\n");
+  add("s case g", ["s/\\w\\+/\\U&/g"]).withStdin("foo bar\n");
+  add("s case reset", ["s/.*/\\U&/;s/.*/\\l&/"]).withStdin("foo\n");
+
+  // addresses
+  add("addr line", ["-n", "2p"]).withStdin(IN3);
+  add("addr last", ["-n", "$p"]).withStdin(IN3);
+  add("addr regex", ["-n", "/b/p"]).withStdin(IN3);
+  add("addr regex I", ["-n", "/abc/Ip"]).withStdin("ABC\n");
+  add("addr regex M", ["-n", "N;/^b$/Mp"]).withStdin("a\nb\n");
+  add("addr regex alt", ["-n", "\\%b%p"]).withStdin("a\nb\n");
+  add("addr regex alt2", ["-n", "\\,/b,p"]).withStdin("a/b\n");
+  add("addr range", ["-n", "1,2p"]).withStdin(IN3);
+  add("addr range re", ["-n", "/a/,/b/p"]).withStdin("a\nb\nc\na\nb\n");
+  add("addr range same", ["-n", "/a/,/a/p"]).withStdin(IN3);
+  add("addr range plus", ["-n", "2,+2p"]).withStdin(IN5);
+  add("addr range plus0", ["-n", "2,+0p"]).withStdin(IN5);
+  add("addr range tilde", ["-n", "2,~4p"]).withStdin(IN5);
+  add("addr range tilde2", ["-n", "1,~1p"]).withStdin(IN5);
+  add("addr range tilde3", ["-n", "1,~3p"]).withStdin(IN5);
+  add("addr range tilde4", ["-n", "3,~2p"]).withStdin(IN5);
+  add("addr range 0re", ["-n", "0,/b/p"]).withStdin("a\nb\nc\n");
+  add("addr range 0re twice", ["-n", "0,/a/p"]).withStdin("a\nb\na\n");
+  add("addr range 0re none", ["-n", "0,/z/p"]).withStdin("a\nb\n");
+  add("addr range numeric", ["-n", "3,2p"]).withStdin(IN5);
+  add("addr range numeric2", ["-n", "2,2p"]).withStdin(IN5);
+  add("addr range numeric3", ["-n", "1,1p"]).withStdin(IN5);
+  add("addr range last", ["-n", "2,$p"]).withStdin(IN5);
+  add("addr range last2", ["-n", "1,$p"]).withStdin(IN5);
+  add("addr step", ["-n", "2~2p"]).withStdin(IN5);
+  add("addr step 0", ["-n", "1~0p"]).withStdin(IN5);
+  add("addr step 0b", ["-n", "2~0p"]).withStdin(IN5);
+  add("addr step 0c", ["-n", "0~2p"]).withStdin(IN5);
+  add("addr neg", ["-n", "2!p"]).withStdin(IN3);
+  add("addr range neg", ["-n", "2,3!p"]).withStdin(IN5);
+  add("addr range neg2", ["-n", "1,2!p"]).withStdin(IN5);
+  add("addr spaces", ["-n", "1 , 2 p"]).withStdin(IN5);
+  add("addr spaces2", ["-n", "1 ! p"]).withStdin(IN5);
+
+  // blocks and branches
+  add("block", ["-n", "1{p;p}"]).withStdin(IN3);
+  add("block semi", ["-n", "1{p;}"]).withStdin(IN3);
+  add("block nested", ["-n", "1{2{p}}"]).withStdin(IN3);
+  add("block range", ["-n", "1,2{p}"]).withStdin(IN3);
+  add("block neg", ["-n", "1,2!{p}"]).withStdin(IN3);
+  add("block comment", ["-n", "1{p}#x"]).withStdin(IN3);
+  add("b no label", ["1b;s/a/A/"]).withStdin(IN3);
+  add("b label", [":x;s/a/A/;tx"]).withStdin(IN3);
+  add("t taken", ["s/a/A/;t x;s/$/!/;:x"]).withStdin(IN3);
+  add("t not taken", ["s/z/Z/;t x;s/$/!/;:x"]).withStdin(IN3);
+  add("t reset", ["s/a/A/;t x;s/$/!/;:x;t y;s/$/?/;:y"]).withStdin(IN3);
+  add("t reset2", ["s/z/Z/;t x;s/$/!/;:x;t y;s/$/?/;:y"]).withStdin(IN3);
+  add("t then s then t", ["s/a/A/;t x;s/$/!/;:x;s/$/+/;t y;s/$/?/;:y"]).withStdin(IN3);
+  add("T taken", ["s/z/Z/;T x;s/$/!/;:x"]).withStdin(IN3);
+  add("T not taken", ["s/a/A/;T x;s/$/!/;:x"]).withStdin(IN3);
+  add("T reset", ["s/a/A/;T x;s/$/!/;:x;T y;s/$/?/;:y"]).withStdin(IN3);
+  add("T reset2", ["s/z/Z/;T x;s/$/!/;:x;T y;s/$/?/;:y"]).withStdin(IN3);
+  add("b label spaces", [":x\ns/a/A/\ntx"]).withStdin(IN3);
+  add("b label brace", ["-n", "{b x};:x"]).withStdin(IN3);
+  add("b label brace2", ["-n", "{b x;:x}"]).withStdin(IN3);
+
+  // hold space
+  add("h x", ["-n", "1h;2x;p"]).withStdin(IN3);
+  add("h G", ["-n", "1h;2G;p"]).withStdin(IN3);
+  add("h H x", ["-n", "1h;2H;2x;p"]).withStdin(IN3);
+  add("H empty", ["-n", "1H;1x;1p"]).withStdin(IN3);
+  add("H empty2", ["-n", "1H;2H;2x;2p"]).withStdin(IN3);
+  add("G empty", ["-n", "G;p"]).withStdin(IN3);
+  add("G empty2", ["-n", "G;G;p"]).withStdin(IN3);
+  add("x empty", ["-n", "x;p"]).withStdin(IN3);
+  add("hold all", ["-n", "1h;2H;3{x;G;p}"]).withStdin(IN3);
+  add("hold g", ["-n", "1h;2g;p"]).withStdin(IN3);
+  add("hold no nl", ["-n", "h;x;p"]).withStdin("abc");
+  add("hold no nl2", ["-n", "g;p"]).withStdin("abc");
+  add("hold no nl3", ["-n", "G;p"]).withStdin("abc");
+  add("hold no nl4", ["-n", "H;x;p"]).withStdin("abc");
+  add("hold no nl5", ["-n", "N;H;x;p"]).withStdin("a\nb");
+  add("hold s chomped", ["-n", "s/c/C\\n/;p"]).withStdin("abc");
+  add("hold s chomped2", ["-n", "s/c/C\\n/;p"]).withStdin("abc\n");
+  add("hold y chomped", ["-n", "y/ab/AB/;p"]).withStdin("abc");
+  add("hold z chomped", ["-n", "z;p"]).withStdin("abc");
+  add("hold z chomped2", ["-n", "z;p"]).withStdin("abc\n");
+
+  // text commands
+  add("a", ["1a hello"]).withStdin(IN3);
+  add("a two", ["1a hello\n2a world"]).withStdin(IN3);
+  add("a leading ws", ["1a    hello"]).withStdin(IN3);
+  add("a backslash", ["1a\\hello"]).withStdin(IN3);
+  add("a backslash space", ["1a\\ hello"]).withStdin(IN3);
+  add("a classic", ["1a\\\n  hello"]).withStdin(IN3);
+  add("a classic multi", ["1a\\\nhello\\\nworld"]).withStdin(IN3);
+  add("a escapes", ["1a x\\ty"]).withStdin(IN3);
+  add("a escapes2", ["1a x\\\\ty"]).withStdin(IN3);
+  add("a escapes3", ["1a x\\ny"]).withStdin(IN3);
+  add("a escapes4", ["1a x\\qy"]).withStdin(IN3);
+  add("a escapes5", ["1a x\\x41y"]).withStdin(IN3);
+  add("a escapes6", ["1a x\\o101y"]).withStdin(IN3);
+  add("a escapes7", ["1a x\\d65y"]).withStdin(IN3);
+  add("a escapes8", ["1a x\\cAy"]).withStdin(IN3);
+  add("a escapes9", ["1a x\\&y"]).withStdin(IN3);
+  add("a escapes10", ["1a x\\1y"]).withStdin(IN3);
+  add("a escapes11", ["1a x\\Uy"]).withStdin(IN3);
+  add("a continuation", ["1a hello\\\nworld"]).withStdin(IN3);
+  add("a continuation2", ["1a hello\\\nworld\\\nend"]).withStdin(IN3);
+  add("a continuation3", ["1a hello\\\nworld;p"]).withStdin(IN3);
+  add("a semicolon", ["1a hello;p"]).withStdin(IN3);
+  add("a trailing ws", ["1a hello   "]).withStdin(IN3);
+  add("a empty backslash", ["1a\\"]).withStdin(IN3);
+  add("a backslash space only", ["1a\\ "]).withStdin(IN3);
+  add("a then p", ["1a hi\np"]).withStdin(IN3);
+  add("a then d", ["1a hi\nd"]).withStdin(IN3);
+  add("a then D", ["1a hi\nD"]).withStdin(IN3);
+  add("a then N", ["1a hi\nN"]).withStdin(IN3);
+  add("a then N D", ["1a hi\nN;D"]).withStdin(IN3);
+  add("a then N D p", ["-n", "1a hi\nN;D;p"]).withStdin(IN3);
+  add("a then n", ["1a hi\nn"]).withStdin(IN3);
+  add("a then n p", ["1a hi\nn;p"]).withStdin(IN3);
+  add("a then q", ["1a hi\nq"]).withStdin(IN3);
+  add("a then Q", ["1a hi\nQ"]).withStdin(IN3);
+  add("a then a", ["1a one\n1a two"]).withStdin(IN3);
+  add("a then i", ["1a one\n1i two"]).withStdin(IN3);
+  add("i then a", ["1i one\n1a two"]).withStdin(IN3);
+  add("a then c", ["1a hi\n1c X"]).withStdin(IN3);
+  add("a then last d", ["1a hi\n$d"]).withStdin(IN3);
+  add("a then last q", ["1a hi\n$q"]).withStdin(IN3);
+  add("a then last Q", ["1a hi\n$Q"]).withStdin(IN3);
+  add("i", ["2i hello"]).withStdin(IN3);
+  add("i classic", ["2i\\\n  hello"]).withStdin(IN3);
+  add("i -n", ["-n", "2i hello"]).withStdin(IN3);
+  add("c", ["2c X"]).withStdin(IN3);
+  add("c range", ["1,2c X"]).withStdin(IN3);
+  add("c range2", ["1,5c X"]).withStdin(IN3);
+  add("c range3", ["1,$c X"]).withStdin(IN3);
+  add("c range4", ["2,$c X"]).withStdin(IN3);
+  add("c range5", ["0,/b/c X"]).withStdin(IN3);
+  add("c range6", ["/a/,/c/c X"]).withStdin(IN3);
+  add("c range7", ["/a/,/z/c X"]).withStdin(IN3);
+  add("c neg", ["1,2!c X"]).withStdin(IN3);
+  add("c -n", ["-n", "1,2c X"]).withStdin(IN3);
+  add("c then p", ["1,2c X\np"]).withStdin(IN3);
+  add("c no nl", ["1,2c X"]).withStdin("a\nb\nc");
+  add("a no nl", ["1a hi"]).withStdin("abc");
+  add("i no nl", ["1i hi"]).withStdin("abc");
+  add("c no nl2", ["1c hi"]).withStdin("abc");
+  add("a then q no nl", ["1a hi\nq"]).withStdin("abc");
+  add("a then Q no nl", ["1a hi\nQ"]).withStdin("abc");
+  add("a -n", ["-n", "1a hi"]).withStdin(IN3);
+  add("i -n2", ["-n", "1i hi"]).withStdin(IN3);
+  add("c -n2", ["-n", "1c hi"]).withStdin(IN3);
+
+  // r, R, w, W
+  add("r", ["1r r1"]).withStdin(IN3).withFile("r1", "R");
+  add("r nl", ["1r r2"]).withStdin(IN3).withFile("r2", "R\n");
+  add("r multi", ["1r r3"]).withStdin(IN3).withFile("r3", "R1\nR2\n");
+  add("r no nl", ["1r r4"]).withStdin(IN3).withFile("r4", "R1\nR2");
+  add("r missing", ["1r nope"]).withStdin(IN3);
+  add("r empty", ["1r empty"]).withStdin(IN3).withFile("empty", "");
+  add("r -n", ["-n", "1r r2"]).withStdin(IN3).withFile("r2", "R\n");
+  add("r then d", ["1r r2\nd"]).withStdin(IN3).withFile("r2", "R\n");
+  add("r then q", ["1r r2\nq"]).withStdin(IN3).withFile("r2", "R\n");
+  add("r then Q", ["1r r2\nQ"]).withStdin(IN3).withFile("r2", "R\n");
+  add("r then a", ["1r r1\n1a hi"]).withStdin(IN3).withFile("r1", "R");
+  add("a then r", ["1a hi\n1r r1"]).withStdin(IN3).withFile("r1", "R");
+  add("r then r", ["1r r1\n1r r2"]).withStdin(IN3).withFile("r1", "R").withFile("r2", "R\n");
+  add("r all lines", ["r r1"]).withStdin(IN3).withFile("r1", "R");
+  add("r no nl input", ["1r r1"]).withStdin("abc").withFile("r1", "R");
+  add("r no nl input2", ["1r r2"]).withStdin("abc").withFile("r2", "R\n");
+  add("R", ["R r3"]).withStdin(IN3).withFile("r3", "R1\nR2\n");
+  add("R no nl", ["R r4"]).withStdin(IN3).withFile("r4", "R1\nR2");
+  add("R one", ["R r1"]).withStdin(IN3).withFile("r1", "R");
+  add("R missing", ["R nope"]).withStdin(IN3);
+  add("R empty", ["R empty"]).withStdin(IN3).withFile("empty", "");
+  add("R then d", ["R r3\nd"]).withStdin(IN3).withFile("r3", "R1\nR2\n");
+  add("R -n", ["-n", "R r3"]).withStdin(IN3).withFile("r3", "R1\nR2\n");
+  add("R then a", ["R r3\na hi"]).withStdin(IN3).withFile("r3", "R1\nR2\n");
+  add("R no nl input", ["R r3"]).withStdin("abc").withFile("r3", "R1\nR2\n");
+  add("R no nl input2", ["R r4"]).withStdin("abc").withFile("r4", "R1\nR2");
+  add("R then p", ["-n", "R r3\np"]).withStdin(IN3).withFile("r3", "R1\nR2\n");
+  add("w", ["-n", "w wout"]).withStdin(IN3).checks(["wout"]);
+  add("w twice", ["-n", "1w wout\n2w wout"]).withStdin(IN3).checks(["wout"]);
+  add("w no nl", ["-n", "w wout"]).withStdin("abc").checks(["wout"]);
+  add("w then s", ["-n", "w wout\ns/$/X/\nw wout"]).withStdin("abc").checks(["wout"]);
+  add("W", ["-n", "N;W wout"]).withStdin(IN3).checks(["wout"]);
+  add("W no nl", ["-n", "W wout"]).withStdin("abc").checks(["wout"]);
+  add("s w", ["s/a/A/w wout"]).withStdin("a\nb\n").checks(["wout"]);
+  add("s w no match", ["s/z/Z/w wout"]).withStdin("a\nb\n").checks(["wout"]);
+  add("s w g", ["s/a/A/gw wout"]).withStdin("a a\n").checks(["wout"]);
+  add("w missing dir", ["-n", "w /nodir/x"]).withStdin(IN3);
+  add("w missing dir2", ["s/a/A/w /nodir/x"]).withStdin(IN3);
+  add("w missing dir empty", ["-n", "w /nodir/x"]).withStdin("");
+  add("w truncate", ["-n", "1!w wout"]).withStdin(IN3).withFile("wout", "old\n").checks(["wout"]);
+
+  // options and scripts
+  add("e multi", ["-e", "s/a/A/", "-e", "s/A/B/"]).withStdin("a\n");
+  add("e empty", ["-e", ""]).withStdin("a\n");
+  add("e empty p", ["-e", "", "-e", "p"]).withStdin("a\n");
+  add("f script", ["-f", "sc"]).withStdin("a\n").withFile("sc", "s/a/A/\n");
+  add("f hash n", ["-f", "sc"]).withStdin("a\n").withFile("sc", "#n\np\n");
+  add("hash n", ["#n\np"]).withStdin("a\n");
+  add("hash n not first", ["p\n#n"]).withStdin("a\n");
+  add("hash n e", ["-e", "#n", "-e", "p"]).withStdin("a\n");
+  add("hash n e2", ["-e", "p", "-e", "#n"]).withStdin("a\n");
+  add("comment", ["# hi\ns/a/A/"]).withStdin("a\n");
+  add("comment inline", ["p;# hi"]).withStdin("a\n");
+  add("comment after s", ["s/a/A/ # hi"]).withStdin("a\n");
+  add("comment no space", ["p#hi"]).withStdin("a\n");
+  add("empty script", [""]).withStdin("a\n");
+  add("only semi", [";;;"]).withStdin("a\n");
+  add("options after operand", ["p", "f1", "-n"]).withStdin("").withFile("f1", "a\n");
+  add("double dash", ["--", "s/a/A/"]).withStdin("a\n");
+  add("dash operand", ["-e", "s/a/A/", "-"]).withStdin("a\n");
+  add("f dash", ["-f", "-"]).withStdin("s/a/A/\n");
+  add("s flags space", ["s/a/b/ p"]).withStdin("a\n");
+  add("s flags space g", ["s/a/b/ g"]).withStdin("a\n");
+  add("s flags semi", ["s/a/b/;p"]).withStdin("a\n");
+  add("s flags hash", ["s/a/b/#x"]).withStdin("a\n");
+  add("s flags hash space", ["s/a/b/ #x"]).withStdin("a\n");
+  add("s flags newline", ["s/a/b/\np"]).withStdin("a\n");
+  add("s flags 2p", ["-n", "s/a/X/2p"]).withStdin("a a\n");
+  add("s flags 2g", ["s/a/X/2g"]).withStdin("a a a\n");
+  add("s flags 1", ["s/a/X/1"]).withStdin("a\n");
+  add("s flags 1g", ["s/a/X/1g"]).withStdin("a\n");
+  add("s flags 01p", ["-n", "s/a/X/01p"]).withStdin("a\n");
+  add("s flags ii", ["s/a/b/ii"]).withStdin("a\n");
+  add("s flags MM", ["s/a/b/MM"]).withStdin("a\n");
+  add("s flags g2", ["s/a/b/g2"]).withStdin("a\n");
+  add("s flags 2g2", ["s/a/b/2g"]).withStdin("a\n");
+  add("s flags w", ["s/a/b/w wout"]).withStdin("a\n").checks(["wout"]);
+  add("s flags w semi", ["s/a/b/w wout;p"]).withStdin("a\n").checks(["wout;p"]);
+  add("s flags w space semi", ["s/a/b/w wout ;p"]).withStdin("a\n").checks(["wout ;p"]);
+  add("s flags w missing", ["s/a/b/w"]).withStdin("a\n");
+  add("s flags w space only", ["s/a/b/w "]).withStdin("a\n");
+  add("s flags bad", ["s/a/b/z"]).withStdin("a\n");
+  add("s flags 0", ["s/a/b/0"]).withStdin("a\n");
+  add("s flags gg", ["s/a/b/gg"]).withStdin("a\n");
+  add("s flags pp", ["s/a/b/pp"]).withStdin("a\n");
+  add("s flags 22", ["s/a/b/22"]).withStdin("a\n");
+  add("s flags 2 2", ["s/a/b/2 2"]).withStdin("a\n");
+  add("s flags 2p2", ["s/a/b/2p2"]).withStdin("a\n");
+  add("s flags d", ["s/a/b/ d"]).withStdin("a\n");
+  add("s flags q", ["s/a/b/ q"]).withStdin("a\n");
+  add("s flags x", ["s/a/b/ x"]).withStdin("a\n");
+  add("s flags i", ["s/a/b/ i"]).withStdin("a\n");
+  add("s flags w no space", ["s/a/A/w wout"]).withStdin("a\n").checks(["wout"]);
+  add("s unterminated", ["s/a/b"]).withStdin("a\n");
+  add("s unterminated2", ["s/a"]).withStdin("a\n");
+  add("s unterminated3", ["s"]).withStdin("a\n");
+  add("s unterminated4", ["s/"]).withStdin("a\n");
+  add("s unterminated5", ["s/a/"]).withStdin("a\n");
+  add("s literal newline", ["s/a\nb/X/"]).withStdin("a\n");
+  add("s repl literal newline", ["s/a/X\nY/"]).withStdin("a\n");
+  add("s continuation regex", ["N;s/a\\\nb/X/"]).withStdin("a\nb\n");
+  add("s continuation repl", ["s/a/X\\\nY/"]).withStdin("a\n");
+  add("addr literal newline", ["-n", "/a\nb/p"]).withStdin("a\n");
+  add("addr continuation", ["-n", "N;/a\\\nb/p"]).withStdin("a\nb\n");
+  add("s bad ref", ["s/a/\\1/"]).withStdin("a\n");
+  add("s bad ref2", ["s/\\(a\\)/\\2/"]).withStdin("a\n");
+  add("s empty ref no group", ["s/a/b/;s//\\1/p"]).withStdin("aa\n");
+  add("s empty ref group", ["s/\\(a\\)/X/;s//\\1/p"]).withStdin("aa\n");
+  add("s empty ref group2", ["s/\\(a\\)/X/;s//\\2/p"]).withStdin("aa\n");
+
+  // errors and exit codes
+  add("bad option", ["-Z", "p"]).withStdin("a\n");
+  add("bad long option", ["--bogus", "p"]).withStdin("a\n");
+  add("no script", []).withStdin("a\n");
+  add("no script -n", ["-n"]).withStdin("a\n");
+  add("unknown command", ["Z"]).withStdin("a\n");
+  add("missing command", ["1"]).withStdin("a\n");
+  add("unmatched brace", ["{p"]).withStdin("a\n");
+  add("unexpected brace", ["}"]).withStdin("a\n");
+  add("extra chars", ["p d"]).withStdin("a\n");
+  add("extra chars2", ["1{p}p"]).withStdin("a\n");
+  add("multiple bang", ["1!!p"]).withStdin("a\n");
+  add("line zero", ["0p"]).withStdin("a\n");
+  add("line zero range", ["0,2p"]).withStdin("a\n");
+  add("line zero plus", ["0,+1p"]).withStdin("a\n");
+  add("line zero tilde", ["0,~2p"]).withStdin("a\n");
+  add("step zero zero", ["0~0p"]).withStdin("a\n");
+  add("a no text", ["1a"]).withStdin("a\n");
+  add("a spaces only", ["1a   "]).withStdin("a\n");
+  add("y unterminated", ["y/a/b"]).withStdin("a\n");
+  add("y literal newline", ["y/a\nb/"]).withStdin("a\n");
+  add("y extra", ["y/a/b/x"]).withStdin("a\n");
+  add("y extra space", ["y/a/b/ p"]).withStdin("a\n");
+  add("label missing", ["b nope"]).withStdin("a\n");
+  add("label missing t", ["t nope"]).withStdin("a\n");
+  add("label missing T", ["T nope"]).withStdin("a\n");
+  add("missing filename r", ["r"]).withStdin("a\n");
+  add("missing filename w", ["w"]).withStdin("a\n");
+  add("missing filename R", ["R"]).withStdin("a\n");
+  add("missing filename W", ["W"]).withStdin("a\n");
+  add("missing file", ["p", "nope"]).withStdin("");
+  add("missing file + good", ["p", "nope", "f1"]).withStdin("").withFile("f1", "a\n");
+  add("good + missing file", ["p", "f1", "nope"]).withStdin("").withFile("f1", "a\n");
+  add("directory input", ["p", "sub"]).withStdin("").withDir("sub");
+  add("f missing", ["-f", "nope"]).withStdin("a\n");
+  add("f empty", ["-f", "sc"]).withStdin("a\n").withFile("sc", "");
+  add("q with missing", ["q5", "nope", "f1"]).withStdin("").withFile("f1", "a\n");
+  add("missing then q", ["q5", "f1", "nope"]).withStdin("").withFile("f1", "a\n");
+  add("dollar then missing", ["-n", "$p", "f1", "nope"]).withStdin("").withFile("f1", "a\n");
+  add("2q then missing", ["2q", "f1", "nope"]).withStdin("").withFile("f1", "a\n");
+  add("q bad code", ["q-1"]).withStdin("a\n");
+  add("q bad code2", ["qabc"]).withStdin("a\n");
+  add("l bad arg", ["-n", "l -1"]).withStdin("a\n");
+  add("l missing arg", ["-n", "-l"]).withStdin("a\n");
+  add("e missing arg", ["-e"]).withStdin("a\n");
+  add("f missing arg", ["-f"]).withStdin("a\n");
+  add("sandbox w", ["--sandbox", "w x"]).withStdin("a\n");
+  add("sandbox r", ["--sandbox", "r x"]).withStdin("a\n");
+  add("sandbox s w", ["--sandbox", "s/a/b/w x"]).withStdin("a\n");
+  add("sandbox p", ["--sandbox", "p"]).withStdin("a\n");
+  add("unbuffered", ["-u", "s/a/b/"]).withStdin("a\n");
+  add("posix", ["--posix", "s/a/b/"]).withStdin("a\n");
+
+  // separate files
+  add("s dollar", ["-s", "-n", "$p", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\nc\n").withFile("f2", "d\ne\n");
+  add("nos dollar", ["-n", "$p", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\nc\n").withFile("f2", "d\ne\n");
+  add("s equals", ["-s", "-n", "=", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\nc\n").withFile("f2", "d\ne\n");
+  add("nos equals", ["-n", "=", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\nc\n").withFile("f2", "d\ne\n");
+  add("s F", ["-s", "-n", "F", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\nc\n").withFile("f2", "d\ne\n");
+  add("nos F", ["-n", "F", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\nc\n").withFile("f2", "d\ne\n");
+  add("s range", ["-s", "-n", "/a/,/b/p", "f1", "f2"]).withStdin("").withFile("f1", "a\nc\n").withFile("f2", "d\nb\n");
+  add("nos range", ["-n", "/a/,/b/p", "f1", "f2"]).withStdin("").withFile("f1", "a\nc\n").withFile("f2", "d\nb\n");
+  add("s range2", ["-s", "-n", "2,/d/p", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\nc\n").withFile("f2", "d\ne\n");
+  add("nos range2", ["-n", "2,/d/p", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\nc\n").withFile("f2", "d\ne\n");
+  add("s 0re", ["-s", "-n", "0,/a/p", "f1", "f2"]).withStdin("").withFile("f1", "x\na\n").withFile("f2", "y\na\n");
+  add("nos 0re", ["-n", "0,/a/p", "f1", "f2"]).withStdin("").withFile("f1", "x\na\n").withFile("f2", "y\na\n");
+  add("s N", ["-s", "N;s/\\n/+/", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\nc\n").withFile("f2", "d\ne\n");
+  add("nos N", ["N;s/\\n/+/", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\nc\n").withFile("f2", "d\ne\n");
+  add("s n", ["-s", "-n", "n;p", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\nc\n").withFile("f2", "d\ne\n");
+  add("nos n", ["-n", "n;p", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\nc\n").withFile("f2", "d\ne\n");
+  add("s q", ["-s", "1q", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\nc\n").withFile("f2", "d\ne\n");
+  add("nos q", ["1q", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\nc\n").withFile("f2", "d\ne\n");
+  add("s Q", ["-s", "1Q", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\nc\n").withFile("f2", "d\ne\n");
+  add("s hold", ["-s", "-n", "/a/h;2G;p", "f1", "f2"]).withStdin("").withFile("f1", "a\n").withFile("f2", "b\nc\n");
+  add("nos hold", ["-n", "/a/h;2G;p", "f1", "f2"]).withStdin("").withFile("f1", "a\n").withFile("f2", "b\nc\n");
+  add("s missing", ["-s", "-n", "$p", "f1", "nope"]).withStdin("").withFile("f1", "a\n");
+  add("nos missing", ["-n", "$p", "f1", "nope"]).withStdin("").withFile("f1", "a\n");
+  add("nos missing2", ["-n", "$p", "nope", "f1"]).withStdin("").withFile("f1", "a\n");
+  add("s R", ["-s", "R r3", "f1", "f2"]).withStdin("").withFile("f1", "a\n").withFile("f2", "b\n").withFile("r3", "R1\nR2\n");
+  add("nos R", ["R r3", "f1", "f2"]).withStdin("").withFile("f1", "a\n").withFile("f2", "b\n").withFile("r3", "R1\nR2\n");
+
+  // NUL-delimited records
+  add("z p", ["-z", "-n", "p", "z1", "z2"]).withStdin("").withFile("z1", "a\u0000b\u0000").withFile("z2", "c\u0000d\u0000");
+  add("z dollar", ["-z", "-n", "$p", "z1", "z2"]).withStdin("").withFile("z1", "a\u0000b\u0000").withFile("z2", "c\u0000d\u0000");
+  add("z s dollar", ["-z", "-s", "-n", "$p", "z1", "z2"]).withStdin("").withFile("z1", "a\u0000b\u0000").withFile("z2", "c\u0000d\u0000");
+  add("z N", ["-z", "N;s/\\x00/+/", "z1", "z2"]).withStdin("").withFile("z1", "a\u0000b\u0000").withFile("z2", "c\u0000d\u0000");
+  add("z s N", ["-z", "-s", "N;s/\\x00/+/", "z1", "z2"]).withStdin("").withFile("z1", "a\u0000b\u0000").withFile("z2", "c\u0000d\u0000");
+  add("z s newline", ["-z", "s/\\n/+/"]).withStdin("a\nb\u0000");
+  add("z s dot", ["-z", "s/./X/g"]).withStdin("a\nb\u0000");
+  add("z s dot2", ["-z", "s/./X/g"]).withStdin("a\u0000b\u0000");
+  add("z s dot M", ["-z", "-n", "N;s/./X/gM;p"]).withStdin("a\u0000b\u0000");
+  add("z s dot M2", ["-z", "-n", "s/./X/gM;p"]).withStdin("a\nb\u0000");
+  add("z l", ["-z", "-n", "l"]).withStdin("a\u0000b\u0000");
+  add("z l wrap", ["-z", "-n", "l 5"]).withStdin("abcdefgh\u0000");
+  add("z equals", ["-z", "-n", "="]).withStdin("a\u0000b\u0000");
+  add("z F", ["-z", "-n", "F"]).withStdin("a\u0000");
+  add("z q", ["-z", "1q"]).withStdin("a\u0000b\u0000");
+  add("z Q", ["-z", "1Q"]).withStdin("a\u0000b\u0000");
+  add("z n", ["-z", "-n", "n;p"]).withStdin("a\u0000b\u0000c\u0000");
+  add("z a", ["-z", "a hi"]).withStdin("a\u0000b\u0000");
+  add("z a multi", ["-z", "a x\\ny"]).withStdin("a\u0000");
+  add("z i", ["-z", "i hi"]).withStdin("a\u0000b\u0000");
+  add("z i multi", ["-z", "i x\\ny"]).withStdin("a\u0000");
+  add("z c", ["-z", "c hi"]).withStdin("a\u0000b\u0000");
+  add("z c multi", ["-z", "c x\\ny"]).withStdin("a\u0000");
+  add("z P", ["-z", "-n", "N;P"]).withStdin("a\u0000b\u0000");
+  add("z D", ["-z", "-n", "N;N;P;D"]).withStdin("a\u0000b\u0000c\u0000");
+  add("z y", ["-z", "y/\\n/_/"]).withStdin("a\nb\u0000");
+  add("z r", ["-z", "r zr"]).withStdin("a\u0000").withFile("zr", "R\u0000");
+  add("z no trailing", ["-z", "s/b/B/"]).withStdin("a\u0000b");
+  add("z no trailing p", ["-z", "-n", "p"]).withStdin("a\u0000b");
+  add("z no trailing a", ["-z", "a hi"]).withStdin("a\u0000b");
+  add("z no trailing i", ["-z", "i hi"]).withStdin("a\u0000b");
+  add("z no trailing c", ["-z", "c hi"]).withStdin("a\u0000b");
+  add("z no trailing q", ["-z", "q"]).withStdin("a\u0000b");
+  add("z no trailing N", ["-z", "N;s/\\x00/+/"]).withStdin("a\u0000b");
+  add("z no trailing G", ["-z", "-n", "G;p"]).withStdin("a\u0000b");
+  add("z no trailing x", ["-z", "-n", "x;p"]).withStdin("a\u0000b");
+  add("z no trailing z", ["-z", "-n", "z;p"]).withStdin("a\u0000b");
+  add("z no trailing l", ["-z", "-n", "l"]).withStdin("a\u0000b");
+  add("z no trailing equals", ["-z", "-n", "="]).withStdin("a\u0000b");
+  add("z no trailing F", ["-z", "-n", "F"]).withStdin("a\u0000b");
+  add("z regex caret", ["-z", "-n", "/^b/p"]).withStdin("a\u0000b\u0000");
+  add("z regex dollar", ["-z", "-n", "/b$/p"]).withStdin("a\u0000b\u0000");
+  add("z N regex", ["-z", "-n", "N;/^b$/p"]).withStdin("a\u0000b\u0000");
+  add("z N regex M", ["-z", "-n", "N;/^b$/Mp"]).withStdin("a\u0000b\u0000");
+  add("z range", ["-z", "-n", "1,2p"]).withStdin("a\u0000b\u0000c\u0000");
+  add("z range plus", ["-z", "-n", "2,+1p"]).withStdin("a\u0000b\u0000c\u0000");
+  add("z range tilde", ["-z", "-n", "2,~4p"]).withStdin("a\u0000b\u0000c\u0000d\u0000");
+  add("z s repl NUL", ["-z", "s/a/x\\x00y/"]).withStdin("a\u0000");
+  add("z s repl newline", ["-z", "s/a/x\\ny/"]).withStdin("a\u0000");
+  add("z s chomped", ["-z", "-n", "s/a/A/;p"]).withStdin("a\u0000b");
+  add("z s chomped2", ["-z", "-n", "s/b/B/;p"]).withStdin("a\u0000b");
+  add("z s chomped3", ["-z", "-n", "s/b/B\\n/;p"]).withStdin("a\u0000b");
+  add("z H x", ["-z", "-n", "N;H;x;p"]).withStdin("a\u0000b\u0000");
+  add("z G", ["-z", "-n", "N;G;p"]).withStdin("a\u0000b\u0000");
+  add("z x", ["-z", "-n", "N;x;p"]).withStdin("a\u0000b\u0000");
+
+  // in-place editing
+  add("i basic", ["-i", "s/a/A/", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i no match", ["-i", "s/z/Z/", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i backup", ["-i.bak", "s/a/A/", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f", "f.bak"]);
+  add("i backup star", ["-i*.bak", "s/a/A/", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f", "f.bak"]);
+  add("i backup star2", ["-ibak_*", "s/a/A/", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f", "bak_f"]);
+  add("i backup dash", ["-i-", "s/a/A/", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f", "f-"]);
+  add("i backup empty", ["-i", "s/a/A/", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i two files", ["-i", "s/^/X/", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\n").withFile("f2", "c\nd\n").checks(["f1", "f2"]);
+  add("i two files backup", ["-i.bak", "s/^/X/", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\n").withFile("f2", "c\nd\n").checks(["f1", "f2", "f1.bak", "f2.bak"]);
+  add("i q mid", ["-i", "2q", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i q5", ["-i", "2q5", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i Q", ["-i", "2Q", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i q first of two", ["-i", "1q", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\n").withFile("f2", "c\nd\n").checks(["f1", "f2"]);
+  add("i Q first of two", ["-i", "1Q", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\n").withFile("f2", "c\nd\n").checks(["f1", "f2"]);
+  add("i q5 first of two", ["-i", "1q5", "f1", "f2"]).withStdin("").withFile("f1", "a\nb\n").withFile("f2", "c\nd\n").checks(["f1", "f2"]);
+  add("i -n p", ["-i", "-n", "2p", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i -n no p", ["-i", "-n", "s/a/A/", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i -n equals", ["-i", "-n", "=", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i -n l", ["-i", "-n", "l", "f"]).withStdin("").withFile("f", "a\tb\n").checks(["f"]);
+  add("i -n F", ["-i", "-n", "F", "f"]).withStdin("").withFile("f", "a\nb\n").checks(["f"]);
+  add("i empty file", ["-i", "s/a/A/", "f"]).withStdin("").withFile("f", "").checks(["f"]);
+  add("i no newline", ["-i", "s/b/B/", "f"]).withStdin("").withFile("f", "abc").checks(["f"]);
+  add("i no newline a", ["-i", "a hi", "f"]).withStdin("").withFile("f", "abc").checks(["f"]);
+  add("i no newline q", ["-i", "q", "f"]).withStdin("").withFile("f", "abc").checks(["f"]);
+  add("i N eof", ["-i", "N", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i n eof", ["-i", "n", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i D", ["-i", "N;D", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i c", ["-i", "1,2c X", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i a", ["-i", "1a hi", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i i", ["-i", "1i hi", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i r", ["-i", "1r r", "f"]).withStdin("").withFile("f", "a\nb\nc\n").withFile("r", "R\n").checks(["f"]);
+  add("i r missing", ["-i", "1r nope", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i R", ["-i", "R r", "f"]).withStdin("").withFile("f", "a\nb\nc\n").withFile("r", "R1\nR2\n").checks(["f"]);
+  add("i R rewind", ["-i", "R r", "f1", "f2"]).withStdin("").withFile("f1", "a\n").withFile("f2", "b\n").withFile("r", "R1\nR2\n").checks(["f1", "f2"]);
+  add("i w", ["-i", "1w wout", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f", "wout"]);
+  add("i W", ["-i", "-n", "N;W wout", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f", "wout"]);
+  add("i s w", ["-i", "s/a/A/w sw", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f", "sw"]);
+  add("i missing", ["-i", "s/a/A/", "nope"]).withStdin("");
+  add("i missing + good", ["-i", "s/a/A/", "nope", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i good + missing", ["-i", "s/a/A/", "f", "nope"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i dir", ["-i", "s/a/A/", "sub"]).withStdin("").withDir("sub");
+  add("i dir + good", ["-i", "s/a/A/", "sub", "f"]).withStdin("").withDir("sub").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i dash", ["-i", "s/a/A/", "-"]).withStdin("a\n");
+  add("i no files", ["-i", "s/a/A/"]).withStdin("a\n");
+  add("i e multi", ["-i", "-e", "s/a/A/", "-e", "s/b/B/", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i f script", ["-i", "-f", "sc", "f"]).withStdin("").withFile("f", "a\nb\nc\n").withFile("sc", "s/a/A/\n").checks(["f"]);
+  add("i z p", ["-i", "-z", "-n", "p", "f"]).withStdin("").withFile("f", "a\u0000b\u0000").checks(["f"]);
+  add("i z q", ["-i", "-z", "1q", "f"]).withStdin("").withFile("f", "a\u0000b\u0000").checks(["f"]);
+  add("i z Q", ["-i", "-z", "1Q", "f"]).withStdin("").withFile("f", "a\u0000b\u0000").checks(["f"]);
+  add("i z N", ["-i", "-z", "N;s/\\x00/+/", "f"]).withStdin("").withFile("f", "a\u0000b\u0000").checks(["f"]);
+  add("i z a", ["-i", "-z", "a hi", "f"]).withStdin("").withFile("f", "a\u0000b\u0000").checks(["f"]);
+  add("i z i", ["-i", "-z", "i hi", "f"]).withStdin("").withFile("f", "a\u0000b\u0000").checks(["f"]);
+  add("i z c", ["-i", "-z", "c hi", "f"]).withStdin("").withFile("f", "a\u0000b\u0000").checks(["f"]);
+  add("i w compile error", ["-i", "w /nodir/x", "f"]).withStdin("").withFile("f", "a\nb\nc\n").checks(["f"]);
+  add("i symlink default", ["-i", "s/a/A/", "l"]).withStdin("").withFile("t", "a\n").withSymlink("l", "t").checks(["l", "t"]);
+  add("i symlink follow", ["--follow-symlinks", "-i", "s/a/A/", "l"]).withStdin("").withFile("t", "a\n").withSymlink("l", "t").checks(["l", "t"]);
+  return cs;
+}
+
+let failures = 0;
+let passed = 0;
+
+fn sliceOf(dir: string, f: string): string {
+  try {
+    return fs.readFile(dir + "/" + f);
+  } catch (e) {
+    return "<missing>";
+  }
+}
+
+fn stateOf(dir: string, names: string[]): string {
+  let s = "";
+  for (const f of names) {
+    s += f + "=" + sliceOf(dir, f) + "\u0001";
+  }
+  return s;
+}
+
+fn main(): number {
+  const base = fs.mkdtemp("/tmp/spoke-sed-");
+  const env: Record<string, string> = { LC_ALL: "C", LANG: "C", PATH: "/usr/bin:/bin" };
+  for (const c of cases()) {
+    const gnuDir = base + "/gnu";
+    const spokeDir = base + "/spoke";
+    try { fs.rm(gnuDir, { recursive: true, force: true }); } catch (e) { }
+    try { fs.rm(spokeDir, { recursive: true, force: true }); } catch (e) { }
+    fs.mkdir(gnuDir);
+    fs.mkdir(spokeDir);
+    for (const d of c.dirs) {
+      fs.mkdir(gnuDir + "/" + d);
+      fs.mkdir(spokeDir + "/" + d);
+    }
+    for (const f of c.fixtures) {
+      fs.writeFile(gnuDir + "/" + f.name, f.content);
+      fs.writeFile(spokeDir + "/" + f.name, f.content);
+    }
+    for (const l of c.links) {
+      fs.symlink(l.target, gnuDir + "/" + l.name);
+      fs.symlink(l.target, spokeDir + "/" + l.name);
+    }
+    fs.writeFile(gnuDir + "/in", c.stdin);
+    fs.writeFile(spokeDir + "/in", c.stdin);
+    const shArgs: string[] = ["-c", "exec /usr/bin/sed \"$@\" < in", "sh"];
+    for (const a of c.args) shArgs.push(a);
+    const gnu = os.spawnSync("/bin/sh", shArgs, { cwd: gnuDir, env: env, maxBuffer: 0 });
+    const gnuOut: string = gnu.stdout;
+    const gnuCode: number = gnu.status === null ? 99 : gnu.status;
+    os.chdir(spokeDir);
+    const ours = runSed(c.args, () => c.stdin, "sed");
+    os.chdir(base);
+    const gnuState = stateOf(gnuDir, c.checkFiles);
+    const spokeState = stateOf(spokeDir, c.checkFiles);
+    if (gnuOut === ours.out && gnuCode === ours.code && gnuState === spokeState) {
+      passed += 1;
+    } else {
+      failures += 1;
+      println("FAIL " + c.name);
+      println("  args: " + c.args.join(" "));
+      println("  gnu  (" + gnuCode + "): " + JSON.stringify(gnuOut.substring(0, 200)));
+      println("  spoke(" + ours.code + "): " + JSON.stringify(ours.out.substring(0, 200)));
+      println("  files same: " + String(gnuState === spokeState));
+      if (gnuState !== spokeState) {
+        println("  gnu files:   " + JSON.stringify(gnuState.substring(0, 200)));
+        println("  spoke files: " + JSON.stringify(spokeState.substring(0, 200)));
+      }
+      if (ours.err !== "") println("  spoke err: " + JSON.stringify(ours.err.substring(0, 160)));
+    }
+  }
+  fs.rm(base, { recursive: true, force: true });
+  println("compat-sed: " + passed + " passed, " + failures + " failed");
+  return failures === 0 ? 0 : 1;
+}
+
+process.exit(main());
