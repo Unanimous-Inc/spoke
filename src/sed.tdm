@@ -258,7 +258,7 @@ fn countGroups(expr: string): number {
 
 // sedPatternToRegex translates a sed BRE or ERE into the JS-style expression
 // the engine reads, resolving GNU's character escapes and POSIX classes.
-export fn sedPatternToRegex(raw: string, extended: boolean): string {
+export fn sedPatternToRegex(raw: string, extended: boolean, nullData: boolean): string {
   let out = "";
   let i = 0;
   while (i < raw.length) {
@@ -384,7 +384,7 @@ export fn sedPatternToRegex(raw: string, extended: boolean): string {
   return posixClasses(out);
 }
 
-export fn compileRegex(raw: string, extended: boolean, fold: boolean, multiline: boolean): RegexInfo {
+export fn compileRegex(raw: string, extended: boolean, fold: boolean, multiline: boolean, nullData: boolean): RegexInfo {
   const info = new RegexInfo();
   info.fold = fold;
   info.multiline = multiline;
@@ -393,13 +393,15 @@ export fn compileRegex(raw: string, extended: boolean, fold: boolean, multiline:
     info.empty = true;
     return info;
   }
-  const expr = sedPatternToRegex(raw, extended);
-  info.groups = countGroups(expr);
-  if (!hasRegexMeta(expr)) {
+  const exprRaw = sedPatternToRegex(raw, extended, nullData);
+  info.groups = countGroups(exprRaw);
+  if (!hasRegexMeta(exprRaw)) {
     info.literal = true;
-    info.lit = expr;
+    info.lit = exprRaw;
     return info;
   }
+  let expr = exprRaw;
+  if (nullData) expr = expr.replaceAll("\u0000", "\n");
   let flags = "g";
   if (fold) flags += "i";
   if (multiline) flags += "m";
@@ -673,16 +675,18 @@ class Parser {
   pos: number = 0;
   extended: boolean = false;
   sandbox: boolean = false;
+  nullData: boolean = false;
   cmds: Command[] = [];
   blocks: number[] = [];
   labels: string[] = [];
   labelPos: number[] = [];
   errCode: number = 1;
 
-  constructor(s: string, extended: boolean, sandbox: boolean) {
+  constructor(s: string, extended: boolean, sandbox: boolean, nullData: boolean) {
     this.s = s;
     this.extended = extended;
     this.sandbox = sandbox;
+    this.nullData = nullData;
   }
 
   peek(): string {
@@ -826,7 +830,7 @@ class Parser {
       else if (c === "M") { multiline = true; this.pos += 1; }
       else break;
     }
-    return compileRegex(raw, this.extended, fold, multiline);
+    return compileRegex(raw, this.extended, fold, multiline, this.nullData);
   }
 
   parseText(): TextResult {
@@ -968,7 +972,7 @@ class Parser {
       spec.emptyPattern = true;
       spec.repl = parseReplacement(replRaw, 0, false);
     } else {
-      const info = compileRegex(patRaw, this.extended, ignoreCase, multiline);
+      const info = compileRegex(patRaw, this.extended, ignoreCase, multiline, this.nullData);
       spec.info = info;
       spec.repl = parseReplacement(replRaw, info.groups, true);
     }
@@ -1132,8 +1136,8 @@ export class ParseResult {
   code: number = 0;
 }
 
-export fn parseScript(script: string, extended: boolean, sandbox: boolean): ParseResult {
-  const p = new Parser(script, extended, sandbox);
+export fn parseScript(script: string, extended: boolean, sandbox: boolean, nullData: boolean): ParseResult {
+  const p = new Parser(script, extended, sandbox, nullData);
   const r = new ParseResult();
   try {
     p.parseAll();
@@ -1355,7 +1359,7 @@ class Engine {
     const len = pat.length;
     if (!spec.global && spec.nth === 0) {
       if (info.literal) {
-        const idx = findLiteral(shadow, info.lit, 0, info.fold);
+        const idx = findLiteral(pat, info.lit, 0, info.fold);
         if (idx < 0) { res.text = pat; return res; }
         const mt = pat.substring(idx, idx + info.lit.length);
         res.text = pat.substring(0, idx) + this.expandReplacement(spec, [mt], mt) + pat.substring(idx + info.lit.length);
@@ -1382,7 +1386,7 @@ class Engine {
     if (info.literal) {
       const needleLen = info.lit.length;
       while (pos <= len) {
-        const idx = findLiteral(shadow, info.lit, pos, info.fold);
+        const idx = findLiteral(pat, info.lit, pos, info.fold);
         if (idx < 0) break;
         const ms = idx;
         const me = idx + needleLen;
@@ -1464,7 +1468,7 @@ class Engine {
     }
     const shadow = this.sep === "\u0000" ? pat.replaceAll("\u0000", "\n") : pat;
     if (use.literal) {
-      res.ok = findLiteral(shadow, use.lit, 0, use.fold) >= 0;
+      res.ok = findLiteral(pat, use.lit, 0, use.fold) >= 0;
       return res;
     }
     const re = use.re;
@@ -2019,12 +2023,22 @@ class Engine {
     const names: string[] = [];
     if (this.opts.files.length === 0) names.push("-");
     else for (const f of this.opts.files) names.push(f);
-    const all: Record[] = [];
-    for (const name of names) {
-      const recs = this.readInputFile(name, stdinOnce);
-      if (recs !== null) for (const r of recs) all.push(r);
+    if (this.opts.separate) {
+      for (const name of names) {
+        if (this.quit) break;
+        const recs = this.readInputFile(name, stdinOnce);
+        if (recs === null) continue;
+        this.resetFileState();
+        this.runRecords(recs, true);
+      }
+    } else {
+      const all: Record[] = [];
+      for (const name of names) {
+        const recs = this.readInputFile(name, stdinOnce);
+        if (recs !== null) for (const r of recs) all.push(r);
+      }
+      if (!this.quit) this.runRecords(all, false);
     }
-    if (!this.quit) this.runRecords(all, false);
     res.out = this.sink.text();
     res.err = this.err;
     res.code = this.exitStatus;
@@ -2087,7 +2101,7 @@ export fn runSed(argv: string[], read: () => string, prog: string): Result {
     res.code = 4;
     return res;
   }
-  const parsed = parseScript(script, o.extended, o.sandbox);
+  const parsed = parseScript(script, o.extended, o.sandbox, o.nullData);
   if (parsed.err !== "") {
     res.err = prog + ": " + parsed.err + "\n";
     res.code = parsed.code;
