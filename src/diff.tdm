@@ -292,3 +292,637 @@ fn isHardLocale(): boolean {
   return true;
 }
 
+class LongOpt {
+  name: string = "";
+  arg: string = "none";
+  constructor(name: string, arg: string) {
+    this.name = name;
+    this.arg = arg;
+  }
+}
+
+fn longOpts(): LongOpt[] {
+  const l: LongOpt[] = [];
+  l.push(new LongOpt("binary", "none"));
+  l.push(new LongOpt("brief", "none"));
+  l.push(new LongOpt("changed-group-format", "required"));
+  l.push(new LongOpt("color", "optional"));
+  l.push(new LongOpt("context", "optional"));
+  l.push(new LongOpt("ed", "none"));
+  l.push(new LongOpt("exclude", "required"));
+  l.push(new LongOpt("exclude-from", "required"));
+  l.push(new LongOpt("expand-tabs", "none"));
+  l.push(new LongOpt("forward-ed", "none"));
+  l.push(new LongOpt("from-file", "required"));
+  l.push(new LongOpt("help", "none"));
+  l.push(new LongOpt("horizon-lines", "required"));
+  l.push(new LongOpt("ifdef", "required"));
+  l.push(new LongOpt("ignore-all-space", "none"));
+  l.push(new LongOpt("ignore-blank-lines", "none"));
+  l.push(new LongOpt("ignore-case", "none"));
+  l.push(new LongOpt("ignore-file-name-case", "none"));
+  l.push(new LongOpt("ignore-matching-lines", "required"));
+  l.push(new LongOpt("ignore-space-change", "none"));
+  l.push(new LongOpt("ignore-tab-expansion", "none"));
+  l.push(new LongOpt("ignore-trailing-space", "none"));
+  l.push(new LongOpt("inhibit-hunk-merge", "none"));
+  l.push(new LongOpt("initial-tab", "none"));
+  l.push(new LongOpt("label", "required"));
+  l.push(new LongOpt("left-column", "none"));
+  l.push(new LongOpt("line-format", "required"));
+  l.push(new LongOpt("minimal", "none"));
+  l.push(new LongOpt("new-file", "none"));
+  l.push(new LongOpt("new-group-format", "required"));
+  l.push(new LongOpt("new-line-format", "required"));
+  l.push(new LongOpt("no-dereference", "none"));
+  l.push(new LongOpt("no-ignore-file-name-case", "none"));
+  l.push(new LongOpt("normal", "none"));
+  l.push(new LongOpt("old-group-format", "required"));
+  l.push(new LongOpt("old-line-format", "required"));
+  l.push(new LongOpt("paginate", "none"));
+  l.push(new LongOpt("palette", "required"));
+  l.push(new LongOpt("rcs", "none"));
+  l.push(new LongOpt("recursive", "none"));
+  l.push(new LongOpt("report-identical-files", "none"));
+  l.push(new LongOpt("sdiff-merge-assist", "none"));
+  l.push(new LongOpt("show-c-function", "none"));
+  l.push(new LongOpt("show-function-line", "required"));
+  l.push(new LongOpt("side-by-side", "none"));
+  l.push(new LongOpt("speed-large-files", "none"));
+  l.push(new LongOpt("starting-file", "required"));
+  l.push(new LongOpt("strip-trailing-cr", "none"));
+  l.push(new LongOpt("suppress-blank-empty", "none"));
+  l.push(new LongOpt("suppress-common-lines", "none"));
+  l.push(new LongOpt("tabsize", "required"));
+  l.push(new LongOpt("text", "none"));
+  l.push(new LongOpt("to-file", "required"));
+  l.push(new LongOpt("unchanged-group-format", "required"));
+  l.push(new LongOpt("unchanged-line-format", "required"));
+  l.push(new LongOpt("unidirectional-new-file", "none"));
+  l.push(new LongOpt("unified", "optional"));
+  l.push(new LongOpt("version", "none"));
+  l.push(new LongOpt("width", "required"));
+  l.push(new LongOpt("-no-directory", "none"));
+  l.push(new LongOpt("-presume-output-tty", "none"));
+  return l;
+}
+
+fn parseNumArg(s: string, what: string): number {
+  if (s.length === 0) fail("invalid " + what + " '" + s + "'");
+  let i = 0;
+  let neg = false;
+  if (s.substring(0, 1) === "-") {
+    neg = true;
+    i = 1;
+  } else if (s.substring(0, 1) === "+") {
+    i = 1;
+  }
+  if (i >= s.length) fail("invalid " + what + " '" + s + "'");
+  let v = 0;
+  while (i < s.length) {
+    const c = s.substring(i, i + 1);
+    if (!isDigitChar(c)) fail("invalid " + what + " '" + s + "'");
+    v = v * 10 + (s.charCodeAt(i) - 48);
+    i += 1;
+  }
+  return neg ? -v : v;
+}
+
+fn specifyStyle(o: Opts, style: string): void {
+  if (o.style !== style) {
+    if (o.style !== "") fail("conflicting output style options");
+    o.style = style;
+  }
+}
+
+fn specifyValue(cur: string, has: boolean, value: string, option: string): string {
+  if (has && cur !== value) fail("conflicting " + option + " option value " + quoteLocale(value));
+  return value;
+}
+
+fn regexErrorText(msg: string, pat: string): string {
+  if (msg.indexOf("unmatched [") >= 0) {
+    if (pat.substring(pat.length - 1, pat.length) === "[") return "Invalid regular expression";
+    return "Unmatched [, [^, [:, [., or [=";
+  }
+  if (msg.indexOf("invalid regular expression") >= 0) return "Invalid regular expression";
+  if (msg.indexOf("trailing backslash") >= 0) return "Trailing backslash";
+  if (msg.indexOf("back-reference") >= 0) return "Invalid back reference";
+  if (msg.indexOf("Unmatched ( or") >= 0) return "Unmatched ( or \\(";
+  if (msg.indexOf("Unmatched ) or") >= 0) return "Unmatched ) or \\)";
+  if (msg.indexOf("Unmatched \\{") >= 0) return "Unmatched \\{";
+  if (msg.indexOf("Invalid content of") >= 0) return "Invalid content of \\{\\}";
+  if (msg.indexOf("invalid character class name") >= 0) return "Invalid character class name";
+  if (msg.indexOf("Range out of order") >= 0) return "Invalid range end";
+  if (msg.indexOf("range out of order") >= 0) return "Invalid range end";
+  if (msg.indexOf("Invalid range end") >= 0) return "Invalid range end";
+  return "Invalid regular expression";
+}
+
+fn compileRegexps(pats: string[]): Matcher {
+  for (const p of pats) {
+    try {
+      buildMatcher([p], false, false, false);
+    } catch (e) {
+      throw new DErr(shellQuote(p) + ": " + regexErrorText(e.message, p), 3);
+    }
+  }
+  return buildMatcher(pats, false, false, false);
+}
+
+fn addFunctionRegexp(o: Opts, pat: string): void {
+  o.functionRegexps.push(pat);
+}
+
+fn addIgnoreRegexp(o: Opts, pat: string): void {
+  o.ignoreRegexps.push(pat);
+}
+
+fn applyIfdef(o: Opts, name: string): void {
+  specifyStyle(o, "ifdef");
+  o.ifdefName = name;
+  const unch = "%=";
+  const oldf = "#ifndef " + name + "\n%<#endif /* ! " + name + " */\n";
+  const newf = "#ifdef " + name + "\n%>#endif /* " + name + " */\n";
+  const chgf = "#ifndef " + name + "\n%<#else /* " + name + " */\n%>#endif /* " + name + " */\n";
+  o.groupFormat[0] = specifyValue(o.groupFormat[0], o.groupHas[0], unch, "-D");
+  o.groupHas[0] = true;
+  o.groupFormat[1] = specifyValue(o.groupFormat[1], o.groupHas[1], oldf, "-D");
+  o.groupHas[1] = true;
+  o.groupFormat[2] = specifyValue(o.groupFormat[2], o.groupHas[2], newf, "-D");
+  o.groupHas[2] = true;
+  o.groupFormat[3] = specifyValue(o.groupFormat[3], o.groupHas[3], chgf, "-D");
+  o.groupHas[3] = true;
+}
+
+fn applyLong(o: Opts, name: string, val: string, hasVal: boolean): void {
+  if (name === "binary") { o.binary = true; return; }
+  if (name === "brief") { o.brief = true; return; }
+  if (name === "changed-group-format") { specifyStyle(o, "ifdef"); o.groupFormat[3] = specifyValue(o.groupFormat[3], o.groupHas[3], val, "--changed-group-format"); o.groupHas[3] = true; return; }
+  if (name === "color") {
+    if (!hasVal || val === "auto") o.colorStyle = "auto";
+    else if (val === "always") o.colorStyle = "always";
+    else if (val === "never") o.colorStyle = "never";
+    else fail("invalid color '" + val + "'");
+    return;
+  }
+  if (name === "context" || name === "unified") {
+    let numval = 3;
+    if (hasVal) {
+      numval = parseNumArg(val, "context length");
+      if (numval < 0) fail("invalid context length '" + val + "'");
+    }
+    specifyStyle(o, name === "unified" ? "unified" : "context");
+    if (o.context < numval) o.context = numval;
+    o.explicitContext = true;
+    return;
+  }
+  if (name === "ed") { specifyStyle(o, "ed"); return; }
+  if (name === "exclude") { o.excludes.push(val); return; }
+  if (name === "exclude-from") {
+    let text = "";
+    try {
+      text = fs.readFile(val);
+    } catch (e) {
+      throw new DErr(val + ": No such file or directory", 3);
+    }
+    for (const line of text.split("\n")) {
+      if (line.length > 0) o.excludes.push(line);
+    }
+    return;
+  }
+  if (name === "expand-tabs") { o.expandTabs = true; return; }
+  if (name === "forward-ed") { specifyStyle(o, "forward-ed"); return; }
+  if (name === "from-file") { o.fromFile = specifyValue(o.fromFile, o.hasFromFile, val, "--from-file"); o.hasFromFile = true; return; }
+  if (name === "help") { o.help = true; return; }
+  if (name === "horizon-lines") {
+    const numval = parseNumArg(val, "horizon length");
+    if (numval < 0) fail("invalid horizon length '" + val + "'");
+    if (o.horizonLines < numval) o.horizonLines = numval;
+    return;
+  }
+  if (name === "ifdef") { applyIfdef(o, val); return; }
+  if (name === "ignore-all-space") { o.ignoreWhiteSpace = 5; return; }
+  if (name === "ignore-blank-lines") { o.ignoreBlankLines = true; return; }
+  if (name === "ignore-case") { o.ignoreCase = true; return; }
+  if (name === "ignore-file-name-case") { o.ignoreFileNameCase = true; return; }
+  if (name === "ignore-matching-lines") { addIgnoreRegexp(o, val); return; }
+  if (name === "ignore-space-change") { if (o.ignoreWhiteSpace < 4) o.ignoreWhiteSpace = 4; return; }
+  if (name === "ignore-tab-expansion") { if (o.ignoreWhiteSpace < 4) o.ignoreWhiteSpace = o.ignoreWhiteSpace | 1; return; }
+  if (name === "ignore-trailing-space") { if (o.ignoreWhiteSpace < 4) o.ignoreWhiteSpace = o.ignoreWhiteSpace | 2; return; }
+  if (name === "inhibit-hunk-merge") { return; }
+  if (name === "initial-tab") { o.initialTab = true; return; }
+  if (name === "label") {
+    if (o.labels.length >= 2) fatal("too many file label options");
+    o.labels.push(val);
+    return;
+  }
+  if (name === "left-column") { o.leftColumn = true; return; }
+  if (name === "line-format") { specifyStyle(o, "ifdef"); o.lineFormat[0] = specifyValue(o.lineFormat[0], o.lineHas[0], val, "--line-format"); o.lineHas[0] = true; o.lineFormat[1] = specifyValue(o.lineFormat[1], o.lineHas[1], val, "--line-format"); o.lineHas[1] = true; o.lineFormat[2] = specifyValue(o.lineFormat[2], o.lineHas[2], val, "--line-format"); o.lineHas[2] = true; return; }
+  if (name === "minimal") { o.minimal = true; return; }
+  if (name === "new-file") { o.newFile = true; return; }
+  if (name === "new-group-format") { specifyStyle(o, "ifdef"); o.groupFormat[2] = specifyValue(o.groupFormat[2], o.groupHas[2], val, "--new-group-format"); o.groupHas[2] = true; return; }
+  if (name === "new-line-format") { specifyStyle(o, "ifdef"); o.lineFormat[2] = specifyValue(o.lineFormat[2], o.lineHas[2], val, "--new-line-format"); o.lineHas[2] = true; return; }
+  if (name === "no-dereference") { o.noDereference = true; return; }
+  if (name === "no-ignore-file-name-case") { o.ignoreFileNameCase = false; return; }
+  if (name === "normal") { specifyStyle(o, "normal"); return; }
+  if (name === "old-group-format") { specifyStyle(o, "ifdef"); o.groupFormat[1] = specifyValue(o.groupFormat[1], o.groupHas[1], val, "--old-group-format"); o.groupHas[1] = true; return; }
+  if (name === "old-line-format") { specifyStyle(o, "ifdef"); o.lineFormat[1] = specifyValue(o.lineFormat[1], o.lineHas[1], val, "--old-line-format"); o.lineHas[1] = true; return; }
+  if (name === "paginate") { o.paginate = true; return; }
+  if (name === "palette") { o.palette = val; return; }
+  if (name === "rcs") { specifyStyle(o, "rcs"); return; }
+  if (name === "recursive") { o.recursive = true; return; }
+  if (name === "report-identical-files") { o.reportIdentical = true; return; }
+  if (name === "sdiff-merge-assist") { specifyStyle(o, "sdiff"); o.sdiffMergeAssist = true; return; }
+  if (name === "show-c-function") { o.showCFunction = true; addFunctionRegexp(o, "^[[:alpha:]$_]"); return; }
+  if (name === "show-function-line") { addFunctionRegexp(o, val); return; }
+  if (name === "side-by-side") { specifyStyle(o, "sdiff"); return; }
+  if (name === "speed-large-files") { o.speedLargeFiles = true; return; }
+  if (name === "starting-file") { o.startingFile = specifyValue(o.startingFile, o.hasStartingFile, val, "-S"); o.hasStartingFile = true; return; }
+  if (name === "strip-trailing-cr") { o.stripTrailingCr = true; return; }
+  if (name === "suppress-blank-empty") { o.suppressBlankEmpty = true; return; }
+  if (name === "suppress-common-lines") { o.suppressCommonLines = true; return; }
+  if (name === "tabsize") {
+    const numval = parseNumArg(val, "tabsize");
+    if (numval <= 0) fail("invalid tabsize '" + val + "'");
+    if (o.tabsize !== numval) {
+      if (o.tabsize !== 0) fatal("conflicting tabsize options");
+      o.tabsize = numval;
+    }
+    return;
+  }
+  if (name === "text") { o.text = true; return; }
+  if (name === "to-file") { o.toFile = specifyValue(o.toFile, o.hasToFile, val, "--to-file"); o.hasToFile = true; return; }
+  if (name === "unchanged-group-format") { specifyStyle(o, "ifdef"); o.groupFormat[0] = specifyValue(o.groupFormat[0], o.groupHas[0], val, "--unchanged-group-format"); o.groupHas[0] = true; return; }
+  if (name === "unchanged-line-format") { specifyStyle(o, "ifdef"); o.lineFormat[0] = specifyValue(o.lineFormat[0], o.lineHas[0], val, "--unchanged-line-format"); o.lineHas[0] = true; return; }
+  if (name === "unidirectional-new-file") { o.unidirectionalNewFile = true; return; }
+  if (name === "version") { o.version = true; return; }
+  if (name === "width") {
+    const numval = parseNumArg(val, "width");
+    if (numval <= 0) fail("invalid width '" + val + "'");
+    if (o.width !== numval) {
+      if (o.width !== 0) fatal("conflicting width options");
+      o.width = numval;
+    }
+    return;
+  }
+  if (name === "-no-directory") { o.noDirectory = true; return; }
+  if (name === "-presume-output-tty") { o.presumeOutputTty = true; return; }
+  fail("unrecognized option '--" + name + "'");
+}
+
+fn applyShort(o: Opts, c: string, val: string, hasVal: boolean): void {
+  if (c >= "0" && c <= "9") {
+    if (o.prevDigit) {
+      o.ocontext = o.ocontext * 10 + (c.charCodeAt(0) - 48);
+    } else {
+      o.ocontext = c.charCodeAt(0) - 48;
+    }
+    o.prevDigit = true;
+    return;
+  }
+  o.prevDigit = false;
+  if (c === "a") { o.text = true; return; }
+  if (c === "b") { if (o.ignoreWhiteSpace < 4) o.ignoreWhiteSpace = 4; return; }
+  if (c === "Z") { if (o.ignoreWhiteSpace < 4) o.ignoreWhiteSpace = o.ignoreWhiteSpace | 2; return; }
+  if (c === "B") { o.ignoreBlankLines = true; return; }
+  if (c === "C" || c === "U") {
+    let numval = 3;
+    if (hasVal) {
+      numval = parseNumArg(val, "context length");
+      if (numval < 0) fail("invalid context length '" + val + "'");
+    }
+    specifyStyle(o, c === "U" ? "unified" : "context");
+    if (o.context < numval) o.context = numval;
+    o.explicitContext = true;
+    return;
+  }
+  if (c === "c") { specifyStyle(o, "context"); if (o.context < 3) o.context = 3; return; }
+  if (c === "d") { o.minimal = true; return; }
+  if (c === "D") { applyIfdef(o, val); return; }
+  if (c === "e") { specifyStyle(o, "ed"); return; }
+  if (c === "E") { if (o.ignoreWhiteSpace < 4) o.ignoreWhiteSpace = o.ignoreWhiteSpace | 1; return; }
+  if (c === "f") { specifyStyle(o, "forward-ed"); return; }
+  if (c === "F") { addFunctionRegexp(o, val); return; }
+  if (c === "h") { return; }
+  if (c === "H") { o.speedLargeFiles = true; return; }
+  if (c === "i") { o.ignoreCase = true; return; }
+  if (c === "I") { addIgnoreRegexp(o, val); return; }
+  if (c === "l") { o.paginate = true; return; }
+  if (c === "L") {
+    if (o.labels.length >= 2) fatal("too many file label options");
+    o.labels.push(val);
+    return;
+  }
+  if (c === "n") { specifyStyle(o, "rcs"); return; }
+  if (c === "N") { o.newFile = true; return; }
+  if (c === "p") { o.showCFunction = true; addFunctionRegexp(o, "^[[:alpha:]$_]"); return; }
+  if (c === "P") { o.unidirectionalNewFile = true; return; }
+  if (c === "q") { o.brief = true; return; }
+  if (c === "r") { o.recursive = true; return; }
+  if (c === "s") { o.reportIdentical = true; return; }
+  if (c === "S") { o.startingFile = specifyValue(o.startingFile, o.hasStartingFile, val, "-S"); o.hasStartingFile = true; return; }
+  if (c === "t") { o.expandTabs = true; return; }
+  if (c === "T") { o.initialTab = true; return; }
+  if (c === "u") { specifyStyle(o, "unified"); if (o.context < 3) o.context = 3; return; }
+  if (c === "v") { o.version = true; return; }
+  if (c === "w") { o.ignoreWhiteSpace = 5; return; }
+  if (c === "x") { o.excludes.push(val); return; }
+  if (c === "X") {
+    let text = "";
+    try {
+      text = fs.readFile(val);
+    } catch (e) {
+      throw new DErr(val + ": No such file or directory", 3);
+    }
+    for (const line of text.split("\n")) {
+      if (line.length > 0) o.excludes.push(line);
+    }
+    return;
+  }
+  if (c === "y") { specifyStyle(o, "sdiff"); return; }
+  if (c === "W") {
+    const numval = parseNumArg(val, "width");
+    if (numval <= 0) fail("invalid width '" + val + "'");
+    if (o.width !== numval) {
+      if (o.width !== 0) fatal("conflicting width options");
+      o.width = numval;
+    }
+    return;
+  }
+  fail("invalid option -- '" + c + "'");
+}
+
+class Parsed {
+  opts: Opts = new Opts();
+  operands: string[] = [];
+}
+
+fn parseArgs(argv: string[]): Parsed {
+  const p = new Parsed();
+  const o = p.opts;
+  const longs = longOpts();
+  const shortWithArg = "CDFILSUWxX";
+  const shortNoArg = "0123456789abBcdeEfFhHilnNpPqrsStTuvwWyZ";
+  const optArgs: string[] = [];
+  let i = 0;
+  let endOpts = false;
+  while (i < argv.length) {
+    const a = argv[i];
+    if (endOpts) {
+      p.operands.push(a);
+      i += 1;
+      continue;
+    }
+    if (a === "--") {
+      endOpts = true;
+      optArgs.push(a);
+      i += 1;
+      continue;
+    }
+    if (a.length >= 2 && a.substring(0, 2) === "--") {
+      let body = a.substring(2);
+      let val = "";
+      let hasVal = false;
+      const eq = body.indexOf("=");
+      if (eq >= 0) {
+        val = body.substring(eq + 1);
+        hasVal = true;
+        body = body.substring(0, eq);
+      }
+      let match: LongOpt | null = null;
+      let count = 0;
+      let ambiguous = "";
+      for (const lo of longs) {
+        if (lo.name === body) {
+          match = lo;
+          count = 1;
+          ambiguous = "";
+          break;
+        }
+        if (lo.name.startsWith(body)) {
+          count += 1;
+          if (count === 1) match = lo;
+          ambiguous += " '--" + lo.name + "'";
+        }
+      }
+      if (count === 0) fail("unrecognized option '--" + body + "'");
+      if (count > 1) fail("option '--" + body + "' is ambiguous; possibilities:" + ambiguous);
+      const lo = match as LongOpt;
+      if (lo.arg === "required") {
+        if (!hasVal) {
+          if (i + 1 >= argv.length) fail("option '--" + lo.name + "' requires an argument");
+          i += 1;
+          val = argv[i];
+          hasVal = true;
+        }
+      } else if (lo.arg === "none") {
+        if (hasVal) fail("option '--" + lo.name + "' doesn't allow an argument");
+      }
+      optArgs.push(a);
+      if (lo.arg === "required" && !a.includes("=")) optArgs.push(val);
+      applyLong(o, lo.name, val, hasVal);
+      i += 1;
+      continue;
+    }
+    if (a.length >= 2 && a.substring(0, 1) === "-") {
+      optArgs.push(a);
+      let j = 1;
+      while (j < a.length) {
+        const c = a.substring(j, j + 1);
+        if (shortWithArg.indexOf(c) >= 0) {
+          let val = "";
+          if (j + 1 < a.length) {
+            val = a.substring(j + 1);
+          } else {
+            if (i + 1 >= argv.length) fail("option requires an argument -- '" + c + "'");
+            i += 1;
+            val = argv[i];
+            optArgs.push(val);
+          }
+          j = a.length;
+          applyShort(o, c, val, true);
+          continue;
+        }
+        if (shortNoArg.indexOf(c) >= 0) {
+          applyShort(o, c, "", false);
+          j += 1;
+          continue;
+        }
+        fail("invalid option -- '" + c + "'");
+      }
+      i += 1;
+      continue;
+    }
+    p.operands.push(a);
+    i += 1;
+  }
+  // switch_string: shell-quoted option arguments joined with spaces, leading space
+  let sw = "";
+  for (const oa of optArgs) sw += " " + shellQuote(oa);
+  o.switchString = sw;
+  return p;
+}
+
+fn finalizeOpts(o: Opts): void {
+  if (o.colorStyle === "auto") {
+    const t = process.env["TERM"] || "";
+    if (t === "dumb") o.colorStyle = "never";
+  }
+  o.lc = String.fromCharCode(27) + "[";
+  const colorOn = o.colorStyle === "always" || (o.colorStyle === "auto" && (o.presumeOutputTty || stdoutIsTty()));
+  if (colorOn && o.palette !== "") parsePaletteInto(o, o.palette);
+  if (o.style === "") {
+    if (o.showCFunction) {
+      specifyStyle(o, "context");
+      if (o.ocontext < 0) o.context = 3;
+    } else {
+      specifyStyle(o, "normal");
+    }
+  }
+  if (o.style !== "context" || isHardLocale()) {
+    o.timeFormat = "iso";
+  } else {
+    o.timeFormat = "posix";
+  }
+  if (o.ocontext >= 0 && (o.style === "context" || o.style === "unified")) {
+    if (o.context < o.ocontext || (o.ocontext < o.context && !o.explicitContext)) {
+      o.context = o.ocontext;
+    }
+  }
+  if (o.tabsize === 0) o.tabsize = 8;
+  if (o.width === 0) o.width = 130;
+  {
+    const t = o.expandTabs ? 1 : o.tabsize;
+    const w = o.width;
+    const tPlusG = t + 3;
+    const unaligned = Math.floor(w / 2) + Math.floor(tPlusG / 2) + (w & tPlusG & 1);
+    const off = unaligned - (unaligned % t);
+    const hw = Math.min(off - 3, w - off);
+    o.halfWidth = Math.max(0, hw);
+    o.column2Offset = o.halfWidth > 0 ? off : w;
+  }
+  if (o.horizonLines < o.context) o.horizonLines = o.context;
+  if (o.style === "ifdef") {
+    for (let k = 0; k < 3; k++) {
+      if (!o.lineHas[k]) o.lineFormat[k] = "%l\n";
+    }
+    if (!o.groupHas[1]) o.groupFormat[1] = o.groupHas[3] ? o.groupFormat[3] : "%<";
+    if (!o.groupHas[2]) o.groupFormat[2] = o.groupHas[3] ? o.groupFormat[3] : "%>";
+    if (!o.groupHas[0]) o.groupFormat[0] = "%=";
+    if (!o.groupHas[3]) o.groupFormat[3] = o.groupFormat[1] + o.groupFormat[2];
+  }
+  if (o.style === "ifdef") {
+    o.noDiffMeansNoOutput = (o.groupFormat[0] === "" || (o.groupFormat[0] === "%=" && o.lineFormat[0] === ""));
+  } else {
+    o.noDiffMeansNoOutput = o.style !== "sdiff" || o.suppressCommonLines;
+  }
+  o.filesCanBeTreatedAsBinary = o.brief && o.binary && !(o.ignoreBlankLines || o.ignoreCase || o.stripTrailingCr || o.ignoreRegexps.length > 0 || o.ignoreWhiteSpace !== 0);
+  if (o.ignoreRegexps.length > 0) o.ignoreMatcher = compileRegexps(o.ignoreRegexps);
+  if (o.functionRegexps.length > 0) o.functionMatcher = compileRegexps(o.functionRegexps);
+  o.robust = o.style !== "ed" && o.style !== "forward-ed";
+}
+
+fn usageText(): string {
+  return "Usage: diff [OPTION]... FILES\n" +
+    "Compare FILES line by line.\n" +
+    "\n" +
+    "Mandatory arguments to long options are mandatory for short options too.\n" +
+    "      --normal                  output a normal diff (the default)\n" +
+    "  -q, --brief                   report only when files differ\n" +
+    "  -s, --report-identical-files  report when two files are the same\n" +
+    "  -c, -C NUM, --context[=NUM]   output NUM (default 3) lines of copied context\n" +
+    "  -u, -U NUM, --unified[=NUM]   output NUM (default 3) lines of unified context\n" +
+    "  -e, --ed                      output an ed script\n" +
+    "  -n, --rcs                     output an RCS format diff\n" +
+    "  -y, --side-by-side            output in two columns\n" +
+    "  -W, --width=NUM               output at most NUM (default 130) print columns\n" +
+    "      --left-column             output only the left column of common lines\n" +
+    "      --suppress-common-lines   do not output common lines\n" +
+    "\n" +
+    "  -p, --show-c-function         show which C function each change is in\n" +
+    "  -F, --show-function-line=RE   show the most recent line matching RE\n" +
+    "      --label LABEL             use LABEL instead of file name and timestamp\n" +
+    "                                  (can be repeated)\n" +
+    "\n" +
+    "  -t, --expand-tabs             expand tabs to spaces in output\n" +
+    "  -T, --initial-tab             make tabs line up by prepending a tab\n" +
+    "      --tabsize=NUM             tab stops every NUM (default 8) print columns\n" +
+    "      --suppress-blank-empty    suppress space or tab before empty output lines\n" +
+    "  -l, --paginate                pass output through 'pr' to paginate it\n" +
+    "\n" +
+    "  -r, --recursive                 recursively compare any subdirectories found\n" +
+    "      --no-dereference            don't follow symbolic links\n" +
+    "  -N, --new-file                  treat absent files as empty\n" +
+    "      --unidirectional-new-file   treat absent first files as empty\n" +
+    "      --ignore-file-name-case     ignore case when comparing file names\n" +
+    "      --no-ignore-file-name-case  consider case when comparing file names\n" +
+    "  -x, --exclude=PAT               exclude files that match PAT\n" +
+    "  -X, --exclude-from=FILE         exclude files that match any pattern in FILE\n" +
+    "  -S, --starting-file=FILE        start with FILE when comparing directories\n" +
+    "      --from-file=FILE1           compare FILE1 to all operands;\n" +
+    "                                    FILE1 can be a directory\n" +
+    "      --to-file=FILE2             compare all operands to FILE2;\n" +
+    "                                    FILE2 can be a directory\n" +
+    "\n" +
+    "  -i, --ignore-case               ignore case differences in file contents\n" +
+    "  -E, --ignore-tab-expansion      ignore changes due to tab expansion\n" +
+    "  -Z, --ignore-trailing-space     ignore white space at line end\n" +
+    "  -b, --ignore-space-change       ignore changes in the amount of white space\n" +
+    "  -w, --ignore-all-space          ignore all white space\n" +
+    "  -B, --ignore-blank-lines        ignore changes where lines are all blank\n" +
+    "  -I, --ignore-matching-lines=RE  ignore changes where all lines match RE\n" +
+    "\n" +
+    "  -a, --text                      treat all files as text\n" +
+    "      --strip-trailing-cr         strip trailing carriage return on input\n" +
+    "\n" +
+    "  -D, --ifdef=NAME                output merged file with '#ifdef NAME' diffs\n" +
+    "      --GTYPE-group-format=GFMT   format GTYPE input groups with GFMT\n" +
+    "      --line-format=LFMT          format all input lines with LFMT\n" +
+    "      --LTYPE-line-format=LFMT    format LTYPE input lines with LFMT\n" +
+    "  These format options provide fine-grained control over the output\n" +
+    "    of diff, generalizing -D/--ifdef.\n" +
+    "  LTYPE is 'old', 'new', or 'unchanged'.  GTYPE is LTYPE or 'changed'.\n" +
+    "  GFMT (only) may contain:\n" +
+    "    %<  lines from FILE1\n" +
+    "    %>  lines from FILE2\n" +
+    "    %=  lines common to FILE1 and FILE2\n" +
+    "    %[-][WIDTH][.[PREC]]{doxX}LETTER  printf-style spec for LETTER\n" +
+    "      LETTERs are as follows for new group, lower case for old group:\n" +
+    "        F  first line number\n" +
+    "        L  last line number\n" +
+    "        N  number of lines = L-F+1\n" +
+    "        E  F-1\n" +
+    "        M  L+1\n" +
+    "    %(A=B?T:E)  if A equals B then T else E\n" +
+    "  LFMT (only) may contain:\n" +
+    "    %L  contents of line\n" +
+    "    %l  contents of line, excluding any trailing newline\n" +
+    "    %[-][WIDTH][.[PREC]]{doxX}n  printf-style spec for input line number\n" +
+    "  Both GFMT and LFMT may contain:\n" +
+    "    %%  %\n" +
+    "    %c'C'  the single character C\n" +
+    "    %c'\\OOO'  the character with octal code OOO\n" +
+    "    C    the character C (other characters represent themselves)\n" +
+    "\n" +
+    "  -d, --minimal            try hard to find a smaller set of changes\n" +
+    "      --horizon-lines=NUM  keep NUM lines of the common prefix and suffix\n" +
+    "      --speed-large-files  assume large files and many scattered small changes\n" +
+    "      --color[=WHEN]       color output; WHEN is 'never', 'always', or 'auto';\n" +
+    "                           plain --color means --color='auto'\n" +
+    "      --palette=PALETTE    the colors to use when --color is active; PALETTE is\n" +
+    "                           a colon-separated list of terminfo capabilities\n" +
+    "\n" +
+    "      --help               display this help and exit\n" +
+    "  -v, --version            output version information and exit\n" +
+    "\n" +
+    "FILES are 'FILE1 FILE2' or 'DIR1 DIR2' or 'DIR FILE' or 'FILE DIR'.\n" +
+    "If --from-file or --to-file is given, there are no restrictions on FILE(s).\n" +
+    "If a FILE is '-', read standard input.\n" +
+    "Exit status is 0 if inputs are the same, 1 if different, 2 if trouble.\n" +
+    "\n" +
+    "Report bugs to: bug-diffutils@gnu.org\n" +
+    "GNU diffutils home page: <https://www.gnu.org/software/diffutils/>\n" +
+    "General help using GNU software: <https://www.gnu.org/gethelp/>\n";
+}
+
