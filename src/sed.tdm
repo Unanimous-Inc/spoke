@@ -2242,15 +2242,13 @@ class Engine {
       let missing = false;
       for (const name of names) {
         const content = this.readInputFile(name, stdinOnce);
-        if (content === null) continue;
-        const piece = content.replaceAll(fast[0], safeRepl);
-        if (piece.length === 0) continue;
+        if (content === null || content.length === 0) continue;
         if (missing) {
           out += this.sep;
           missing = false;
         }
-        out += piece;
-        missing = piece.substring(piece.length - this.sep.length) !== this.sep;
+        out += content.replaceAll(fast[0], safeRepl);
+        missing = content.substring(content.length - this.sep.length) !== this.sep;
       }
       res.out = out;
       res.err = this.err;

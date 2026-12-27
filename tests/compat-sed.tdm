@@ -519,6 +519,9 @@ fn cases(): Case[] {
   add("s g regex dot", ["s/a./X/g"]).withStdin("ab ac\n");
   add("s g fold", ["s/a/A/gI"]).withStdin("aA\n");
   add("s g empty repl", ["s/a//g"]).withStdin("aba\n");
+  add("s g empty result", ["s/a//g"]).withStdin("a");
+  add("s g empty result multi", ["s/a//g", "f1", "f2"]).withStdin("").withFile("f1", "a").withFile("f2", "b\n");
+  add("s g empty result -s", ["-s", "s/a//g", "f1", "f2"]).withStdin("").withFile("f1", "a").withFile("f2", "b\n");
   add("s unterminated", ["s/a/b"]).withStdin("a\n");
   add("s unterminated2", ["s/a"]).withStdin("a\n");
   add("s unterminated3", ["s"]).withStdin("a\n");
