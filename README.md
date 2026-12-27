@@ -279,6 +279,29 @@ an order of magnitude behind gawk and over the two-second bar on the full
 corpus; the three cases are in `bench/commands.sh` so the table prints the
 "no" verdict rather than hiding it. Re-measure on a quiet box.
 
+`diff` was added after that table was measured. On the same 104,857,872-byte
+corpus against a copy with two lines changed (lines 1000 and 500000), five
+runs per case at load average 10.6 to 12.0 (other work on the box), medians:
+
+| case | spoke ms | GNU diff 3.12 ms |
+|------|----------|------------------|
+| `diff big big` | 11 | 11 |
+| `diff big changed` | 2117 | 765 |
+| `diff -u big changed` | 2227 | 806 |
+| `diff -q big changed` | 1693 | 8 |
+| `diff -r tree tree` | 10 | 16 |
+
+Identical files and directory trees are fast because the common prefix and
+suffix are trimmed before any line is hashed. The two-line cases sit at the
+two-second bar under that load: both files are read whole into strings, the
+499,000-line middle region is split into lines and every line is looked up in
+a string map to assign equivalence classes (the second file's lines are first
+compared with the first file's line at the same position, which skips the map
+for aligned lines), and the discard and Myers passes walk the line arrays in
+the interpreter. An earlier version hashed every line character by character
+and took 17.1 s for `diff big changed`; the map path and the chunked
+prefix/suffix comparison cut that by eight times. Re-measure on a quiet box.
+
 ## Known differences
 
 - `--no-ignore` is the default flipped: spoke skips `.git`, `node_modules` and
