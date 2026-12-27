@@ -2196,3 +2196,144 @@ fn findHunk(script: Change[], idx: number, opts: Opts): number {
   return cur;
 }
 
+class Group {
+  file: FileData = new FileData();
+  from: number = 0;
+  upto: number = 0;
+}
+
+fn funkyString(s: string, pos: number, equalsEnd: boolean): any {
+  let p = pos;
+  let out = "";
+  while (p < s.length) {
+    const c = s.substring(p, p + 1);
+    if (c === ":" || c === "\u0000") break;
+    if (c === "=" && equalsEnd) break;
+    if (c === "\\") {
+      p += 1;
+      if (p >= s.length) return [-1, ""];
+      const d = s.substring(p, p + 1);
+      if (d >= "0" && d <= "7") {
+        let num = 0;
+        while (p < s.length) {
+          const e = s.substring(p, p + 1);
+          if (e < "0" || e > "7") break;
+          num = ((num << 3) + (s.charCodeAt(p) - 48)) & 255;
+          p += 1;
+        }
+        out += String.fromCharCode(num);
+        continue;
+      }
+      if (d === "x" || d === "X") {
+        p += 1;
+        let num = 0;
+        while (p < s.length) {
+          const code = s.charCodeAt(p);
+          let v = -1;
+          if (code >= 48 && code <= 57) v = code - 48;
+          else if (code >= 97 && code <= 102) v = code - 87;
+          else if (code >= 65 && code <= 70) v = code - 55;
+          if (v < 0) break;
+          num = ((num << 4) + v) & 255;
+          p += 1;
+        }
+        out += String.fromCharCode(num);
+        continue;
+      }
+      p += 1;
+      if (d === "a") out += String.fromCharCode(7);
+      else if (d === "b") out += String.fromCharCode(8);
+      else if (d === "e") out += String.fromCharCode(27);
+      else if (d === "f") out += String.fromCharCode(12);
+      else if (d === "n") out += String.fromCharCode(10);
+      else if (d === "r") out += String.fromCharCode(13);
+      else if (d === "t") out += String.fromCharCode(9);
+      else if (d === "v") out += String.fromCharCode(11);
+      else if (d === "?") out += String.fromCharCode(127);
+      else if (d === "_") out += " ";
+      else out += d;
+      continue;
+    }
+    if (c === "^") {
+      p += 1;
+      if (p >= s.length) return [-1, ""];
+      const code = s.charCodeAt(p);
+      if (code >= 64 && code <= 126) out += String.fromCharCode(code & 31);
+      else if (code === 63) out += String.fromCharCode(127);
+      else return [-1, ""];
+      p += 1;
+      continue;
+    }
+    out += c;
+    p += 1;
+  }
+  return [p, out];
+}
+
+fn parsePaletteInto(o: Opts, pal: string): void {
+  let p = 0;
+  let err = "";
+  let failed = false;
+  while (p < pal.length) {
+    const c = pal.substring(p, p + 1);
+    if (c === ":") {
+      p += 1;
+      continue;
+    }
+    if (c === "*") {
+      p += 1;
+      const r = funkyString(pal, p, true);
+      if (r[0] < 0) {
+        failed = true;
+        break;
+      }
+      p = r[0];
+      if (p >= pal.length || pal.substring(p, p + 1) !== "=") {
+        failed = true;
+        break;
+      }
+      p += 1;
+      const r2 = funkyString(pal, p, false);
+      if (r2[0] < 0) {
+        failed = true;
+        break;
+      }
+      p = r2[0];
+      continue;
+    }
+    if (p + 1 >= pal.length) {
+      failed = true;
+      break;
+    }
+    const label = pal.substring(p, p + 2);
+    p += 2;
+    if (p >= pal.length || pal.substring(p, p + 1) !== "=") {
+      failed = true;
+      break;
+    }
+    p += 1;
+    const r = funkyString(pal, p, false);
+    if (r[0] < 0) {
+      failed = true;
+      break;
+    }
+    p = r[0];
+    const val = r[1];
+    if (label === "lc") o.lc = val;
+    else if (label === "rc") o.rc = val;
+    else if (label === "ec") o.ec = val;
+    else if (label === "rs") o.rs = val;
+    else if (label === "hd") o.hd = val;
+    else if (label === "ad") o.ad = val;
+    else if (label === "de") o.de = val;
+    else if (label === "ln") o.ln = val;
+    else {
+      err += o.prog + ": unrecognized prefix: " + label + "\n";
+      failed = true;
+      break;
+    }
+  }
+  if (failed) err += o.prog + ": unparsable value for --palette\n";
+  o.paletteErr = err;
+}
+
