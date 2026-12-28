@@ -1296,3 +1296,288 @@ fn sortEntries(o: Opts, arr: Entry[]): void {
   }
 }
 
+fn lsErr(o: Opts, msg: string, serious: boolean): void {
+  o.errParts.push(o.prog + ": " + msg + "\n");
+  if (serious) o.exitStatus = 2;
+  else if (o.exitStatus === 0) o.exitStatus = 1;
+}
+
+fn quotedForError(s: string): string {
+  return "'" + s + "'";
+}
+
+fn entryNameOut(o: Opts, e: Entry): string {
+  let out = quoteName(o, e.name);
+  if (e.st !== null) {
+    if (o.format === "long" && e.st.isSymbolicLink && o.deref !== "L") return out;
+    out += indicatorFor(o, e.st);
+  }
+  return out;
+}
+
+fn prepareNames(o: Opts, entries: Entry[]): void {
+  const n = entries.length;
+  let wInode = 0;
+  let wBlocks = 0;
+  const inodeStr: string[] = [];
+  const blocksStr: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const e = entries[i];
+    const ins = String(e.st.ino);
+    inodeStr.push(ins);
+    if (ins.length > wInode) wInode = ins.length;
+    const bs = formatBlocks(o, e.st.blocks);
+    blocksStr.push(bs);
+    if (bs.length > wBlocks) wBlocks = bs.length;
+  }
+  for (let i = 0; i < n; i++) {
+    const e = entries[i];
+    let out = entryNameOut(o, e);
+    if (o.format !== "long") {
+      if (o.selinux) out = "? " + out;
+      if (o.format === "commas") {
+        if (o.blocks) out = blocksStr[i] + " " + out;
+        if (o.inode) out = inodeStr[i] + " " + out;
+      } else {
+        if (o.blocks) out = padLeftLs(blocksStr[i], wBlocks) + " " + out;
+        if (o.inode) out = padLeftLs(inodeStr[i], wInode) + " " + out;
+      }
+    }
+    e.outName = out;
+    e.wid = dispWidth(out);
+  }
+}
+
+fn dispWidth(s: string): number {
+  let w = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 32 && c < 127) w += 1;
+  }
+  return w;
+}
+
+fn indentOut(from: number, to: number, tabsize: number): string {
+  if (to <= from) return "";
+  const parts: string[] = [];
+  let pos = from;
+  while (pos < to) {
+    if (tabsize !== 0 && Math.floor(to / tabsize) > Math.floor((pos + 1) / tabsize)) {
+      parts.push("\t");
+      pos += tabsize - (pos % tabsize);
+    } else {
+      parts.push(" ");
+      pos += 1;
+    }
+  }
+  return parts.join("");
+}
+
+fn outputWidth(o: Opts): number {
+  if (o.widthSet) return o.width;
+  return 80;
+}
+
+fn printSingle(o: Opts, entries: Entry[]): void {
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    o.outParts.push(e.outName + (o.zero ? "\u0000" : "\n"));
+  }
+}
+
+fn columnWidthsFor(o: Opts, entries: Entry[], cols: number, byColumns: boolean): number[] {
+  const widths: number[] = [];
+  for (let i = 0; i < cols; i++) widths.push(i < cols - 1 ? 3 : 1);
+  const n = entries.length;
+  const rows = Math.floor((n + cols - 1) / cols);
+  for (let f = 0; f < n; f++) {
+    const e = entries[f];
+    const nameLen = e.wid;
+    const idx = byColumns ? Math.floor(f / rows) : (f % cols);
+    const realLen = nameLen + (idx === cols - 1 ? 0 : 2);
+    if (realLen > widths[idx]) widths[idx] = realLen;
+  }
+  return widths;
+}
+
+fn colsFit(o: Opts, entries: Entry[], cols: number, byColumns: boolean, limit: number): boolean {
+  if (limit === 0) return true;
+  const widths = columnWidthsFor(o, entries, cols, byColumns);
+  let sum = 0;
+  for (const w of widths) sum += w;
+  return sum <= limit;
+}
+
+fn chooseCols(o: Opts, entries: Entry[], byColumns: boolean): number {
+  const n = entries.length;
+  const limit = outputWidth(o);
+  if (n === 0) return 1;
+  let maxCols = n;
+  if (limit !== 0) {
+    const mc = Math.ceil(limit / 3);
+    if (mc < n) maxCols = mc;
+  }
+  let cols = maxCols;
+  while (cols > 1 && !colsFit(o, entries, cols, byColumns, limit)) cols -= 1;
+  return cols;
+}
+
+fn printColumns(o: Opts, entries: Entry[], across: boolean): void {
+  const n = entries.length;
+  if (n === 0) return;
+  const limit = outputWidth(o);
+  const cols = chooseCols(o, entries, !across);
+  const widths = columnWidthsFor(o, entries, cols, !across);
+  if (!across) {
+    const rows = Math.floor((n + cols - 1) / cols);
+    for (let r = 0; r < rows; r++) {
+      let line = "";
+      let pos = 0;
+      let c = 0;
+      while (c < cols) {
+        const idx = c * rows + r;
+        if (idx >= n) break;
+        const e = entries[idx];
+        line += e.outName;
+        if (idx + rows >= n) break;
+        const maxLen = widths[c];
+        line += indentOut(pos + e.wid, pos + maxLen, o.tabsize);
+        pos += maxLen;
+        c += 1;
+      }
+      o.outParts.push(line + (o.zero ? "\u0000" : "\n"));
+    }
+    return;
+  }
+  let pos = 0;
+  let line = "";
+  let prevLen = 0;
+  let prevCol = 0;
+  for (let f = 0; f < n; f++) {
+    const col = f % cols;
+    if (col === 0 && f > 0) {
+      o.outParts.push(line + (o.zero ? "\u0000" : "\n"));
+      line = "";
+      pos = 0;
+    } else if (col > 0) {
+      line += indentOut(pos + prevLen, pos + widths[prevCol], o.tabsize);
+      pos += widths[prevCol];
+    }
+    const e = entries[f];
+    line += e.outName;
+    prevLen = e.wid;
+    prevCol = col;
+  }
+  o.outParts.push(line + (o.zero ? "\u0000" : "\n"));
+}
+
+fn printCommas(o: Opts, entries: Entry[]): void {
+  const n = entries.length;
+  const limit = outputWidth(o);
+  let line = "";
+  let pos = 0;
+  for (let i = 0; i < n; i++) {
+    const e = entries[i];
+    const len = limit !== 0 ? e.wid : 0;
+    if (i !== 0) {
+      const nextPos = 2 + (i < n - 1 ? 1 : 0) + pos + len;
+      if (limit === 0 || nextPos <= limit) {
+        pos += 2;
+        line += ", ";
+      } else {
+        pos = 0;
+        o.outParts.push(line + "," + (o.zero ? "\u0000" : "\n"));
+        line = "";
+      }
+    }
+    line += e.outName;
+    pos += len;
+  }
+  if (n > 0) o.outParts.push(line + (o.zero ? "\u0000" : "\n"));
+}
+
+fn longNameFor(o: Opts, e: Entry): string {
+  let s = e.outName;
+  if (e.st !== null && e.st.isSymbolicLink && o.deref !== "L") {
+    let target = e.link;
+    let ind = "";
+    try {
+      const tst = fs.stat(e.path);
+      ind = indicatorFor(o, tst);
+    } catch (err) {
+      ind = "";
+    }
+    s += " -> " + quoteName(o, target) + ind;
+  }
+  return s;
+}
+
+fn printLong(o: Opts, entries: Entry[], nowMs: number): void {
+  const n = entries.length;
+  const blocksStr: string[] = [];
+  const inodeStr: string[] = [];
+  const nlinkStr: string[] = [];
+  const ownerStr: string[] = [];
+  const groupStr: string[] = [];
+  const sizeStr: string[] = [];
+  const dateStr: string[] = [];
+  const modeStr: string[] = [];
+  const nameStr: string[] = [];
+  let wBlocks = 0;
+  let wInode = 0;
+  let wNlink = 0;
+  let wOwner = 0;
+  let wGroup = 0;
+  let wSize = 0;
+  let wDate = 0;
+  for (let i = 0; i < n; i++) {
+    const e = entries[i];
+    const st = e.st;
+    const bs = formatBlocks(o, st.blocks);
+    blocksStr.push(bs);
+    if (bs.length > wBlocks) wBlocks = bs.length;
+    const ins = String(st.ino);
+    inodeStr.push(ins);
+    if (ins.length > wInode) wInode = ins.length;
+    const nls = String(st.nlink);
+    nlinkStr.push(nls);
+    if (nls.length > wNlink) wNlink = nls.length;
+    let ow = String(st.uid);
+    if (!o.numeric) {
+      const un = lsUserName(st.uid);
+      if (un !== "") ow = un;
+    }
+    ownerStr.push(ow);
+    if (ow.length > wOwner) wOwner = ow.length;
+    let gw = String(st.gid);
+    if (!o.numeric) {
+      const gn = lsGroupName(st.gid);
+      if (gn !== "") gw = gn;
+    }
+    groupStr.push(gw);
+    if (gw.length > wGroup) wGroup = gw.length;
+    let sz = "";
+    if (st.isBlockDevice || st.isCharacterDevice) sz = String(st.rdev >> 8) + ", " + String(st.rdev & 255);
+    else sz = formatSize(o, st.size);
+    sizeStr.push(sz);
+    if (sz.length > wSize) wSize = sz.length;
+    const ds = formatLsDate(o, timeOf(o, e), nowMs);
+    dateStr.push(ds);
+    if (ds.length > wDate) wDate = ds.length;
+    modeStr.push(lsModeString(st));
+    nameStr.push(longNameFor(o, e));
+  }
+  for (let i = 0; i < n; i++) {
+    let line = "";
+    if (o.inode) line += padLeftLs(inodeStr[i], wInode) + " ";
+    if (o.blocks) line += padLeftLs(blocksStr[i], wBlocks) + " ";
+    line += modeStr[i] + " " + padLeftLs(nlinkStr[i], wNlink);
+    if (!o.noOwner) line += " " + (o.numeric ? padLeftLs(ownerStr[i], wOwner) : padRightLs(ownerStr[i], wOwner));
+    if (o.author) line += " " + (o.numeric ? padLeftLs(ownerStr[i], wOwner) : padRightLs(ownerStr[i], wOwner));
+    if (!o.noGroup) line += " " + (o.numeric ? padLeftLs(groupStr[i], wGroup) : padRightLs(groupStr[i], wGroup));
+    if (o.selinux) line += " ?";
+    line += " " + padLeftLs(sizeStr[i], wSize) + " " + dateStr[i] + " " + nameStr[i];
+    o.outParts.push(line + (o.zero ? "\u0000" : "\n"));
+  }
+}
+
