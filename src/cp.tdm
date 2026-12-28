@@ -930,3 +930,168 @@ fn cpCopySource(ctx: CpCtx, srcPath: string, dstPath: string, srcLst: any, topLe
   cpCopyFile(ctx, srcPath, dstPath, st);
 }
 
+export fn runCp(argv: string[], read: () => string, prog: string): Result {
+  const res = new Result();
+  let o = new CpOpts();
+  o.prog = prog;
+  try {
+    o = cpParseArgs(argv);
+    o.prog = prog;
+  } catch (e) {
+    const em: any = e;
+    res.err = prog + ": " + String(em.message) + "\nTry '" + prog + " --help' for more information.\n";
+    res.code = 1;
+    return res;
+  }
+  if (o.help) {
+    res.out = cpHelpText(prog);
+    return res;
+  }
+  if (o.version) {
+    res.out = prog + " (spoke) 0.1.0\n";
+    return res;
+  }
+  try {
+    cpUmask = os.umask(0);
+    os.umask(cpUmask);
+  } catch (e) {
+    cpUmask = 18;
+  }
+  const ctx = new CpCtx();
+  ctx.o = o;
+  ctx.read = read;
+  let sources: string[] = [];
+  let dest = "";
+  if (o.hasTargetDir) {
+    dest = o.targetDir;
+    if (o.operands.length === 0) {
+      res.err = prog + ": missing file operand\nTry '" + prog + " --help' for more information.\n";
+      res.code = 1;
+      return res;
+    }
+    for (const a of o.operands) sources.push(a);
+  } else {
+    if (o.operands.length === 0) {
+      res.err = prog + ": missing file operand\nTry '" + prog + " --help' for more information.\n";
+      res.code = 1;
+      return res;
+    }
+    if (o.operands.length === 1) {
+      res.err = prog + ": missing destination file operand after " + cpQ(o.operands[0]) + "\nTry '" + prog + " --help' for more information.\n";
+      res.code = 1;
+      return res;
+    }
+    dest = o.operands[o.operands.length - 1];
+    for (let i = 0; i < o.operands.length - 1; i++) sources.push(o.operands[i]);
+  }
+  if (o.stripTrailing) {
+    const ns: string[] = [];
+    for (const s of sources) ns.push(cpStripTrailingSlashes(s));
+    sources = ns;
+  }
+  const destSt = cpStatPath(dest);
+  const destIsDir = destSt !== null && destSt.isDirectory;
+  const needDir = sources.length > 1 || o.hasTargetDir;
+  if (needDir && !destIsDir && !o.noTargetDir) {
+    if (destSt === null) cpFail(o, "target " + cpQ(dest) + ": No such file or directory");
+    else cpFail(o, "target " + cpQ(dest) + ": Not a directory");
+    res.err = o.errParts.join("");
+    res.code = 1;
+    return res;
+  }
+  if (o.noTargetDir && o.hasTargetDir) {
+    cpFail(o, "cannot combine --target-directory (-t) and --no-target-directory (-T)");
+    res.err = o.errParts.join("");
+    res.code = 1;
+    return res;
+  }
+  if (o.noTargetDir && destIsDir) {
+    for (const src of sources) {
+      const sst = cpStatPath(src);
+      if (sst !== null && !sst.isDirectory) {
+        cpFail(o, "cannot overwrite directory " + cpQ(dest) + " with non-directory " + cpQ(src));
+      }
+    }
+    if (o.exitStatus !== 0) {
+      res.err = o.errParts.join("");
+      res.code = 1;
+      return res;
+    }
+  }
+  for (const src of sources) {
+    const srcLst = cpLstat(src);
+    if (srcLst === null) {
+      let errText = "No such file or directory";
+      try {
+        fs.lstat(src);
+      } catch (e) {
+        errText = cpErrnoText(e);
+      }
+      cpFail(o, "cannot stat " + cpQ(src) + ": " + errText);
+      continue;
+    }
+    let dstPath = "";
+    if (destIsDir || o.hasTargetDir) {
+      if (o.parents) {
+        let rel = src;
+        while (rel.charAt(0) === "/") rel = rel.substring(1);
+        dstPath = cpJoinPath(dest, rel);
+        let dirs = cpParentPath(dstPath);
+        if (dirs !== "") {
+          try {
+            fs.mkdir(dirs, { recursive: true });
+          } catch (e) {
+            cpFail(o, "cannot make directory " + cpQ(dirs) + ": " + cpErrnoText(e));
+            continue;
+          }
+        }
+      } else {
+        dstPath = cpJoinPath(dest, cpBaseName(src));
+      }
+    } else {
+      dstPath = dest;
+    }
+    cpCopySource(ctx, src, dstPath, srcLst, true);
+  }
+  res.out = o.outParts.join("");
+  res.err = o.errParts.join("");
+  res.code = o.exitStatus;
+  return res;
+}
+
+fn cpHelpText(prog: string): string {
+  const lines: string[] = [];
+  lines.push("Usage: " + prog + " [OPTION]... [-T] SOURCE DEST");
+  lines.push("  or:  " + prog + " [OPTION]... SOURCE... DIRECTORY");
+  lines.push("  or:  " + prog + " [OPTION]... -t DIRECTORY SOURCE...");
+  lines.push("Copy SOURCE to DEST, or multiple SOURCE(s) to DIRECTORY.");
+  lines.push("");
+  lines.push("  -a, --archive                same as -dR --preserve=all");
+  lines.push("      --attributes-only        don't copy the file data, just the attributes");
+  lines.push("  -b                           like --backup but does not accept an argument");
+  lines.push("  -d                           same as --no-dereference --preserve=links");
+  lines.push("  -f, --force                  if an existing destination file cannot be opened, remove it and try again");
+  lines.push("  -H                           follow command-line symbolic links in SOURCE");
+  lines.push("  -i, --interactive            prompt before overwrite");
+  lines.push("  -l, --link                   hard link files instead of copying");
+  lines.push("  -L, --dereference            always follow symbolic links in SOURCE");
+  lines.push("  -n, --no-clobber             do not overwrite an existing file");
+  lines.push("  -P, --no-dereference         never follow symbolic links in SOURCE");
+  lines.push("  -p                           same as --preserve=mode,ownership,timestamps");
+  lines.push("      --preserve[=ATTR_LIST]   preserve the specified attributes");
+  lines.push("      --no-preserve=ATTR_LIST  don't preserve the specified attributes");
+  lines.push("      --parents                use full source file name under DIRECTORY");
+  lines.push("  -R, -r, --recursive          copy directories recursively");
+  lines.push("      --remove-destination     remove each existing destination file before attempting to open it");
+  lines.push("      --strip-trailing-slashes remove any trailing slashes from each SOURCE argument");
+  lines.push("  -s, --symbolic-link          make symbolic links instead of copies");
+  lines.push("  -S, --suffix=SUFFIX          override the usual backup suffix");
+  lines.push("  -t, --target-directory=DIRECTORY  copy all SOURCE arguments into DIRECTORY");
+  lines.push("  -T, --no-target-directory    treat DEST as a normal file");
+  lines.push("  -u, --update[=UPDATE]        control which existing files are updated");
+  lines.push("  -v, --verbose                explain what is being done");
+  lines.push("  -x, --one-file-system        stay on this file system");
+  lines.push("      --help                   display this help and exit");
+  lines.push("      --version                output version information and exit");
+  return lines.join("\n") + "\n";
+}
