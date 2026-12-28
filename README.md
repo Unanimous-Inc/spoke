@@ -463,6 +463,22 @@ its columns in the interpreter, about half a millisecond an entry; it is still
 inside the two-second bar. The four rows are in `bench/commands.sh`.
 Re-measure on a quiet box.
 
+`cp` was measured on the same deep tree (28,490,561 bytes over 780 files) and
+on `big.txt` (104,857,872 bytes, both from `bench/mkcorpus.py`), five runs per
+case at load average 5.0 to 6.4, medians:
+
+| case | spoke ms | GNU cp 9.12 ms |
+|------|----------|----------------|
+| `cp big.txt out` | 3342 | 82 |
+| `cp -r tree out` | 909 | 62 |
+| `cp -a tree out` | 1121 | 66 |
+
+All three are tens of times slower than GNU and the big-file copy is over the
+two-second bar: the data is moved byte array to byte array in the interpreter,
+so the cost tracks the bytes written rather than the entries touched (the
+104 MB file takes about three times what the 28 MB tree does). The three rows
+are in `bench/commands.sh`. Re-measure on a quiet box.
+
 `cp` has landed as the first of the file-management family: a port of GNU
 coreutils 9.12's `cp`. It copies files, symlinks and directory trees
 recursively (`-r`/`-R`), with the `-a`/`-d` archive modes, `-p` and
