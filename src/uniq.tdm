@@ -174,10 +174,9 @@ fn pathErrText(e: any): string {
   return msg;
 }
 
-// emitGroup renders one finished group of equal keys. For the default and -c /
-// -d / -u modes the group's first line is all that is printed; for -D and
-// --all-repeated the lines are re-read from the input range so a large group
-// never has to be held in an array.
+// emitGroup renders one finished -D / --all-repeated group. Its lines are
+// re-read from the input range so a large group never has to be held in an
+// array; the default and -c / -d / -u modes append their one line directly.
 fn emitGroup(o: Opts, input: string, first: string, count: number, startPos: number, endPos: number, groupIndex: number): string {
   if (o.allRepeated) {
     if (count <= 1) return "";
