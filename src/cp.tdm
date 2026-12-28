@@ -327,3 +327,94 @@ fn cpParseArgs(argv: string[]): CpOpts {
   return o;
 }
 
+fn cpErrnoText(e: any): string {
+  let msg = "";
+  try {
+    msg = String(e);
+  } catch (e2) {
+    msg = "I/O error";
+  }
+  if (msg.indexOf("ENOENT") >= 0) return "No such file or directory";
+  if (msg.indexOf("EACCES") >= 0) return "Permission denied";
+  if (msg.indexOf("EEXIST") >= 0) return "File exists";
+  if (msg.indexOf("ENOTDIR") >= 0) return "Not a directory";
+  if (msg.indexOf("EISDIR") >= 0) return "Is a directory";
+  if (msg.indexOf("ELOOP") >= 0) return "Too many levels of symbolic links";
+  if (msg.indexOf("EROFS") >= 0) return "Read-only file system";
+  if (msg.indexOf("ENOSPC") >= 0) return "No space left on device";
+  if (msg.indexOf("EPERM") >= 0) return "Operation not permitted";
+  if (msg.indexOf("ENAMETOOLONG") >= 0) return "File name too long";
+  if (msg.indexOf("EINVAL") >= 0) return "Invalid argument";
+  return msg;
+}
+
+fn cpQ(s: string): string {
+  return "'" + s + "'";
+}
+
+fn cpFail(o: CpOpts, msg: string): void {
+  o.errParts.push(o.prog + ": " + msg + "\n");
+  o.exitStatus = 1;
+}
+
+fn cpWarn(o: CpOpts, msg: string): void {
+  o.errParts.push(o.prog + ": " + msg + "\n");
+}
+
+fn cpStripTrailingSlashes(s: string): string {
+  let p = s;
+  while (p.length > 1 && p.charAt(p.length - 1) === "/") p = p.substring(0, p.length - 1);
+  return p;
+}
+
+fn cpBaseName(path: string): string {
+  let p = cpStripTrailingSlashes(path);
+  const i = p.lastIndexOf("/");
+  if (i < 0) return p;
+  if (i === 0) return p.substring(1) === "" ? "/" : p.substring(1);
+  return p.substring(i + 1);
+}
+
+fn cpJoinPath(dir: string, name: string): string {
+  if (dir === "") return name;
+  if (dir.charAt(dir.length - 1) === "/") return dir + name;
+  return dir + "/" + name;
+}
+
+fn cpParentPath(path: string): string {
+  let p = path;
+  while (p.length > 1 && p.charAt(p.length - 1) === "/") p = p.substring(0, p.length - 1);
+  const i = p.lastIndexOf("/");
+  if (i < 0) return "";
+  if (i === 0) return "/";
+  return p.substring(0, i);
+}
+
+class CpStdin {
+  text: string = "";
+  loaded: boolean = false;
+  pos: number = 0;
+}
+
+fn cpReadLine(ctx: CpCtx): string {
+  if (!ctx.stdin.loaded) {
+    ctx.stdin.loaded = true;
+    try {
+      ctx.stdin.text = ctx.read();
+    } catch (e) {
+      ctx.stdin.text = "";
+    }
+  }
+  const s = ctx.stdin.text;
+  if (ctx.stdin.pos >= s.length) return "";
+  const nl = s.indexOf("\n", ctx.stdin.pos);
+  if (nl < 0) {
+    const line = s.substring(ctx.stdin.pos);
+    ctx.stdin.pos = s.length;
+    return line;
+  }
+  const line = s.substring(ctx.stdin.pos, nl);
+  ctx.stdin.pos = nl + 1;
+  return line;
+}
+
