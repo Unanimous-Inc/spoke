@@ -560,18 +560,15 @@ class LineReader {
 }
 
 fn joinLines(lines: string[]): string {
-  let out = "";
-  for (const l of lines) {
-    out += l;
-    out += "\n";
-  }
-  return out;
+  if (lines.length === 0) return "";
+  return lines.join("\n") + "\n";
 }
 
 fn renderSorted(sorted: string[], keys: KeySpec[], o: Opts): string {
   let out = "";
   let prev = "";
   let havePrev = false;
+  if (!o.unique && isPlainSort(keys)) return joinLines(sorted);
   if (o.unique && isPlainSort(keys)) {
     for (const line of sorted) {
       if (havePrev && line === prev) continue;
