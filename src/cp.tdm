@@ -418,3 +418,88 @@ fn cpReadLine(ctx: CpCtx): string {
   return line;
 }
 
+let cpUmask: number = 18;
+
+class CpCtx {
+  o: CpOpts = new CpOpts();
+  read: () => string = () => "";
+  stdin: CpStdin = new CpStdin();
+  linkKeys: string[] = [];
+  linkPaths: string[] = [];
+}
+
+fn cpLstat(path: string): any {
+  try {
+    return fs.lstat(path);
+  } catch (e) {
+    return null;
+  }
+}
+
+fn cpStatPath(path: string): any {
+  try {
+    return fs.stat(path);
+  } catch (e) {
+    return null;
+  }
+}
+
+fn cpBackupPath(o: CpOpts, dest: string): string {
+  if (o.backup === "simple") return dest + o.suffix;
+  if (o.backup === "numbered") {
+    let n = 1;
+    while (true) {
+      const cand = dest + ".~" + String(n) + "~";
+      const st = cpLstat(cand);
+      if (st === null) return cand;
+      n += 1;
+    }
+  }
+  // existing: numbered if a numbered backup exists, else simple
+  let n = 1;
+  let foundNumbered = false;
+  while (n < 1000) {
+    const cand = dest + ".~" + String(n) + "~";
+    const st = cpLstat(cand);
+    if (st === null) break;
+    foundNumbered = true;
+    n += 1;
+  }
+  if (foundNumbered) return dest + ".~" + String(n) + "~";
+  return dest + o.suffix;
+}
+
+let cpLastBackup: string = "";
+
+fn cpMakeBackup(ctx: CpCtx, dest: string): boolean {
+  const o = ctx.o;
+  const bp = cpBackupPath(o, dest);
+  try {
+    fs.rename(dest, bp);
+  } catch (e) {
+    cpFail(o, "cannot backup " + cpQ(dest) + ": " + cpErrnoText(e));
+    return false;
+  }
+  cpLastBackup = bp;
+  return true;
+}
+
+fn cpPrompt(ctx: CpCtx, dest: string): boolean {
+  const o = ctx.o;
+  o.errParts.push(o.prog + ": overwrite " + cpQ(dest) + "? ");
+  const line = cpReadLine(ctx);
+  if (line.length > 0) {
+    const c = line.charAt(0);
+    if (c === "y" || c === "Y") return true;
+  }
+  return false;
+}
+
+fn cpVerbose(o: CpOpts, src: string, dst: string): void {
+  if (!o.verbose) return;
+  let line = cpQ(src) + " -> " + cpQ(dst);
+  if (cpLastBackup !== "") line += " (backup: " + cpQ(cpLastBackup) + ")";
+  o.outParts.push(line + "\n");
+  cpLastBackup = "";
+}
+
