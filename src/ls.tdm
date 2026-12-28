@@ -1,0 +1,441 @@
+// ls: list directory contents — a port of GNU coreutils 9.12's ls: the
+// option surface, the long listing's columns, size and time formatting,
+// column layout, sorting, quoting and exit status.
+
+import { Result } from "./grep.tdm";
+
+class LsErr {
+  message: string = "";
+  constructor(message: string) {
+    this.message = message;
+  }
+}
+
+fn usageFail(msg: string): void {
+  throw new LsErr(msg);
+}
+
+class LongOpt2 {
+  name: string = "";
+  arg: string = "none";
+  constructor(name: string, arg: string) {
+    this.name = name;
+    this.arg = arg;
+  }
+}
+
+fn longTable(): LongOpt2[] {
+  const t: LongOpt2[] = [];
+  const add = (n: string, a: string): void => {
+    t.push(new LongOpt2(n, a));
+  };
+  add("all", "none");
+  add("almost-all", "none");
+  add("author", "none");
+  add("escape", "none");
+  add("block-size", "req");
+  add("ignore-backups", "none");
+  add("directory", "none");
+  add("dired", "none");
+  add("color", "opt");
+  add("classify", "opt");
+  add("file-type", "none");
+  add("format", "req");
+  add("full-time", "none");
+  add("group-directories-first", "none");
+  add("no-group", "none");
+  add("human-readable", "none");
+  add("dereference-command-line", "none");
+  add("dereference-command-line-symlink-to-dir", "none");
+  add("si", "none");
+  add("hide", "req");
+  add("hyperlink", "opt");
+  add("indicator-style", "req");
+  add("inode", "none");
+  add("ignore", "req");
+  add("kibibytes", "none");
+  add("dereference", "none");
+  add("literal", "none");
+  add("quote-name", "none");
+  add("hide-control-chars", "none");
+  add("show-control-chars", "none");
+  add("quoting-style", "req");
+  add("reverse", "none");
+  add("recursive", "none");
+  add("size", "none");
+  add("sort", "req");
+  add("time", "req");
+  add("time-style", "req");
+  add("tabsize", "req");
+  add("width", "req");
+  add("context", "none");
+  add("zero", "none");
+  add("help", "none");
+  add("version", "none");
+  return t;
+}
+
+class Opts {
+  prog: string = "ls";
+  outParts: string[] = [];
+  errParts: string[] = [];
+  exitStatus: number = 0;
+  operands: string[] = [];
+
+  all: boolean = false;
+  almost: boolean = false;
+  ignoreBackups: boolean = false;
+  ignorePats: string[] = [];
+  hidePats: string[] = [];
+  dirOnly: boolean = false;
+  recursive: boolean = false;
+  deref: string = "default";
+
+  format: string = "";
+  longFmt: boolean = false;
+
+  inode: boolean = false;
+  blocks: boolean = false;
+  human: number = 0;
+  blockSize: number = 0;
+  blockSizeSet: boolean = false;
+  blockLabel: string = "";
+  kibibytes: boolean = false;
+  classify: string = "none";
+  quoting: string = "literal";
+  quotingSet: boolean = false;
+  hideControl: boolean = false;
+  hideControlSet: boolean = false;
+  showControl: boolean = false;
+
+  sort: string = "name";
+  sortSet: boolean = false;
+  reverse: boolean = false;
+  timeField: string = "mtime";
+  timeSet: boolean = false;
+  cFlag: boolean = false;
+  uFlag: boolean = false;
+  groupDirsFirst: boolean = false;
+
+  numeric: boolean = false;
+  noOwner: boolean = false;
+  noGroup: boolean = false;
+  author: boolean = false;
+  selinux: boolean = false;
+
+  width: number = 0;
+  widthSet: boolean = false;
+  tabsize: number = 8;
+
+  timeStyle: string = "";
+  timeStyleSet: boolean = false;
+  fullTime: boolean = false;
+
+  colorWhen: string = "never";
+  zero: boolean = false;
+  dired: boolean = false;
+  help: boolean = false;
+  version: boolean = false;
+  printedAny: boolean = false;
+}
+
+fn parseCountArg(s: string, what: string): number {
+  if (s === "") usageFail(what + ": ''");
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charAt(i);
+    if (c < "0" || c > "9") usageFail(what + ": '" + s + "'");
+    n = n * 10 + (c.charCodeAt(0) - 48);
+  }
+  return n;
+}
+
+fn setSort(o: Opts, val: string): void {
+  if (val === "none") o.sort = "none";
+  else if (val === "size") o.sort = "size";
+  else if (val === "time") o.sort = "time";
+  else if (val === "version") o.sort = "version";
+  else if (val === "extension") o.sort = "extension";
+  else if (val === "name") o.sort = "name";
+  else if (val === "width") o.sort = "width";
+  else usageFail("invalid argument '" + val + "' for '--sort'");
+  o.sortSet = true;
+}
+
+fn setTimeField(o: Opts, val: string): void {
+  if (val === "atime" || val === "access" || val === "use") o.timeField = "atime";
+  else if (val === "ctime" || val === "status") o.timeField = "ctime";
+  else if (val === "mtime" || val === "modification") o.timeField = "mtime";
+  else if (val === "birth" || val === "creation") o.timeField = "birth";
+  else usageFail("invalid argument '" + val + "' for '--time'");
+  o.timeSet = true;
+}
+
+fn setFormat(o: Opts, val: string): void {
+  if (val === "verbose" || val === "long") o.format = "long";
+  else if (val === "commas") o.format = "commas";
+  else if (val === "horizontal" || val === "across") o.format = "across";
+  else if (val === "vertical") o.format = "vertical";
+  else if (val === "single-column") o.format = "single";
+  else usageFail("invalid argument '" + val + "' for '--format'");
+}
+
+fn setQuoting(o: Opts, val: string): void {
+  const ok = ["literal", "locale", "shell", "shell-always", "shell-escape", "shell-escape-always", "c", "escape"];
+  let found = false;
+  for (const k of ok) if (k === val) found = true;
+  if (!found) usageFail("invalid argument '" + val + "' for '--quoting-style'");
+  o.quoting = val;
+  o.quotingSet = true;
+}
+
+fn setIndicator(o: Opts, val: string): void {
+  if (val === "none" || val === "slash" || val === "file-type" || val === "classify") o.classify = val;
+  else usageFail("invalid argument '" + val + "' for '--indicator-style'");
+}
+
+fn setWhen(o: Opts, val: string, which: string): void {
+  let v = "always";
+  if (val === "always" || val === "yes" || val === "force") v = "always";
+  else if (val === "never" || val === "no" || val === "none") v = "never";
+  else if (val === "auto" || val === "tty" || val === "if-tty") v = "auto";
+  else usageFail("invalid argument '" + val + "' for '--" + which + "'");
+  if (which === "color") o.colorWhen = v;
+}
+
+class LsBlockSpec {
+  factor: number = 1;
+  label: string = "";
+}
+
+fn parseBlockSize(s: string): LsBlockSpec {
+  const spec = new LsBlockSpec();
+  if (s === "") usageFail("invalid --block-size argument ''");
+  let i = 0;
+  let numStr = "";
+  while (i < s.length) {
+    const c = s.charAt(i);
+    if (c >= "0" && c <= "9") {
+      numStr += c;
+      i += 1;
+    } else break;
+  }
+  const suffix = s.substring(i);
+  let digits = 1;
+  if (numStr !== "") digits = Number(numStr);
+  if (digits === 0) usageFail("invalid --block-size argument '" + s + "'");
+  if (suffix === "" || suffix === "B") {
+    spec.factor = digits;
+    spec.label = "";
+    return spec;
+  }
+  const up = suffix.toUpperCase();
+  let base = 1024;
+  let letters = up;
+  let labelTail = "";
+  if (up.endsWith("IB")) {
+    letters = up.substring(0, up.length - 2);
+    labelTail = "iB";
+  } else if (up.endsWith("B")) {
+    base = 1000;
+    letters = up.substring(0, up.length - 1);
+    labelTail = "B";
+  }
+  const units1024 = ["K", "M", "G", "T", "P", "E", "Z", "Y", "R", "Q"];
+  let idx = -1;
+  for (let k = 0; k < units1024.length; k++) if (units1024[k] === letters) idx = k;
+  if (letters === "" || letters === "K") idx = 0;
+  if (idx < 0) usageFail("invalid --block-size argument '" + s + "'");
+  let mult = 1;
+  for (let k = 0; k <= idx; k++) mult = mult * base;
+  spec.factor = digits * mult;
+  if (numStr !== "") {
+    spec.label = "";
+  } else {
+    let letter = units1024[idx];
+    if (base === 1000 && idx === 0) letter = "k";
+    spec.label = letter + labelTail;
+  }
+  return spec;
+}
+
+fn applyLong(o: Opts, name: string, val: string, hasVal: boolean): void {
+  if (name === "all") { o.all = true; return; }
+  if (name === "almost-all") { o.almost = true; return; }
+  if (name === "author") { o.author = true; o.longFmt = true; return; }
+  if (name === "escape") { o.quoting = "escape"; o.quotingSet = true; return; }
+  if (name === "block-size") { const spec = parseBlockSize(val); o.blockSize = spec.factor; o.blockLabel = spec.label; o.blockSizeSet = true; return; }
+  if (name === "ignore-backups") { o.ignoreBackups = true; return; }
+  if (name === "directory") { o.dirOnly = true; return; }
+  if (name === "dired") { o.dired = true; return; }
+  if (name === "color") { setWhen(o, hasVal ? val : "always", "color"); return; }
+  if (name === "classify") {
+    if (hasVal) setWhen(o, val, "classify");
+    o.classify = "classify";
+    return;
+  }
+  if (name === "file-type") { o.classify = "file-type"; return; }
+  if (name === "format") { setFormat(o, val); return; }
+  if (name === "full-time") { o.fullTime = true; o.longFmt = true; return; }
+  if (name === "group-directories-first") { o.groupDirsFirst = true; return; }
+  if (name === "no-group") { o.noGroup = true; o.longFmt = true; return; }
+  if (name === "human-readable") { o.human = 1024; return; }
+  if (name === "dereference-command-line") { o.deref = "H"; return; }
+  if (name === "dereference-command-line-symlink-to-dir") { o.deref = "default"; return; }
+  if (name === "si") { o.human = 1000; return; }
+  if (name === "hide") { o.hidePats.push(val); return; }
+  if (name === "hyperlink") { return; }
+  if (name === "indicator-style") { setIndicator(o, val); return; }
+  if (name === "inode") { o.inode = true; return; }
+  if (name === "ignore") { o.ignorePats.push(val); return; }
+  if (name === "kibibytes") { o.kibibytes = true; return; }
+  if (name === "dereference") { o.deref = "L"; return; }
+  if (name === "literal") { o.quoting = "literal"; o.quotingSet = true; return; }
+  if (name === "quote-name") { o.quoting = "c"; o.quotingSet = true; return; }
+  if (name === "hide-control-chars") { o.hideControl = true; o.hideControlSet = true; return; }
+  if (name === "show-control-chars") { o.hideControl = false; o.hideControlSet = true; o.showControl = true; return; }
+  if (name === "quoting-style") { setQuoting(o, val); return; }
+  if (name === "reverse") { o.reverse = true; return; }
+  if (name === "recursive") { o.recursive = true; return; }
+  if (name === "size") { o.blocks = true; return; }
+  if (name === "sort") { setSort(o, val); return; }
+  if (name === "time") { setTimeField(o, val); return; }
+  if (name === "time-style") { o.timeStyle = val; o.timeStyleSet = true; o.longFmt = true; return; }
+  if (name === "tabsize") { o.tabsize = parseCountArg(val, "invalid tab size"); return; }
+  if (name === "width") { o.width = parseCountArg(val, "invalid line width"); o.widthSet = true; return; }
+  if (name === "context") { o.selinux = true; return; }
+  if (name === "zero") { o.zero = true; return; }
+  if (name === "help") { o.help = true; return; }
+  if (name === "version") { o.version = true; return; }
+  usageFail("unrecognized option '--" + name + "'");
+}
+
+fn applyShort(o: Opts, c: string, val: string, hasVal: boolean): void {
+  if (c === "a") { o.all = true; return; }
+  if (c === "A") { o.almost = true; return; }
+  if (c === "b") { o.quoting = "escape"; o.quotingSet = true; return; }
+  if (c === "B") { o.ignoreBackups = true; return; }
+  if (c === "c") { o.cFlag = true; return; }
+  if (c === "C") { o.format = "vertical"; return; }
+  if (c === "d") { o.dirOnly = true; return; }
+  if (c === "D") { o.dired = true; return; }
+  if (c === "f") { o.all = true; o.sort = "none"; o.sortSet = true; return; }
+  if (c === "F") { o.classify = "classify"; return; }
+  if (c === "g") { o.noOwner = true; o.longFmt = true; return; }
+  if (c === "G") { o.noGroup = true; o.longFmt = true; return; }
+  if (c === "h") { o.human = 1024; return; }
+  if (c === "H") { o.deref = "H"; return; }
+  if (c === "i") { o.inode = true; return; }
+  if (c === "I") { o.ignorePats.push(val); return; }
+  if (c === "k") { o.kibibytes = true; return; }
+  if (c === "l") { o.longFmt = true; return; }
+  if (c === "L") { o.deref = "L"; return; }
+  if (c === "m") { o.format = "commas"; return; }
+  if (c === "n") { o.numeric = true; o.longFmt = true; return; }
+  if (c === "N") { o.quoting = "literal"; o.quotingSet = true; return; }
+  if (c === "o") { o.noGroup = true; o.longFmt = true; return; }
+  if (c === "p") { o.classify = "slash"; return; }
+  if (c === "q") { o.hideControl = true; o.hideControlSet = true; return; }
+  if (c === "Q") { o.quoting = "c"; o.quotingSet = true; return; }
+  if (c === "r") { o.reverse = true; return; }
+  if (c === "R") { o.recursive = true; return; }
+  if (c === "s") { o.blocks = true; return; }
+  if (c === "S") { o.sort = "size"; o.sortSet = true; return; }
+  if (c === "t") { o.sort = "time"; o.sortSet = true; return; }
+  if (c === "T") { o.tabsize = parseCountArg(val, "invalid tab size"); return; }
+  if (c === "u") { o.uFlag = true; return; }
+  if (c === "U") { o.sort = "none"; o.sortSet = true; return; }
+  if (c === "v") { o.sort = "version"; o.sortSet = true; return; }
+  if (c === "w") { o.width = parseCountArg(val, "invalid line width"); o.widthSet = true; return; }
+  if (c === "x") { o.format = "across"; return; }
+  if (c === "X") { o.sort = "extension"; o.sortSet = true; return; }
+  if (c === "Z") { o.selinux = true; return; }
+  if (c === "1") { o.format = "single"; return; }
+  usageFail("invalid option -- '" + c + "'");
+}
+
+fn shortTakesArg(c: string): boolean {
+  return c === "I" || c === "T" || c === "w";
+}
+
+fn parseArgs(argv: string[]): Opts {
+  const o = new Opts();
+  let i = 0;
+  let noMoreOpts = false;
+  while (i < argv.length) {
+    const a = argv[i];
+    i += 1;
+    if (noMoreOpts) {
+      o.operands.push(a);
+      continue;
+    }
+    if (a === "--") {
+      noMoreOpts = true;
+      continue;
+    }
+    if (a.length > 2 && a.substring(0, 2) === "--") {
+      let body = a.substring(2);
+      let val = "";
+      let hasVal = false;
+      const eq = body.indexOf("=");
+      if (eq >= 0) {
+        val = body.substring(eq + 1);
+        body = body.substring(0, eq);
+        hasVal = true;
+      }
+      const table = longTable();
+      let match = "";
+      let matchArg = "none";
+      let exact = false;
+      let ambig = false;
+      for (const lo of table) {
+        if (lo.name === body) {
+          match = lo.name;
+          matchArg = lo.arg;
+          exact = true;
+          break;
+        }
+        if (lo.name.startsWith(body)) {
+          if (match === "") {
+            match = lo.name;
+            matchArg = lo.arg;
+          } else ambig = true;
+        }
+      }
+      if (match === "" || (ambig && !exact)) {
+        usageFail("unrecognized option '--" + body + "'");
+      }
+      if (matchArg === "req" && !hasVal) {
+        if (i >= argv.length) usageFail("option '--" + match + "' requires an argument");
+        val = argv[i];
+        i += 1;
+      }
+      applyLong(o, match, val, hasVal);
+      continue;
+    }
+    if (a.length > 1 && a.charAt(0) === "-") {
+      let k = 1;
+      while (k < a.length) {
+        const c = a.charAt(k);
+        k += 1;
+        if (shortTakesArg(c)) {
+          let val = "";
+          if (k < a.length) {
+            val = a.substring(k);
+            k = a.length;
+          } else {
+            if (i >= argv.length) usageFail("option requires an argument -- '" + c + "'");
+            val = argv[i];
+            i += 1;
+          }
+          applyShort(o, c, val, true);
+        } else {
+          applyShort(o, c, "", false);
+        }
+      }
+      continue;
+    }
+    o.operands.push(a);
+  }
+  return o;
+}
