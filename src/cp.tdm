@@ -1,0 +1,1097 @@
+// cp: copy files and directories — a port of GNU coreutils 9.12's cp: the
+// option surface, recursive copy, preserve and symlink policies, backups,
+// prompts and GNU's messages and exit status.
+
+import { Result } from "./grep.tdm";
+
+class CpErr {
+  message: string = "";
+  kind: string = "usage";
+  constructor(message: string) {
+    this.message = message;
+  }
+}
+
+fn usageFail(msg: string): void {
+  throw new CpErr(msg);
+}
+
+class CpLongOpt {
+  name: string = "";
+  arg: string = "none";
+  constructor(name: string, arg: string) {
+    this.name = name;
+    this.arg = arg;
+  }
+}
+
+fn cpLongTable(): CpLongOpt[] {
+  const t: CpLongOpt[] = [];
+  const add = (n: string, a: string): void => {
+    t.push(new CpLongOpt(n, a));
+  };
+  add("archive", "none");
+  add("attributes-only", "none");
+  add("backup", "opt");
+  add("force", "none");
+  add("interactive", "none");
+  add("link", "none");
+  add("dereference", "none");
+  add("no-clobber", "none");
+  add("no-dereference", "none");
+  add("preserve", "opt");
+  add("no-preserve", "req");
+  add("parents", "none");
+  add("recursive", "none");
+  add("reflink", "opt");
+  add("remove-destination", "none");
+  add("sparse", "req");
+  add("strip-trailing-slashes", "none");
+  add("symbolic-link", "none");
+  add("suffix", "req");
+  add("target-directory", "req");
+  add("no-target-directory", "none");
+  add("update", "opt");
+  add("verbose", "none");
+  add("one-file-system", "none");
+  add("context", "opt");
+  add("help", "none");
+  add("version", "none");
+  return t;
+}
+
+class CpOpts {
+  prog: string = "cp";
+  outParts: string[] = [];
+  errParts: string[] = [];
+  exitStatus: number = 0;
+  operands: string[] = [];
+
+  recursive: boolean = false;
+  archive: boolean = false;
+  deref: string = "default";
+  noDeref: boolean = false;
+  preserveMode: boolean = false;
+  preserveOwnership: boolean = false;
+  preserveTimestamps: boolean = false;
+  preserveLinks: boolean = false;
+  preserveContext: boolean = false;
+  interactive: boolean = false;
+  noClobber: boolean = false;
+  force: boolean = false;
+  removeDest: boolean = false;
+  update: string = "all";
+  updateSet: boolean = false;
+  backup: string = "none";
+  suffix: string = "~";
+  suffixSet: boolean = false;
+  hardLink: boolean = false;
+  symbolicLink: boolean = false;
+  verbose: boolean = false;
+  parents: boolean = false;
+  oneFileSystem: boolean = false;
+  attributesOnly: boolean = false;
+  stripTrailing: boolean = false;
+  targetDir: string = "";
+  hasTargetDir: boolean = false;
+  noTargetDir: boolean = false;
+  reflink: string = "auto";
+  sparse: string = "auto";
+  help: boolean = false;
+  version: boolean = false;
+}
+
+fn cpSetBackup(o: CpOpts, val: string, hasVal: boolean): void {
+  if (!hasVal || val === "") {
+    o.backup = "existing";
+    return;
+  }
+  if (val === "none" || val === "off") o.backup = "none";
+  else if (val === "simple" || val === "never") o.backup = "simple";
+  else if (val === "numbered" || val === "t") o.backup = "numbered";
+  else if (val === "existing" || val === "nil") o.backup = "existing";
+  else usageFail("invalid argument '" + val + "' for '--backup'");
+}
+
+fn cpPreserveList(o: CpOpts, val: string): void {
+  const items = val.split(",");
+  for (const raw of items) {
+    const it = raw.trim();
+    if (it === "mode") o.preserveMode = true;
+    else if (it === "ownership") o.preserveOwnership = true;
+    else if (it === "timestamps") o.preserveTimestamps = true;
+    else if (it === "links") o.preserveLinks = true;
+    else if (it === "context") o.preserveContext = true;
+    else if (it === "xattr") {
+      // accepted, nothing to copy
+    } else if (it === "all") {
+      o.preserveMode = true;
+      o.preserveOwnership = true;
+      o.preserveTimestamps = true;
+      o.preserveLinks = true;
+      o.preserveContext = true;
+    } else usageFail("invalid argument '" + it + "' for '--preserve'");
+  }
+}
+
+fn cpNoPreserveList(o: CpOpts, val: string): void {
+  const items = val.split(",");
+  for (const raw of items) {
+    const it = raw.trim();
+    if (it === "mode") o.preserveMode = false;
+    else if (it === "ownership") o.preserveOwnership = false;
+    else if (it === "timestamps") o.preserveTimestamps = false;
+    else if (it === "links") o.preserveLinks = false;
+    else if (it === "context") o.preserveContext = false;
+    else if (it === "xattr") {
+      // accepted
+    } else if (it === "all") {
+      o.preserveMode = false;
+      o.preserveOwnership = false;
+      o.preserveTimestamps = false;
+      o.preserveLinks = false;
+      o.preserveContext = false;
+    } else usageFail("invalid argument '" + it + "' for '--no-preserve'");
+  }
+}
+
+fn cpSetUpdate(o: CpOpts, val: string): void {
+  let v = "older";
+  if (val === "all") v = "all";
+  else if (val === "none") v = "none";
+  else if (val === "none-fail") v = "none-fail";
+  else if (val === "older") v = "older";
+  else usageFail("invalid argument '" + val + "' for '--update'");
+  o.update = v;
+  o.updateSet = true;
+}
+
+fn cpApplyLong(o: CpOpts, name: string, val: string, hasVal: boolean): void {
+  if (name === "archive") {
+    o.archive = true;
+    o.recursive = true;
+    o.noDeref = true;
+    o.preserveMode = true;
+    o.preserveOwnership = true;
+    o.preserveTimestamps = true;
+    o.preserveLinks = true;
+    o.preserveContext = true;
+    return;
+  }
+  if (name === "attributes-only") { o.attributesOnly = true; return; }
+  if (name === "backup") { cpSetBackup(o, val, hasVal); return; }
+  if (name === "force") { o.force = true; return; }
+  if (name === "interactive") { o.interactive = true; return; }
+  if (name === "link") { o.hardLink = true; return; }
+  if (name === "dereference") { o.deref = "L"; return; }
+  if (name === "no-clobber") { o.noClobber = true; return; }
+  if (name === "no-dereference") { o.noDeref = true; o.deref = "P"; return; }
+  if (name === "preserve") { cpPreserveList(o, hasVal ? val : "mode,ownership,timestamps"); return; }
+  if (name === "no-preserve") { cpNoPreserveList(o, val); return; }
+  if (name === "parents") { o.parents = true; return; }
+  if (name === "recursive") { o.recursive = true; return; }
+  if (name === "reflink") { o.reflink = hasVal ? val : "always"; return; }
+  if (name === "remove-destination") { o.removeDest = true; return; }
+  if (name === "sparse") { o.sparse = val; return; }
+  if (name === "strip-trailing-slashes") { o.stripTrailing = true; return; }
+  if (name === "symbolic-link") { o.symbolicLink = true; return; }
+  if (name === "suffix") { o.suffix = val; o.suffixSet = true; return; }
+  if (name === "target-directory") { o.targetDir = val; o.hasTargetDir = true; return; }
+  if (name === "no-target-directory") { o.noTargetDir = true; return; }
+  if (name === "update") { cpSetUpdate(o, hasVal ? val : "older"); return; }
+  if (name === "verbose") { o.verbose = true; return; }
+  if (name === "one-file-system") { o.oneFileSystem = true; return; }
+  if (name === "context") { return; }
+  if (name === "help") { o.help = true; return; }
+  if (name === "version") { o.version = true; return; }
+  usageFail("unrecognized option '--" + name + "'");
+}
+
+fn cpShortTakesArg(c: string): boolean {
+  return c === "S" || c === "t";
+}
+
+fn cpApplyShort(o: CpOpts, c: string, val: string, hasVal: boolean): void {
+  if (c === "a") {
+    o.archive = true;
+    o.recursive = true;
+    o.noDeref = true;
+    o.preserveMode = true;
+    o.preserveOwnership = true;
+    o.preserveTimestamps = true;
+    o.preserveLinks = true;
+    o.preserveContext = true;
+    return;
+  }
+  if (c === "b") { cpSetBackup(o, "", false); return; }
+  if (c === "d") { o.noDeref = true; o.deref = "P"; o.preserveLinks = true; return; }
+  if (c === "f") { o.force = true; return; }
+  if (c === "H") { o.deref = "H"; return; }
+  if (c === "i") { o.interactive = true; return; }
+  if (c === "l") { o.hardLink = true; return; }
+  if (c === "L") { o.deref = "L"; return; }
+  if (c === "n") { o.noClobber = true; return; }
+  if (c === "P") { o.noDeref = true; o.deref = "P"; return; }
+  if (c === "p") { o.preserveMode = true; o.preserveOwnership = true; o.preserveTimestamps = true; return; }
+  if (c === "R" || c === "r") { o.recursive = true; return; }
+  if (c === "s") { o.symbolicLink = true; return; }
+  if (c === "S") { o.suffix = val; o.suffixSet = true; return; }
+  if (c === "t") { o.targetDir = val; o.hasTargetDir = true; return; }
+  if (c === "T") { o.noTargetDir = true; return; }
+  if (c === "u") { cpSetUpdate(o, "older"); return; }
+  if (c === "v") { o.verbose = true; return; }
+  if (c === "x") { o.oneFileSystem = true; return; }
+  if (c === "Z") { return; }
+  usageFail("invalid option -- '" + c + "'");
+}
+
+fn cpParseArgs(argv: string[]): CpOpts {
+  const o = new CpOpts();
+  let i = 0;
+  let noMoreOpts = false;
+  while (i < argv.length) {
+    const a = argv[i];
+    i += 1;
+    if (noMoreOpts) {
+      o.operands.push(a);
+      continue;
+    }
+    if (a === "--") {
+      noMoreOpts = true;
+      continue;
+    }
+    if (a.length > 2 && a.substring(0, 2) === "--") {
+      let body = a.substring(2);
+      let val = "";
+      let hasVal = false;
+      const eq = body.indexOf("=");
+      if (eq >= 0) {
+        val = body.substring(eq + 1);
+        body = body.substring(0, eq);
+        hasVal = true;
+      }
+      const table = cpLongTable();
+      let match = "";
+      let matchArg = "none";
+      let exact = false;
+      let ambig = false;
+      for (const lo of table) {
+        if (lo.name === body) {
+          match = lo.name;
+          matchArg = lo.arg;
+          exact = true;
+          break;
+        }
+        if (lo.name.startsWith(body)) {
+          if (match === "") {
+            match = lo.name;
+            matchArg = lo.arg;
+          } else ambig = true;
+        }
+      }
+      if (match === "" || (ambig && !exact)) {
+        usageFail("unrecognized option '--" + body + "'");
+      }
+      if (matchArg === "req" && !hasVal) {
+        if (i >= argv.length) usageFail("option '--" + match + "' requires an argument");
+        val = argv[i];
+        i += 1;
+      }
+      cpApplyLong(o, match, val, hasVal);
+      continue;
+    }
+    if (a.length > 1 && a.charAt(0) === "-") {
+      let k = 1;
+      while (k < a.length) {
+        const c = a.charAt(k);
+        k += 1;
+        if (cpShortTakesArg(c)) {
+          let val = "";
+          if (k < a.length) {
+            val = a.substring(k);
+            k = a.length;
+          } else {
+            if (i >= argv.length) usageFail("option requires an argument -- '" + c + "'");
+            val = argv[i];
+            i += 1;
+          }
+          cpApplyShort(o, c, val, true);
+        } else {
+          cpApplyShort(o, c, "", false);
+        }
+      }
+      continue;
+    }
+    o.operands.push(a);
+  }
+  return o;
+}
+
+fn cpErrnoText(e: any): string {
+  let msg = "";
+  try {
+    msg = String(e);
+  } catch (e2) {
+    msg = "I/O error";
+  }
+  if (msg.indexOf("ENOENT") >= 0) return "No such file or directory";
+  if (msg.indexOf("EACCES") >= 0) return "Permission denied";
+  if (msg.indexOf("EEXIST") >= 0) return "File exists";
+  if (msg.indexOf("ENOTDIR") >= 0) return "Not a directory";
+  if (msg.indexOf("EISDIR") >= 0) return "Is a directory";
+  if (msg.indexOf("ELOOP") >= 0) return "Too many levels of symbolic links";
+  if (msg.indexOf("EROFS") >= 0) return "Read-only file system";
+  if (msg.indexOf("ENOSPC") >= 0) return "No space left on device";
+  if (msg.indexOf("EPERM") >= 0) return "Operation not permitted";
+  if (msg.indexOf("ENAMETOOLONG") >= 0) return "File name too long";
+  if (msg.indexOf("EINVAL") >= 0) return "Invalid argument";
+  return msg;
+}
+
+fn cpQ(s: string): string {
+  return "'" + s + "'";
+}
+
+fn cpFail(o: CpOpts, msg: string): void {
+  o.errParts.push(o.prog + ": " + msg + "\n");
+  o.exitStatus = 1;
+}
+
+fn cpWarn(o: CpOpts, msg: string): void {
+  o.errParts.push(o.prog + ": " + msg + "\n");
+}
+
+fn cpStripTrailingSlashes(s: string): string {
+  let p = s;
+  while (p.length > 1 && p.charAt(p.length - 1) === "/") p = p.substring(0, p.length - 1);
+  return p;
+}
+
+fn cpBaseName(path: string): string {
+  let p = cpStripTrailingSlashes(path);
+  const i = p.lastIndexOf("/");
+  if (i < 0) return p;
+  if (i === 0) return p.substring(1) === "" ? "/" : p.substring(1);
+  return p.substring(i + 1);
+}
+
+fn cpJoinPath(dir: string, name: string): string {
+  if (dir === "") return name;
+  if (dir.charAt(dir.length - 1) === "/") return dir + name;
+  return dir + "/" + name;
+}
+
+fn cpParentPath(path: string): string {
+  let p = path;
+  while (p.length > 1 && p.charAt(p.length - 1) === "/") p = p.substring(0, p.length - 1);
+  const i = p.lastIndexOf("/");
+  if (i < 0) return "";
+  if (i === 0) return "/";
+  return p.substring(0, i);
+}
+
+class CpStdin {
+  text: string = "";
+  loaded: boolean = false;
+  pos: number = 0;
+}
+
+fn cpReadLine(ctx: CpCtx): string {
+  if (!ctx.stdin.loaded) {
+    ctx.stdin.loaded = true;
+    try {
+      ctx.stdin.text = ctx.read();
+    } catch (e) {
+      ctx.stdin.text = "";
+    }
+  }
+  const s = ctx.stdin.text;
+  if (ctx.stdin.pos >= s.length) return "";
+  const nl = s.indexOf("\n", ctx.stdin.pos);
+  if (nl < 0) {
+    const line = s.substring(ctx.stdin.pos);
+    ctx.stdin.pos = s.length;
+    return line;
+  }
+  const line = s.substring(ctx.stdin.pos, nl);
+  ctx.stdin.pos = nl + 1;
+  return line;
+}
+
+let cpUmask: number = 18;
+
+class CpCtx {
+  o: CpOpts = new CpOpts();
+  read: () => string = () => "";
+  stdin: CpStdin = new CpStdin();
+  linkKeys: string[] = [];
+  linkPaths: string[] = [];
+}
+
+fn cpLstat(path: string): any {
+  try {
+    return fs.lstat(path);
+  } catch (e) {
+    return null;
+  }
+}
+
+fn cpStatPath(path: string): any {
+  try {
+    return fs.stat(path);
+  } catch (e) {
+    return null;
+  }
+}
+
+fn cpBackupPath(o: CpOpts, dest: string): string {
+  if (o.backup === "simple") return dest + o.suffix;
+  if (o.backup === "numbered") {
+    let n = 1;
+    while (true) {
+      const cand = dest + ".~" + String(n) + "~";
+      const st = cpLstat(cand);
+      if (st === null) return cand;
+      n += 1;
+    }
+  }
+  // existing: numbered if a numbered backup exists, else simple
+  let n = 1;
+  let foundNumbered = false;
+  while (n < 1000) {
+    const cand = dest + ".~" + String(n) + "~";
+    const st = cpLstat(cand);
+    if (st === null) break;
+    foundNumbered = true;
+    n += 1;
+  }
+  if (foundNumbered) return dest + ".~" + String(n) + "~";
+  return dest + o.suffix;
+}
+
+let cpLastBackup: string = "";
+
+fn cpMakeBackup(ctx: CpCtx, dest: string): boolean {
+  const o = ctx.o;
+  const bp = cpBackupPath(o, dest);
+  try {
+    fs.rename(dest, bp);
+  } catch (e) {
+    cpFail(o, "cannot backup " + cpQ(dest) + ": " + cpErrnoText(e));
+    return false;
+  }
+  cpLastBackup = bp;
+  return true;
+}
+
+fn cpPrompt(ctx: CpCtx, dest: string): boolean {
+  const o = ctx.o;
+  o.errParts.push(o.prog + ": overwrite " + cpQ(dest) + "? ");
+  const line = cpReadLine(ctx);
+  if (line.length > 0) {
+    const c = line.charAt(0);
+    if (c === "y" || c === "Y") return true;
+  }
+  return false;
+}
+
+fn cpVerbose(o: CpOpts, src: string, dst: string): void {
+  if (!o.verbose) return;
+  let line = cpQ(src) + " -> " + cpQ(dst);
+  if (cpLastBackup !== "") line += " (backup: " + cpQ(cpLastBackup) + ")";
+  o.outParts.push(line + "\n");
+  cpLastBackup = "";
+}
+
+fn cpCopyData(srcPath: string, fd: number): boolean {
+  let sfd = -1;
+  try {
+    sfd = fs.open(srcPath, "r");
+  } catch (e) {
+    return false;
+  }
+  while (true) {
+    let chunk: number[] = [];
+    try {
+      chunk = fs.readBytes(sfd, 65536);
+    } catch (e) {
+      fs.close(sfd);
+      return false;
+    }
+    if (chunk.length === 0) break;
+    try {
+      fs.write(fd, chunk);
+    } catch (e) {
+      fs.close(sfd);
+      return false;
+    }
+  }
+  fs.close(sfd);
+  return true;
+}
+
+fn cpApplyMeta(ctx: CpCtx, dstPath: string, st: any, isLink: boolean): void {
+  const o = ctx.o;
+  if (o.preserveOwnership) {
+    try {
+      if (isLink) fs.lchown(dstPath, st.uid, st.gid);
+      else fs.chown(dstPath, st.uid, st.gid);
+    } catch (e) {
+      // non-root cannot give files away; GNU reports nothing for cp -p
+    }
+  }
+  if (o.preserveMode && !isLink) {
+    try {
+      fs.chmod(dstPath, st.mode & 4095);
+    } catch (e) {
+      cpWarn(o, "failed to preserve permissions for " + cpQ(dstPath));
+    }
+  }
+  if (o.preserveTimestamps) {
+    try {
+      if (isLink) fs.lutimes(dstPath, st.atimeMs / 1000, st.mtimeMs / 1000);
+      else fs.utimes(dstPath, st.atimeMs / 1000, st.mtimeMs / 1000);
+    } catch (e) {
+      cpWarn(o, "failed to preserve times for " + cpQ(dstPath));
+    }
+  }
+}
+
+fn cpCopySymlink(ctx: CpCtx, srcPath: string, dstPath: string, srcLst: any): void {
+  const o = ctx.o;
+  let target = "";
+  try {
+    target = fs.readlink(srcPath);
+  } catch (e) {
+    cpFail(o, "cannot read symbolic link " + cpQ(srcPath) + ": " + cpErrnoText(e));
+    return;
+  }
+  const dstSt = cpLstat(dstPath);
+  if (dstSt !== null) {
+    if (o.noClobber) return;
+    if (dstSt.isDirectory) {
+      cpFail(o, "cannot overwrite directory " + cpQ(dstPath) + " with non-directory " + cpQ(srcPath));
+      return;
+    }
+    if (o.interactive) {
+      if (!cpPrompt(ctx, dstPath)) {
+        o.exitStatus = 1;
+        return;
+      }
+    }
+    if (o.backup !== "none") {
+      if (!cpMakeBackup(ctx, dstPath)) return;
+    } else {
+      try {
+        fs.unlink(dstPath);
+      } catch (e) {
+        cpFail(o, "cannot remove " + cpQ(dstPath) + ": " + cpErrnoText(e));
+        return;
+      }
+    }
+  }
+  try {
+    fs.symlink(target, dstPath);
+  } catch (e) {
+    cpFail(o, "cannot create symbolic link " + cpQ(dstPath) + " to " + cpQ(target) + ": " + cpErrnoText(e));
+    return;
+  }
+  cpApplyMeta(ctx, dstPath, srcLst, true);
+  cpVerbose(o, srcPath, dstPath);
+}
+
+fn cpCopyFile(ctx: CpCtx, srcPath: string, dstPath: string, st: any): void {
+  const o = ctx.o;
+  if (o.symbolicLink) {
+    if (srcPath.charAt(0) !== "/" && dstPath.indexOf("/") >= 0) {
+      cpFail(o, dstPath + ": can make relative symbolic links only in current directory");
+      return;
+    }
+    if (cpLstat(dstPath) !== null) {
+      cpFail(o, "cannot create symbolic link " + cpQ(dstPath) + " to " + cpQ(srcPath) + ": File exists");
+      return;
+    }
+    try {
+      fs.symlink(srcPath, dstPath);
+    } catch (e) {
+      cpFail(o, "cannot create symbolic link " + cpQ(dstPath) + " to " + cpQ(srcPath) + ": " + cpErrnoText(e));
+      return;
+    }
+    cpVerbose(o, srcPath, dstPath);
+    return;
+  }
+  if (o.hardLink) {
+    if (cpLstat(dstPath) !== null) {
+      cpFail(o, "cannot create hard link " + cpQ(dstPath) + " to " + cpQ(srcPath) + ": File exists");
+      return;
+    }
+    try {
+      fs.link(srcPath, dstPath);
+    } catch (e) {
+      cpFail(o, "cannot create hard link " + cpQ(dstPath) + " to " + cpQ(srcPath) + ": " + cpErrnoText(e));
+      return;
+    }
+    cpVerbose(o, srcPath, dstPath);
+    return;
+  }
+  let dstSt = cpLstat(dstPath);
+  if (dstSt !== null && dstSt.dev === st.dev && dstSt.ino === st.ino) {
+    if (o.removeDest) {
+      try {
+        fs.unlink(dstPath);
+        dstSt = null;
+      } catch (e) {
+        cpFail(o, "cannot remove " + cpQ(dstPath) + ": " + cpErrnoText(e));
+        return;
+      }
+    } else {
+      cpFail(o, cpQ(srcPath) + " and " + cpQ(dstPath) + " are the same file");
+      return;
+    }
+  }
+  if (dstSt !== null && dstSt.isSymbolicLink) {
+    const followed = cpStatPath(dstPath);
+    if (followed !== null && followed.dev === st.dev && followed.ino === st.ino) {
+      cpFail(o, cpQ(srcPath) + " and " + cpQ(dstPath) + " are the same file");
+      return;
+    }
+  }
+  if (dstSt !== null) {
+    if (o.noClobber) {
+      if (o.update === "none-fail") o.exitStatus = 1;
+      return;
+    }
+    if (o.updateSet && o.update === "none") return;
+    if (o.updateSet && o.update === "older") {
+      if (st.mtimeMs <= dstSt.mtimeMs) return;
+    }
+    if (dstSt.isDirectory) {
+      cpFail(o, "cannot overwrite directory " + cpQ(dstPath) + " with non-directory " + cpQ(srcPath));
+      return;
+    }
+    if (o.interactive) {
+      if (!cpPrompt(ctx, dstPath)) {
+        o.exitStatus = 1;
+        return;
+      }
+    }
+    if (o.backup !== "none") {
+      if (!cpMakeBackup(ctx, dstPath)) return;
+    } else if (o.removeDest) {
+      try {
+        fs.unlink(dstPath);
+      } catch (e) {
+        cpFail(o, "cannot remove " + cpQ(dstPath) + ": " + cpErrnoText(e));
+        return;
+      }
+    }
+  }
+  if (o.preserveLinks) {
+    const key = String(st.dev) + ":" + String(st.ino);
+    let found = "";
+    for (let i = 0; i < ctx.linkKeys.length; i++) {
+      if (ctx.linkKeys[i] === key) found = ctx.linkPaths[i];
+    }
+    if (found !== "") {
+      const pre = cpLstat(dstPath);
+      if (pre !== null) {
+        if (o.backup !== "none") {
+          if (!cpMakeBackup(ctx, dstPath)) return;
+        } else {
+          try {
+            fs.unlink(dstPath);
+          } catch (e) {
+            cpFail(o, "cannot remove " + cpQ(dstPath) + ": " + cpErrnoText(e));
+            return;
+          }
+        }
+      }
+      try {
+        fs.link(found, dstPath);
+      } catch (e) {
+        cpFail(o, "cannot create hard link " + cpQ(dstPath) + " to " + cpQ(found) + ": " + cpErrnoText(e));
+        return;
+      }
+      cpVerbose(o, srcPath, dstPath);
+      return;
+    }
+    ctx.linkKeys.push(key);
+    ctx.linkPaths.push(dstPath);
+  }
+  const newMode = st.mode & 511;
+  cpVerbose(o, srcPath, dstPath);
+  let fd = -1;
+  try {
+    fd = fs.open(dstPath, "w", newMode);
+  } catch (e) {
+    if (o.force) {
+      try {
+        fs.unlink(dstPath);
+      } catch (e2) {
+        // fall through to the error below
+      }
+      try {
+        fd = fs.open(dstPath, "w", newMode);
+      } catch (e3) {
+        cpFail(o, "cannot create regular file " + cpQ(dstPath) + ": " + cpErrnoText(e3));
+        return;
+      }
+    } else {
+      cpFail(o, "cannot create regular file " + cpQ(dstPath) + ": " + cpErrnoText(e));
+      return;
+    }
+  }
+  if (!o.attributesOnly) {
+    const ok = cpCopyData(srcPath, fd);
+    if (!ok) {
+      fs.close(fd);
+      cpFail(o, "error reading " + cpQ(srcPath) + ": " + "Input/output error");
+      return;
+    }
+  } else {
+    try {
+      fs.ftruncate(fd, 0);
+    } catch (e) {
+      // ignore
+    }
+  }
+  fs.close(fd);
+  cpApplyMeta(ctx, dstPath, st, false);
+}
+
+fn cpIsInside(parent: string, child: string): boolean {
+  let p = parent;
+  let c = child;
+  try {
+    p = fs.realpath(parent);
+  } catch (e) {
+    p = parent;
+  }
+  try {
+    const par = cpParentPath(child);
+    c = fs.realpath(par === "" ? "." : par);
+    c = cpJoinPath(c, cpBaseName(child));
+  } catch (e) {
+    c = child;
+  }
+  if (c === p) return true;
+  return c.startsWith(p + "/");
+}
+
+fn cpCopyDir(ctx: CpCtx, srcPath: string, dstPath: string, st: any): void {
+  const o = ctx.o;
+  const dstSt = cpLstat(dstPath);
+  if (dstSt !== null) {
+    if (!dstSt.isDirectory) {
+      cpFail(o, "cannot overwrite non-directory " + cpQ(dstPath) + " with directory " + cpQ(srcPath));
+      return;
+    }
+  } else {
+    if (cpIsInside(srcPath, dstPath)) {
+      cpFail(o, "cannot copy a directory, " + cpQ(srcPath) + ", into itself, " + cpQ(dstPath));
+      return;
+    }
+    try {
+      fs.mkdir(dstPath, st.mode & 511);
+    } catch (e) {
+      cpFail(o, "cannot create directory " + cpQ(dstPath) + ": " + cpErrnoText(e));
+      return;
+    }
+  }
+  let names: string[] = [];
+  try {
+    names = fs.readdir(srcPath);
+  } catch (e) {
+    cpFail(o, "cannot open " + cpQ(srcPath) + " for reading: " + cpErrnoText(e));
+    return;
+  }
+  if (dstSt === null) cpVerbose(o, srcPath, dstPath);
+  // keep the directory writable while filling it
+  let cur = dstSt !== null ? dstSt : cpLstat(dstPath);
+  if (cur !== null && (cur.mode & 448) !== 448) {
+    try {
+      fs.chmod(dstPath, (cur.mode & 4095) | 448);
+    } catch (e) {
+      // ignore
+    }
+  }
+  const dirsFirst: string[] = [];
+  const rest: string[] = [];
+  for (const name of names) {
+    const s = cpJoinPath(srcPath, name);
+    const slst = cpLstat(s);
+    if (slst !== null && slst.isDirectory && !slst.isSymbolicLink) dirsFirst.push(name);
+    else rest.push(name);
+  }
+  const ordered: string[] = [];
+  for (const n of dirsFirst) ordered.push(n);
+  for (const n of rest) ordered.push(n);
+  for (const name of ordered) {
+    const s = cpJoinPath(srcPath, name);
+    const d = cpJoinPath(dstPath, name);
+    const slst = cpLstat(s);
+    if (slst === null) {
+      cpFail(o, "cannot stat " + cpQ(s) + ": No such file or directory");
+      continue;
+    }
+    cpCopySource(ctx, s, d, slst, false);
+  }
+  if (o.preserveMode) {
+    try {
+      fs.chmod(dstPath, st.mode & 4095);
+    } catch (e) {
+      cpWarn(o, "failed to preserve permissions for " + cpQ(dstPath));
+    }
+  } else if (dstSt === null) {
+    try {
+      fs.chmod(dstPath, (st.mode & 511) & ~cpUmask);
+    } catch (e) {
+      // ignore
+    }
+  }
+  if (o.preserveOwnership) {
+    try {
+      fs.chown(dstPath, st.uid, st.gid);
+    } catch (e) {
+      // ignore
+    }
+  }
+  if (o.preserveTimestamps) {
+    try {
+      fs.utimes(dstPath, st.atimeMs / 1000, st.mtimeMs / 1000);
+    } catch (e) {
+      cpWarn(o, "failed to preserve times for " + cpQ(dstPath));
+    }
+  }
+}
+
+fn cpCopySource(ctx: CpCtx, srcPath: string, dstPath: string, srcLst: any, topLevel: boolean): void {
+  const o = ctx.o;
+  cpLastBackup = "";
+  let st = srcLst;
+  let copyAsLink = false;
+  if (srcLst.isSymbolicLink) {
+    if (o.deref === "L") {
+      const t = cpStatPath(srcPath);
+      if (t === null) {
+        cpFail(o, "cannot stat " + cpQ(srcPath) + ": No such file or directory");
+        return;
+      }
+      st = t;
+    } else if (o.deref === "H") {
+      if (topLevel) {
+        const t = cpStatPath(srcPath);
+        if (t === null) {
+          cpFail(o, "cannot stat " + cpQ(srcPath) + ": No such file or directory");
+          return;
+        }
+        st = t;
+      } else copyAsLink = true;
+    } else if (o.deref === "P") {
+      copyAsLink = true;
+    } else {
+      if (o.recursive) copyAsLink = true;
+      else {
+        const t = cpStatPath(srcPath);
+        if (t === null) {
+          cpFail(o, "cannot stat " + cpQ(srcPath) + ": No such file or directory");
+          return;
+        }
+        st = t;
+      }
+    }
+  }
+  if (copyAsLink) {
+    if (o.hardLink) {
+      if (cpLstat(dstPath) !== null) {
+        cpFail(o, "cannot create hard link " + cpQ(dstPath) + " to " + cpQ(srcPath) + ": File exists");
+        return;
+      }
+      try {
+        fs.link(srcPath, dstPath);
+      } catch (e) {
+        cpFail(o, "cannot create hard link " + cpQ(dstPath) + " to " + cpQ(srcPath) + ": " + cpErrnoText(e));
+        return;
+      }
+      cpVerbose(o, srcPath, dstPath);
+      return;
+    }
+    cpCopySymlink(ctx, srcPath, dstPath, srcLst);
+    return;
+  }
+  if (st.isDirectory) {
+    if (!o.recursive) {
+      cpFail(o, "-r not specified; omitting directory " + cpQ(srcPath));
+      return;
+    }
+    cpCopyDir(ctx, srcPath, dstPath, st);
+    return;
+  }
+  cpCopyFile(ctx, srcPath, dstPath, st);
+}
+
+export fn runCp(argv: string[], read: () => string, prog: string): Result {
+  const res = new Result();
+  let o = new CpOpts();
+  o.prog = prog;
+  try {
+    o = cpParseArgs(argv);
+    o.prog = prog;
+  } catch (e) {
+    const em: any = e;
+    res.err = prog + ": " + String(em.message) + "\nTry '" + prog + " --help' for more information.\n";
+    res.code = 1;
+    return res;
+  }
+  if (o.help) {
+    res.out = cpHelpText(prog);
+    return res;
+  }
+  if (o.version) {
+    res.out = prog + " (spoke) 0.1.0\n";
+    return res;
+  }
+  try {
+    cpUmask = os.umask(0);
+    os.umask(cpUmask);
+  } catch (e) {
+    cpUmask = 18;
+  }
+  const ctx = new CpCtx();
+  ctx.o = o;
+  ctx.read = read;
+  let sources: string[] = [];
+  let dest = "";
+  if (o.hasTargetDir) {
+    dest = o.targetDir;
+    if (o.operands.length === 0) {
+      res.err = prog + ": missing file operand\nTry '" + prog + " --help' for more information.\n";
+      res.code = 1;
+      return res;
+    }
+    for (const a of o.operands) sources.push(a);
+  } else {
+    if (o.operands.length === 0) {
+      res.err = prog + ": missing file operand\nTry '" + prog + " --help' for more information.\n";
+      res.code = 1;
+      return res;
+    }
+    if (o.operands.length === 1) {
+      res.err = prog + ": missing destination file operand after " + cpQ(o.operands[0]) + "\nTry '" + prog + " --help' for more information.\n";
+      res.code = 1;
+      return res;
+    }
+    dest = o.operands[o.operands.length - 1];
+    for (let i = 0; i < o.operands.length - 1; i++) sources.push(o.operands[i]);
+  }
+  if (o.stripTrailing) {
+    const ns: string[] = [];
+    for (const s of sources) ns.push(cpStripTrailingSlashes(s));
+    sources = ns;
+  }
+  const destSt = cpStatPath(dest);
+  const destIsDir = destSt !== null && destSt.isDirectory;
+  const needDir = sources.length > 1 || o.hasTargetDir;
+  if (needDir && !destIsDir && !o.noTargetDir) {
+    if (destSt === null) cpFail(o, "target " + cpQ(dest) + ": No such file or directory");
+    else cpFail(o, "target " + cpQ(dest) + ": Not a directory");
+    res.err = o.errParts.join("");
+    res.code = 1;
+    return res;
+  }
+  if (o.noTargetDir && o.hasTargetDir) {
+    cpFail(o, "cannot combine --target-directory (-t) and --no-target-directory (-T)");
+    res.err = o.errParts.join("");
+    res.code = 1;
+    return res;
+  }
+  if (o.noTargetDir && destIsDir) {
+    for (const src of sources) {
+      const sst = cpStatPath(src);
+      if (sst !== null && !sst.isDirectory) {
+        cpFail(o, "cannot overwrite directory " + cpQ(dest) + " with non-directory " + cpQ(src));
+      }
+    }
+    if (o.exitStatus !== 0) {
+      res.err = o.errParts.join("");
+      res.code = 1;
+      return res;
+    }
+  }
+  for (const src of sources) {
+    const srcLst = cpLstat(src);
+    if (srcLst === null) {
+      let errText = "No such file or directory";
+      try {
+        fs.lstat(src);
+      } catch (e) {
+        errText = cpErrnoText(e);
+      }
+      cpFail(o, "cannot stat " + cpQ(src) + ": " + errText);
+      continue;
+    }
+    let dstPath = "";
+    if (destIsDir || o.hasTargetDir) {
+      if (o.parents) {
+        let rel = src;
+        while (rel.charAt(0) === "/") rel = rel.substring(1);
+        dstPath = cpJoinPath(dest, rel);
+        let dirs = cpParentPath(dstPath);
+        if (dirs !== "") {
+          try {
+            fs.mkdir(dirs, { recursive: true });
+          } catch (e) {
+            cpFail(o, "cannot make directory " + cpQ(dirs) + ": " + cpErrnoText(e));
+            continue;
+          }
+        }
+      } else {
+        dstPath = cpJoinPath(dest, cpBaseName(src));
+      }
+    } else {
+      dstPath = dest;
+    }
+    cpCopySource(ctx, src, dstPath, srcLst, true);
+  }
+  res.out = o.outParts.join("");
+  res.err = o.errParts.join("");
+  res.code = o.exitStatus;
+  return res;
+}
+
+fn cpHelpText(prog: string): string {
+  const lines: string[] = [];
+  lines.push("Usage: " + prog + " [OPTION]... [-T] SOURCE DEST");
+  lines.push("  or:  " + prog + " [OPTION]... SOURCE... DIRECTORY");
+  lines.push("  or:  " + prog + " [OPTION]... -t DIRECTORY SOURCE...");
+  lines.push("Copy SOURCE to DEST, or multiple SOURCE(s) to DIRECTORY.");
+  lines.push("");
+  lines.push("  -a, --archive                same as -dR --preserve=all");
+  lines.push("      --attributes-only        don't copy the file data, just the attributes");
+  lines.push("  -b                           like --backup but does not accept an argument");
+  lines.push("  -d                           same as --no-dereference --preserve=links");
+  lines.push("  -f, --force                  if an existing destination file cannot be opened, remove it and try again");
+  lines.push("  -H                           follow command-line symbolic links in SOURCE");
+  lines.push("  -i, --interactive            prompt before overwrite");
+  lines.push("  -l, --link                   hard link files instead of copying");
+  lines.push("  -L, --dereference            always follow symbolic links in SOURCE");
+  lines.push("  -n, --no-clobber             do not overwrite an existing file");
+  lines.push("  -P, --no-dereference         never follow symbolic links in SOURCE");
+  lines.push("  -p                           same as --preserve=mode,ownership,timestamps");
+  lines.push("      --preserve[=ATTR_LIST]   preserve the specified attributes");
+  lines.push("      --no-preserve=ATTR_LIST  don't preserve the specified attributes");
+  lines.push("      --parents                use full source file name under DIRECTORY");
+  lines.push("  -R, -r, --recursive          copy directories recursively");
+  lines.push("      --remove-destination     remove each existing destination file before attempting to open it");
+  lines.push("      --strip-trailing-slashes remove any trailing slashes from each SOURCE argument");
+  lines.push("  -s, --symbolic-link          make symbolic links instead of copies");
+  lines.push("  -S, --suffix=SUFFIX          override the usual backup suffix");
+  lines.push("  -t, --target-directory=DIRECTORY  copy all SOURCE arguments into DIRECTORY");
+  lines.push("  -T, --no-target-directory    treat DEST as a normal file");
+  lines.push("  -u, --update[=UPDATE]        control which existing files are updated");
+  lines.push("  -v, --verbose                explain what is being done");
+  lines.push("  -x, --one-file-system        stay on this file system");
+  lines.push("      --help                   display this help and exit");
+  lines.push("      --version                output version information and exit");
+  return lines.join("\n") + "\n";
+}

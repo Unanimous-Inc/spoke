@@ -194,9 +194,9 @@ symlink target, hard-link identity) for every extract case. Fixture archives
 are written by GNU and then read by spoke in every list, extract, compare,
 update and delete case, so each reader is held to GNU's own output.
 
-All seventeen applets are now in the tree, covered by GNU differential suites:
+All eighteen applets are now in the tree, covered by GNU differential suites:
 the eleven tier-1 tools, the five tier-2 applets `sed`, `od`, `awk`, `diff` and
-`tar`, and `ls`.
+`tar`, `ls`, and `cp`.
 
 `ls` has landed as the first coreutils directory listing: a port of GNU
 coreutils 9.12's `ls` option surface, column layouts and messages. It covers
@@ -271,6 +271,8 @@ src/tar.tdm        the archiver (GNU tar 1.35 port)
 tests/compat-tar.tdm the GNU differential suite for tar
 src/ls.tdm         the directory lister (GNU coreutils 9.12 ls)
 tests/compat-ls.tdm the GNU differential suite for ls
+src/cp.tdm         the file copier (GNU coreutils 9.12 cp)
+tests/compat-cp.tdm the GNU differential suite for cp
 tests/pattern.tdm  the pattern engine on its own
 bench/bench.sh     grep against GNU grep on the same bytes, load-gated, ABBA medians
 bench/mkcorpus.py  the deterministic corpus the bench reads
@@ -461,6 +463,47 @@ its columns in the interpreter, about half a millisecond an entry; it is still
 inside the two-second bar. The four rows are in `bench/commands.sh`.
 Re-measure on a quiet box.
 
+`cp` was measured on the same deep tree (28,490,561 bytes over 780 files) and
+on `big.txt` (104,857,872 bytes, both from `bench/mkcorpus.py`), five runs per
+case at load average 5.0 to 6.4, medians:
+
+| case | spoke ms | GNU cp 9.12 ms |
+|------|----------|----------------|
+| `cp big.txt out` | 3342 | 82 |
+| `cp -r tree out` | 909 | 62 |
+| `cp -a tree out` | 1121 | 66 |
+
+All three are tens of times slower than GNU and the big-file copy is over the
+two-second bar: the data is moved byte array to byte array in the interpreter,
+so the cost tracks the bytes written rather than the entries touched (the
+104 MB file takes about three times what the 28 MB tree does). The three rows
+are in `bench/commands.sh`. Re-measure on a quiet box.
+
+`cp` has landed as the first of the file-management family: a port of GNU
+coreutils 9.12's `cp`. It copies files, symlinks and directory trees
+recursively (`-r`/`-R`), with the `-a`/`-d` archive modes, `-p` and
+`--preserve=mode,ownership,timestamps,links,context,all`/`--no-preserve`, the
+symlink policies `-H`, `-L`, `-P` and the default that dereferences a
+command-line symlink in a plain copy and keeps symlinks in a recursive copy;
+overwrite control `-f`, `-i` (prompting), `-n`, `-u`/`--update=older|none|none-fail|all`,
+`--remove-destination`; backups `-b`, `--backup=none|simple|numbered|existing`
+and `-S SUFFIX`; `-l` hard links and `-s` symbolic links; `-t DIR`/`-T`, the
+`--parents` path replication, `--attributes-only`, `-x`, `--strip-trailing-slashes`,
+`-v` (including GNU's `(backup: 'name')` suffix on the verbose line), `--help`
+and `--version`. Directories are created with the source mode masked by the
+umask and restored afterwards, read-only source trees copy correctly, hard
+links are preserved when asked, and the diagnostics are GNU's (`cannot stat`,
+`-r not specified; omitting directory`, `are the same file`, `cannot overwrite
+directory`, `cannot create regular file`, `cannot combine --target-directory
+(-t) and --no-target-directory (-T)`, the `overwrite 'x'? ` prompt on stderr)
+with exit status 1 on any failure.
+
+`tests/compat-cp.tdm` runs real GNU cp 9.12 and spoke's `cp` on two identical
+copies of the same fixture tree and requires identical stdout, stderr, exit
+status and resulting trees (type, mode, mtime, size, content, symlink target
+and hard-link identity): 96 cases covering the option surface, the error paths
+and read-only directories, plus `--parents`, `-t`, `-T`, backups and prompts.
+
 ## Known differences
 
 - `--no-ignore` is the default flipped: spoke skips `.git`, `node_modules` and
@@ -510,6 +553,14 @@ Re-measure on a quiet box.
 - `diff` quoting and timestamps are C-locale: shell quoting of file names and
   the `YYYY-MM-DD HH:MM:SS.nnnnnnnnn ±HHMM` header format do not follow a
   non-C `LC_TIME` or locale quoting style.
+- `cp` does not create sparse files (`--sparse` is accepted and ignored),
+  does not reflink (`--reflink` accepted and ignored), does not copy special
+  files (FIFOs and device nodes are skipped without a message), does not
+  enforce `-x`/`--one-file-system` across filesystems, and does not copy
+  xattrs or SELinux contexts (`-Z` and `--context` are accepted and ignored).
+- `cp` refuses a directory copy into a subdirectory of itself before copying
+  anything; GNU creates the destination, copies what it can and then reports
+  the same `cannot copy a directory into itself` error.
 - `ls` accepts `--color[=WHEN]` but never emits colour: `LS_COLORS` is not
   parsed and no escape sequences are written. `-D`/`--dired` and
   `--hyperlink` are accepted and ignored, and `--time=birth` falls back to
