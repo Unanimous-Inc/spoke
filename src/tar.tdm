@@ -4213,3 +4213,307 @@ fn extractArchive(o: Opts): void {
   if (o.totals) printTotals(o, false, r.bytesRead, Date.now() - startMs);
 }
 
+fn readerFileOffset(r: ArchiveReader): number {
+  return r.bytesRead - (r.buf.length - r.pos);
+}
+
+fn openReaderPath(o: Opts, path: string): ArchiveReader {
+  const saved = o.archive;
+  o.archive = path;
+  const r = openReader(o);
+  o.archive = saved;
+  return r;
+}
+
+class ScanMember {
+  h: Header = new Header();
+  start: number = 0;
+  dataStart: number = 0;
+  end: number = 0;
+  constructor(h: Header, start: number, dataStart: number, end: number) {
+    this.h = h;
+    this.start = start;
+    this.dataStart = dataStart;
+    this.end = end;
+  }
+}
+
+class ScanResult {
+  members: ScanMember[] = [];
+  endPos: number = 0;
+  label: string = "";
+  hasLabel: boolean = false;
+}
+
+fn scanArchive(o: Opts, path: string): ScanResult {
+  const res = new ScanResult();
+  const r = openReaderPath(o, path);
+  r.prevStatus = "unread";
+  while (true) {
+    r.memberStart = readerFileOffset(r);
+    const h = readNextHeader(r, o);
+    if (h === null) break;
+    const start = r.memberStart;
+    const dataStart = readerFileOffset(r);
+    if (h.typeflag === "V") {
+      res.label = h.name;
+      res.hasLabel = true;
+      readerSkipData(r, h.size);
+      continue;
+    }
+    readerSkipData(r, h.size);
+    const end = readerFileOffset(r);
+    res.members.push(new ScanMember(h, start, dataStart, end));
+  }
+  if (r.zeroOffset >= 0) res.endPos = r.zeroOffset;
+  else res.endPos = r.bytesRead;
+  closeReader(r);
+  return res;
+}
+
+fn readStdinToTemp(o: Opts, prefix: string): string {
+  const path = makeTempFile(o, prefix);
+  const fd = fs.open(path, "w", 420);
+  while (true) {
+    const chunk = fs.readBytes(0, 65536);
+    if (chunk.length === 0) break;
+    fs.write(fd, chunk);
+  }
+  fs.close(fd);
+  return path;
+}
+
+fn appendUpdateArchive(o: Opts, isUpdate: boolean): void {
+  let path = o.archive;
+  let filterIn = false;
+  if (path === "-") {
+    path = readStdinToTemp(o, "/tmp/spoke-tar-upd-");
+    filterIn = true;
+  }
+  let exists = true;
+  try {
+    fs.stat(path);
+  } catch (e) {
+    exists = false;
+  }
+  if (!exists) {
+    createArchive(o);
+    return;
+  }
+  const scan = scanArchive(o, path);
+  const pendingNames: string[] = [];
+  const pendingDirs: string[] = [];
+  for (let i = 0; i < o.names.length; i++) {
+    pendingNames.push(o.names[i]);
+    pendingDirs.push(o.nameDirs[i]);
+  }
+  if (isUpdate) {
+    for (const m of scan.members) {
+      for (let i = 0; i < pendingNames.length; i++) {
+        if (pendingNames[i] === "") continue;
+        if (!memberMatches(o, m.h.name, pendingNames[i])) continue;
+        const full = joinDirPath(pendingDirs[i], pendingNames[i]);
+        let st: any = null;
+        try {
+          if (o.dereference) st = fs.stat(full);
+          else st = fs.lstat(full);
+        } catch (e) {
+          continue;
+        }
+        if (st.isDirectory) {
+          let entries: string[] = [];
+          try {
+            entries = fs.readdir(full);
+          } catch (e) {
+            entries = [];
+          }
+          if (o.sortOrder === "name") entries.sort();
+          const base = pendingNames[i];
+          for (const ent of entries) {
+            pendingNames.push(base + "/" + ent);
+            pendingDirs.push(pendingDirs[i]);
+          }
+          pendingNames[i] = "";
+        } else if (Math.floor(st.mtimeMs / 1000) <= m.h.mtime) {
+          pendingNames[i] = "";
+        }
+      }
+    }
+  }
+  let fd = -1;
+  try {
+    fd = fs.open(path, "r+");
+  } catch (e) {
+    fail(path + ": Cannot open: " + errnoText(e));
+  }
+  fs.lseek(fd, scan.endPos, "set");
+  const w = new ArchiveWriter();
+  w.o = o;
+  w.fd = fd;
+  w.recordBytes = o.blockingFactor * 512;
+  w.isStdout = true;
+  const cs = new CreateState();
+  cs.o = o;
+  cs.w = w;
+  cs.startMs = Date.now();
+  if (path !== "-") {
+    try {
+      const ast = fs.stat(path);
+      cs.archDev = ast.dev;
+      cs.archIno = ast.ino;
+      cs.hasArchStat = true;
+    } catch (e) {
+      cs.hasArchStat = false;
+    }
+  }
+  for (let i = 0; i < pendingNames.length; i++) {
+    if (pendingNames[i] === "") continue;
+    const full = joinDirPath(pendingDirs[i], pendingNames[i]);
+    const stored = stripTrailingSlashes(saferName(o, pendingNames[i], false));
+    cs.blocksWritten = w.blocksWritten;
+    dumpEntry(cs, full, pendingNames[i], stored, true, 0);
+  }
+  padBlock(w);
+  writeBlock(w, zeroBlock());
+  writeBlock(w, zeroBlock());
+  flushWriter(w);
+  const total = scan.endPos + w.bytesWritten;
+  const rem = total % w.recordBytes;
+  let finalSize = total;
+  if (rem !== 0) {
+    const padBytes: number[] = [];
+    for (let i = 0; i < w.recordBytes - rem; i++) padBytes.push(0);
+    fs.write(fd, padBytes);
+    finalSize = total + w.recordBytes - rem;
+  }
+  fs.ftruncate(fd, finalSize);
+  fs.close(fd);
+  if (filterIn) {
+    const bytes = fs.readFileBytes(path);
+    fs.write(1, bytes);
+  }
+  if (o.totals) printTotals(o, true, w.bytesWritten, Date.now() - cs.startMs);
+}
+
+fn deleteFromArchive(o: Opts): void {
+  let path = o.archive;
+  let filterIn = false;
+  if (path === "-") {
+    path = readStdinToTemp(o, "/tmp/spoke-tar-del-");
+    filterIn = true;
+  }
+  const scan = scanArchive(o, path);
+  const nm = newNameMatch(o);
+  const keep: boolean[] = [];
+  for (const m of scan.members) {
+    let del = false;
+    if (nm.names.length > 0) {
+      const idx = matchMemberName(o, nm, m.h.name);
+      if (idx >= 0) {
+        const isDirPrefix = m.h.name.length > nm.names[idx].length && m.h.name.charAt(nm.names[idx].length) === "/" && !o.noRecursion;
+        if (!isDirPrefix || nm.foundCounts[idx] === 0) nm.foundCounts[idx] += 1;
+        if (!o.hasOccurrence || nm.foundCounts[idx] === o.occurrence) del = true;
+      }
+    }
+    keep.push(!del);
+  }
+  const tmp = makeTempFile(o, "/tmp/spoke-tar-del-");
+  const outFd = fs.open(tmp, "w", 420);
+  const inFd = fs.open(path, "r");
+  let written = 0;
+  for (let i = 0; i < scan.members.length; i++) {
+    if (!keep[i]) continue;
+    const m = scan.members[i];
+    let off = m.start;
+    let left = m.end - m.start;
+    while (left > 0) {
+      const want = left < 65536 ? left : 65536;
+      fs.lseek(inFd, off, "set");
+      const chunk = fs.readBytes(inFd, want);
+      if (chunk.length === 0) break;
+      fs.write(outFd, chunk);
+      off += chunk.length;
+      left -= chunk.length;
+      written += chunk.length;
+    }
+  }
+  const z = zeroBlock();
+  fs.write(outFd, z);
+  fs.write(outFd, z);
+  written += 1024;
+  const rec = o.blockingFactor * 512;
+  const rem = written % rec;
+  if (rem !== 0) {
+    const padBytes: number[] = [];
+    for (let i = 0; i < rec - rem; i++) padBytes.push(0);
+    fs.write(outFd, padBytes);
+  }
+  fs.close(outFd);
+  fs.close(inFd);
+  const bytes = fs.readFileBytes(tmp);
+  const wfd = fs.open(path, "w", 420);
+  fs.write(wfd, bytes);
+  fs.close(wfd);
+  if (filterIn) fs.write(1, bytes);
+  if (nm.names.length > 0) namesNotFound(o, nm);
+}
+
+fn catenateArchive(o: Opts): void {
+  const scan = scanArchive(o, o.archive);
+  let fd = -1;
+  try {
+    fd = fs.open(o.archive, "r+");
+  } catch (e) {
+    fail(o.archive + ": Cannot open: " + errnoText(e));
+  }
+  fs.lseek(fd, scan.endPos, "set");
+  let written = 0;
+  for (let i = 0; i < o.names.length; i++) {
+    const src = joinDirPath(o.nameDirs[i], o.names[i]);
+    let sfd = -1;
+    try {
+      sfd = fs.open(src, "r");
+    } catch (e) {
+      errMsg(o, quoteName(o, src) + ": Cannot open: " + errnoText(e));
+      continue;
+    }
+    let pending: number[] = [];
+    while (true) {
+      const chunk = fs.readBytes(sfd, 65536);
+      if (chunk.length === 0) break;
+      for (const b of chunk) pending.push(b);
+      let off = 0;
+      while (pending.length - off >= 512) {
+        const blk: number[] = [];
+        for (let k = 0; k < 512; k++) blk.push(pending[off + k]);
+        fs.write(fd, blk);
+        written += 512;
+        off += 512;
+      }
+      pending = pending.slice(off);
+    }
+    fs.close(sfd);
+    if (pending.length > 0) {
+      while (pending.length < 512) pending.push(0);
+      fs.write(fd, pending);
+      written += 512;
+    }
+  }
+  const z = zeroBlock();
+  fs.write(fd, z);
+  fs.write(fd, z);
+  written += 1024;
+  const rec = o.blockingFactor * 512;
+  const total = scan.endPos + written;
+  const rem = total % rec;
+  let finalSize = total;
+  if (rem !== 0) {
+    const padBytes: number[] = [];
+    for (let i = 0; i < rec - rem; i++) padBytes.push(0);
+    fs.write(fd, padBytes);
+    finalSize = total + rec - rem;
+  }
+  fs.ftruncate(fd, finalSize);
+  fs.close(fd);
+}
+
