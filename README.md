@@ -44,8 +44,15 @@ status. `tests/compat-tr.tdm` holds 44 differential cases.
 
 `sort` has landed: `-n`, `-r`, `-u`, `-f`, `-b`, `-d`, `-i`, `-s`, `-c`, `-C`,
 `-k` key specs with field/character ranges and per-key flags, `-t`, `-m`, `-o`
-and GNU's last-resort comparison rules. `tests/compat-sort.tdm` holds 63
-differential cases.
+and GNU's last-resort comparison rules. `tests/compat-sort.tdm` holds 75
+differential cases, ten of them with the run bound forced to 16 bytes so the
+spill and merge path is the one under test. Input streams through a fixed read
+window into a bounded line buffer (64 MB by default, `SPOKE_SORT_BUFFER`
+overrides it); a full buffer is sorted, written to a `run-N` file under a
+`fs.mkdtemp` directory and cleared, and `finish` k-way merges the runs through
+streaming readers before removing the directory. A plain whole-line sort hands
+each run to the runtime's C sort with no comparator, and reverses it in place
+for `-r`, instead of comparing through the interpreted key path.
 
 `find` has landed: pathless default `.`, `-name`, `-iname`, `-path`, `-ipath`,
 glob wildcards with classes, `-type`, `-maxdepth`, `-mindepth`, `-empty`,
