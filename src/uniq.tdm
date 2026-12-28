@@ -111,16 +111,19 @@ export fn parseArgs(argv: string[]): Opts {
   return o;
 }
 
-fn isBlank(c: string): boolean {
-  return c === " " || c === "\t";
+fn isBlankCode(c: number): boolean {
+  return c === 32 || c === 9;
 }
 
 fn keyOf(line: string, o: Opts): string {
+  if (o.skipFields === 0 && o.skipChars === 0 && o.checkChars < 0 && !o.ignoreCase) {
+    return line;
+  }
   let pos = 0;
   let f = 0;
   while (f < o.skipFields && pos < line.length) {
-    while (pos < line.length && isBlank(line.substring(pos, pos + 1))) pos += 1;
-    while (pos < line.length && !isBlank(line.substring(pos, pos + 1))) pos += 1;
+    while (pos < line.length && isBlankCode(line.charCodeAt(pos))) pos += 1;
+    while (pos < line.length && !isBlankCode(line.charCodeAt(pos))) pos += 1;
     f += 1;
   }
   pos += o.skipChars;
@@ -140,9 +143,20 @@ fn keyOf(line: string, o: Opts): string {
 }
 
 fn padCount(n: number): string {
-  let s = String(n);
-  while (s.length < 7) s = " " + s;
+  const s = String(n);
+  if (s.length === 1) return "      " + s;
+  if (s.length === 2) return "     " + s;
+  if (s.length === 3) return "    " + s;
+  if (s.length === 4) return "   " + s;
+  if (s.length === 5) return "  " + s;
+  if (s.length === 6) return " " + s;
   return s;
+}
+
+fn shouldEmit(o: Opts, count: number): boolean {
+  if (o.repeated && count <= 1) return false;
+  if (o.unique && count > 1) return false;
+  return true;
 }
 
 fn pathErrText(e: any): string {
@@ -160,19 +174,29 @@ fn pathErrText(e: any): string {
   return msg;
 }
 
-fn splitLines(text: string): string[] {
-  const out: string[] = [];
-  let pos = 0;
-  while (pos < text.length) {
-    const nl = text.indexOf("\n", pos);
-    if (nl < 0) {
-      out.push(text.substring(pos));
-      break;
+// emitGroup renders one finished -D / --all-repeated group. Its lines are
+// re-read from the input range so a large group never has to be held in an
+// array; the default and -c / -d / -u modes append their one line directly.
+fn emitGroup(o: Opts, input: string, first: string, count: number, startPos: number, endPos: number, groupIndex: number): string {
+  if (o.allRepeated) {
+    if (count <= 1) return "";
+    let out = "";
+    if (o.allRepeatedMethod === "separate" && groupIndex > 0) out += "\n";
+    if (o.allRepeatedMethod === "prepend") out += "\n";
+    let gp = startPos;
+    while (gp < endPos) {
+      const gnl = input.indexOf("\n", gp);
+      let gend = endPos;
+      if (gnl >= 0 && gnl < endPos) gend = gnl;
+      const gl = input.substring(gp, gend);
+      if (o.count) out += padCount(count) + " " + gl + "\n";
+      else out += gl + "\n";
+      if (gnl < 0 || gnl >= endPos) break;
+      gp = gnl + 1;
     }
-    out.push(text.substring(pos, nl));
-    pos = nl + 1;
+    return out;
   }
-  return out;
+  return "";
 }
 
 export fn runUniq(argv: string[], read: () => string, prog: string): Result {
@@ -216,41 +240,62 @@ export fn runUniq(argv: string[], read: () => string, prog: string): Result {
       return res;
     }
   }
-  const lines = splitLines(input);
   let out = "";
-  let i = 0;
+  let pos = 0;
+  const n = input.length;
   let groupIndex = 0;
-  while (i < lines.length) {
-    const k = keyOf(lines[i], o);
-    let j = i + 1;
-    while (j < lines.length && keyOf(lines[j], o) === k) j += 1;
-    const count = j - i;
-    const isDup = count > 1;
-    let emit = false;
-    let emitAll = false;
-    if (o.allRepeated) {
-      if (isDup) {
-        emitAll = true;
-        if (o.allRepeatedMethod === "separate" && groupIndex > 0) out += "\n";
-        if (o.allRepeatedMethod === "prepend") out += "\n";
-      }
+  let have = false;
+  let groupKey = "";
+  let groupFirst = "";
+  let groupStart = 0;
+  let groupCount = 0;
+  while (pos < n) {
+    const nl = input.indexOf("\n", pos);
+    let end = n;
+    if (nl >= 0) end = nl;
+    const line = input.substring(pos, end);
+    const key = keyOf(line, o);
+    if (have && key === groupKey) {
+      groupCount += 1;
     } else {
-      emit = true;
-      if (o.repeated && !isDup) emit = false;
-      if (o.unique && isDup) emit = false;
-    }
-    if (emitAll) {
-      for (let x = i; x < j; x++) {
-        if (o.count) out += padCount(count) + " " + lines[x] + "\n";
-        else out += lines[x] + "\n";
+      if (have) {
+        if (o.allRepeated) {
+          const piece = emitGroup(o, input, groupFirst, groupCount, groupStart, pos, groupIndex);
+          if (piece !== "") {
+            out += piece;
+            groupIndex += 1;
+          }
+        } else if (shouldEmit(o, groupCount)) {
+          if (o.count) {
+            out += padCount(groupCount);
+            out += " ";
+          }
+          out += groupFirst;
+          out += "\n";
+          groupIndex += 1;
+        }
       }
-      groupIndex += 1;
-    } else if (emit) {
-      if (o.count) out += padCount(count) + " " + lines[i] + "\n";
-      else out += lines[i] + "\n";
-      groupIndex += 1;
+      groupKey = key;
+      groupFirst = line;
+      groupStart = pos;
+      groupCount = 1;
+      have = true;
     }
-    i = j;
+    if (nl < 0) break;
+    pos = nl + 1;
+  }
+  if (have) {
+    if (o.allRepeated) {
+      const piece = emitGroup(o, input, groupFirst, groupCount, groupStart, n, groupIndex);
+      if (piece !== "") out += piece;
+    } else if (shouldEmit(o, groupCount)) {
+      if (o.count) {
+        out += padCount(groupCount);
+        out += " ";
+      }
+      out += groupFirst;
+      out += "\n";
+    }
   }
   if (o.files.length === 2 && o.files[1] !== "-") {
     try {

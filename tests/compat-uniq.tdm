@@ -38,6 +38,7 @@ fn corpus(): Fixture[] {
     new Fixture("one.txt", "only\n"),
     new Fixture("mixed.txt", "a\na\nb\nc\nc\nc\nd\n"),
     new Fixture("long.txt", "abcdef\nabcxyz\nabd\n"),
+    new Fixture("enddup.txt", "a\nx\nx\nx\n"),
   ];
 }
 
@@ -79,6 +80,10 @@ fn cases(): Case[] {
   add("all repeated none", ["--all-repeated", "mixed.txt"]);
   add("all repeated separate", ["--all-repeated=separate", "mixed.txt"]);
   add("all repeated prepend", ["--all-repeated=prepend", "mixed.txt"]);
+  add("all duplicates at end", ["-D", "enddup.txt"]);
+  add("all repeated separate at end", ["--all-repeated=separate", "enddup.txt"]);
+  add("all repeated prepend at end", ["--all-repeated=prepend", "enddup.txt"]);
+  add("all duplicates no trailing newline", ["-D", "nonl.txt"]);
   add("count duplicates", ["-c", "-d", "in.txt"]);
   add("count unique", ["-c", "-u", "mixed.txt"]);
   add("count all duplicates", ["-c", "-D", "mixed.txt"]);

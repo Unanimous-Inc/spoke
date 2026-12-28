@@ -57,6 +57,29 @@ run_case() {
   printf "| %-24s | %s | %8s | %s |\n" "$name" "$workload" "$med" "$verdict"
 }
 
+run_stdin_case() {
+  local name="$1" workload="$2" input="$3"; shift 3
+  local times=()
+  local i t0 t1 ms rc
+  for i in $(seq 1 "$runs"); do
+    t0=$(now_ms)
+    timeout "$cap" "$spoke" "$@" < "$input" > /dev/null 2>&1
+    rc=$?
+    t1=$(now_ms)
+    ms=$(( (t1 - t0) / 1000000 ))
+    if [ "$rc" -eq 124 ]; then
+      printf "| %-24s | %s | >%s s (killed) | no |\n" "$name" "$workload" "$cap"
+      return
+    fi
+    times+=("$ms")
+  done
+  local med
+  med=$(printf '%s\n' "${times[@]}" | median_ms)
+  local verdict="yes"
+  awk -v m="$med" 'BEGIN { exit (m < 2000) ? 0 : 1 }' || verdict="no"
+  printf "| %-24s | %s | %8s | %s |\n" "$name" "$workload" "$med" "$verdict"
+}
+
 run_case "grep -c literal"     "big"  grep -c class "$big"
 run_case "grep -cE regex"      "big"  grep -cE '^the.*dog' "$big"
 run_case "grep -n literal"     "big"  grep -n class "$big"
@@ -78,6 +101,16 @@ run_case "awk NF sum"          "big"  awk '{n+=NF} END{print n}' "$big"
 run_case "grep -rc class"      "tree" grep -rc class "$tree"
 run_case "grep -rl class"      "tree" grep -rl class "$tree"
 run_case "grep -rn class"      "tree" grep -rn class "$tree"
+run_stdin_case "tr a-z A-Z"    "big"  "$big"  tr a-z A-Z
+run_stdin_case "tee /dev/null" "big"  "$big"  tee /dev/null
+run_case "uniq"                "big"  uniq "$big"
+run_case "uniq -c"             "big"  uniq -c "$big"
+run_case "sort"                "big"  sort "$big"
+run_case "find -type f"        "tree" find "$tree" -type f
+xargs_input=$(mktemp)
+head -n 20000 "$big" > "$xargs_input"
+run_stdin_case "xargs echo"    "20k lines" "$xargs_input" xargs echo
+rm -f "$xargs_input"
 
 # diff needs a second file: a copy of the corpus with two lines changed.
 diff_copy=$(mktemp)
