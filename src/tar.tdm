@@ -2655,3 +2655,401 @@ fn saferName(o: Opts, name: string, isLinkTarget: boolean): string {
 }
 
 class RxAtom {
+  kind: string = "lit";
+  ch: string = "";
+  cls: string = "";
+  neg: boolean = false;
+  star: boolean = false;
+  constructor(kind: string) {
+    this.kind = kind;
+  }
+}
+
+fn rxParse(pat: string): RxAtom[] {
+  const atoms: RxAtom[] = [];
+  let i = 0;
+  while (i < pat.length) {
+    const c = pat.charAt(i);
+    if (c === "^" && atoms.length === 0) {
+      atoms.push(new RxAtom("bol"));
+      i += 1;
+    } else if (c === "$" && i === pat.length - 1) {
+      atoms.push(new RxAtom("eol"));
+      i += 1;
+    } else if (c === ".") {
+      atoms.push(new RxAtom("any"));
+      i += 1;
+    } else if (c === "*") {
+      if (atoms.length > 0 && atoms[atoms.length - 1].kind !== "bol" && atoms[atoms.length - 1].kind !== "eol") {
+        atoms[atoms.length - 1].star = true;
+      } else {
+        const a = new RxAtom("lit");
+        a.ch = "*";
+        atoms.push(a);
+      }
+      i += 1;
+    } else if (c === "[") {
+      let k = i + 1;
+      let neg = false;
+      if (k < pat.length && pat.charAt(k) === "^") {
+        neg = true;
+        k += 1;
+      }
+      let cls = "";
+      let first = true;
+      while (k < pat.length) {
+        const d = pat.charAt(k);
+        if (d === "]" && !first) break;
+        first = false;
+        cls += d;
+        k += 1;
+      }
+      if (k >= pat.length) {
+        const a = new RxAtom("lit");
+        a.ch = "[";
+        atoms.push(a);
+        i += 1;
+      } else {
+        const a = new RxAtom("class");
+        a.cls = cls;
+        a.neg = neg;
+        atoms.push(a);
+        i = k + 1;
+      }
+    } else if (c === "\\" && i + 1 < pat.length) {
+      const a = new RxAtom("lit");
+      a.ch = pat.charAt(i + 1);
+      atoms.push(a);
+      i += 2;
+    } else {
+      const a = new RxAtom("lit");
+      a.ch = c;
+      atoms.push(a);
+      i += 1;
+    }
+  }
+  return atoms;
+}
+
+fn rxClassMatches(cls: string, ch: string): boolean {
+  let i = 0;
+  while (i < cls.length) {
+    const lo = cls.charAt(i);
+    if (i + 2 < cls.length && cls.charAt(i + 1) === "-") {
+      const hi = cls.charAt(i + 2);
+      if (ch >= lo && ch <= hi) return true;
+      i += 3;
+    } else {
+      if (ch === lo) return true;
+      i += 1;
+    }
+  }
+  return false;
+}
+
+fn rxAtomMatches(a: RxAtom, ch: string): boolean {
+  if (a.kind === "any") return true;
+  if (a.kind === "lit") return a.ch === ch;
+  if (a.kind === "class") {
+    const m = rxClassMatches(a.cls, ch);
+    return a.neg ? !m : m;
+  }
+  return false;
+}
+
+fn rxMatchHere(atoms: RxAtom[], ai: number, s: string, si: number): number {
+  if (ai >= atoms.length) return si;
+  const a = atoms[ai];
+  if (a.kind === "bol") {
+    if (si !== 0) return -1;
+    return rxMatchHere(atoms, ai + 1, s, si);
+  }
+  if (a.kind === "eol") {
+    if (si !== s.length) return -1;
+    return rxMatchHere(atoms, ai + 1, s, si);
+  }
+  if (a.star) {
+    let end = si;
+    while (end < s.length && rxAtomMatches(a, s.charAt(end))) end += 1;
+    let k = end;
+    while (k >= si) {
+      const r = rxMatchHere(atoms, ai + 1, s, k);
+      if (r >= 0) return r;
+      k -= 1;
+    }
+    return -1;
+  }
+  if (si < s.length && rxAtomMatches(a, s.charAt(si))) return rxMatchHere(atoms, ai + 1, s, si + 1);
+  return -1;
+}
+
+fn expandReplacement(to: string, matched: string): string {
+  let out = "";
+  let i = 0;
+  while (i < to.length) {
+    const c = to.charAt(i);
+    if (c === "&") {
+      out += matched;
+      i += 1;
+    } else if (c === "\\" && i + 1 < to.length) {
+      const n = to.charAt(i + 1);
+      if (n === "&") { out += "&"; i += 2; }
+      else if (n === "\\") { out += "\\"; i += 2; }
+      else if (n >= "1" && n <= "9") { i += 2; }
+      else { out += n; i += 2; }
+    } else {
+      out += c;
+      i += 1;
+    }
+  }
+  return out;
+}
+
+fn applyTransformOp(name: string, op: TransformOp, global: boolean): string {
+  const atoms = rxParse(op.from);
+  let out = "";
+  let pos = 0;
+  let replaced = false;
+  while (pos <= name.length) {
+    let start = pos;
+    let end = -1;
+    while (start <= name.length) {
+      const e = rxMatchHere(atoms, 0, name, start);
+      if (e >= 0) {
+        end = e;
+        break;
+      }
+      start += 1;
+    }
+    if (end < 0) break;
+    out += name.substring(pos, start);
+    out += expandReplacement(op.to, name.substring(start, end));
+    replaced = true;
+    if (!global) {
+      pos = end;
+      break;
+    }
+    if (end === start) {
+      if (start < name.length) out += name.charAt(start);
+      pos = start + 1;
+    } else {
+      pos = end;
+    }
+  }
+  if (!replaced) return name;
+  if (pos <= name.length) out += name.substring(pos);
+  return out;
+}
+
+fn applyTransforms(o: Opts, name: string, isHardLink: boolean, isSymlink: boolean): string {
+  let cur = name;
+  for (const op of o.transformOps) {
+    const f = op.flags;
+    const hasR = f.indexOf("r") >= 0 || f.indexOf("R") >= 0;
+    const hasS = f.indexOf("s") >= 0 || f.indexOf("S") >= 0;
+    const hasH = f.indexOf("h") >= 0 || f.indexOf("H") >= 0;
+    let apply = true;
+    if (hasR || hasS || hasH) {
+      apply = false;
+      if (hasR && !isSymlink && !isHardLink) apply = true;
+      if (hasS && isSymlink) apply = true;
+      if (hasH && isHardLink) apply = true;
+    }
+    if (!apply) continue;
+    const global = f.indexOf("g") >= 0;
+    cur = applyTransformOp(cur, op, global);
+  }
+  return cur;
+}
+
+fn paxTimeString(sec: number, nsec: number): string {
+  let out = String(sec);
+  if (nsec !== 0) {
+    let ns = String(nsec);
+    while (ns.length < 9) ns = "0" + ns;
+    while (ns.length > 1 && ns.charAt(ns.length - 1) === "0") ns = ns.substring(0, ns.length - 1);
+    out += "." + ns;
+  }
+  return out;
+}
+
+fn paxRecord(key: string, val: string): string {
+  const body = " " + key + "=" + val + "\n";
+  const bodyBytes = byteLen(body);
+  let len = bodyBytes + 1;
+  while (String(len).length + bodyBytes !== len) len = String(len).length + bodyBytes;
+  return String(len) + body;
+}
+
+fn paxDeleted(o: Opts, key: string): boolean {
+  for (const d of o.paxDelete) if (d === key) return true;
+  return false;
+}
+
+fn paxHeaderName(o: Opts, name: string): string {
+  let n = name;
+  while (n.length > 1 && n.charAt(n.length - 1) === "/") n = n.substring(0, n.length - 1);
+  let dir = ".";
+  let base = n;
+  const slash = n.lastIndexOf("/");
+  if (slash >= 0) {
+    dir = slash === 0 ? "/" : n.substring(0, slash);
+    base = n.substring(slash + 1);
+  }
+  if (!o.absoluteNames) dir = stripLeadingSlashes(dir);
+  if (dir === "") dir = ".";
+  let tmpl = o.exthdrName !== "" ? o.exthdrName : "%d/PaxHeaders/%f";
+  let out = "";
+  let i = 0;
+  while (i < tmpl.length) {
+    const c = tmpl.charAt(i);
+    if (c === "%" && i + 1 < tmpl.length) {
+      const k = tmpl.charAt(i + 1);
+      if (k === "d") out += dir;
+      else if (k === "f") out += base;
+      else if (k === "p") out += String(os.getpid());
+      else if (k === "%") out += "%";
+      else out += "%" + k;
+      i += 2;
+    } else {
+      out += c;
+      i += 1;
+    }
+  }
+  return out;
+}
+
+fn buildPaxRecords(o: Opts, h: Header, needPath: boolean, needLink: boolean): string {
+  let recs = "";
+  if (needLink) recs += paxRecord("linkpath", h.linkname);
+  if (needPath) recs += paxRecord("path", h.name);
+  if (h.uid > 2097151) recs += paxRecord("uid", String(h.uid));
+  if (h.gid > 2097151) recs += paxRecord("gid", String(h.gid));
+  if (h.size > 8589934591) recs += paxRecord("size", String(h.size));
+  if (h.mtime > 8589934591 || h.mtimeNsec !== 0) recs += paxRecord("mtime", paxTimeString(h.mtime, h.mtimeNsec));
+  if (h.typeflag === "3" || h.typeflag === "4") {
+    if (h.devmajor > 2097151) recs += paxRecord("devmajor", String(h.devmajor));
+    if (h.devminor > 2097151) recs += paxRecord("devminor", String(h.devminor));
+  }
+  if (!paxDeleted(o, "atime")) recs += paxRecord("atime", paxTimeString(h.atime, h.atimeNsec));
+  if (!paxDeleted(o, "ctime")) recs += paxRecord("ctime", paxTimeString(h.ctime, h.ctimeNsec));
+  if (byteLen(h.uname) > 32 || !isAscii(h.uname)) recs += paxRecord("uname", h.uname);
+  if (byteLen(h.gname) > 32 || !isAscii(h.gname)) recs += paxRecord("gname", h.gname);
+  for (const ov of o.paxOverride) {
+    if (!ov.startsWith("P:")) continue;
+    const body = ov.substring(2);
+    const eq = body.indexOf("=");
+    if (eq <= 0) continue;
+    const kw = body.substring(0, eq);
+    const val = body.substring(eq + 1);
+    recs += paxRecord(kw, val);
+  }
+  return recs;
+}
+
+fn writePaxHeader(w: ArchiveWriter, o: Opts, h: Header, records: string): void {
+  const recBytes = strBytes(records);
+  const xh = new Header();
+  xh.name = paxHeaderName(o, h.origName !== "" ? h.origName : h.name);
+  xh.mode = 420;
+  xh.uid = 0;
+  xh.gid = 0;
+  xh.size = recBytes.length;
+  xh.mtime = o.hasMtime ? o.mtimeSec : h.mtime;
+  xh.typeflag = "x";
+  const blk = buildHeaderBlock(o, xh);
+  writeBlock(w, blk);
+  writeRaw(w, recBytes);
+  padBlock(w);
+}
+
+fn writeGlobalHeader(w: ArchiveWriter, o: Opts): void {
+  let records = "";
+  if (o.hasLabel) records += paxRecord("GNU.volume.label", o.label);
+  for (const ov of o.paxOverride) {
+    if (ov.startsWith("P:")) continue;
+    const eq = ov.indexOf("=");
+    if (eq <= 0) continue;
+    records += paxRecord(ov.substring(0, eq), ov.substring(eq + 1));
+  }
+  if (records === "") return;
+  const recBytes = strBytes(records);
+  const xh = new Header();
+  let tmpl = o.globexthdrName;
+  if (tmpl === "") {
+    let tmp = "/tmp";
+    try {
+      const t = os.getenv("TMPDIR");
+      if (t !== undefined && t !== null && t !== "") tmp = t;
+    } catch (e) {
+      tmp = "/tmp";
+    }
+    tmpl = tmp + "/GlobalHead.%n";
+  }
+  o.globalHeaderCount += 1;
+  let nm = "";
+  let i = 0;
+  while (i < tmpl.length) {
+    const c = tmpl.charAt(i);
+    if (c === "%" && i + 1 < tmpl.length) {
+      const k = tmpl.charAt(i + 1);
+      if (k === "n") nm += String(o.globalHeaderCount);
+      else if (k === "p") nm += String(os.getpid());
+      else if (k === "%") nm += "%";
+      else nm += "%" + k;
+      i += 2;
+    } else {
+      nm += c;
+      i += 1;
+    }
+  }
+  xh.name = nm;
+  xh.mode = 420;
+  xh.uid = 0;
+  xh.gid = 0;
+  xh.size = recBytes.length;
+  xh.mtime = o.globexthdrMtime >= 0 ? o.globexthdrMtime : o.startTime;
+  xh.typeflag = "g";
+  const blk = buildHeaderBlock(o, xh);
+  writeBlock(w, blk);
+  writeRaw(w, recBytes);
+  padBlock(w);
+}
+
+fn writeGnuLong(w: ArchiveWriter, o: Opts, data: string, type: string): void {
+  const bytes = strBytes(data);
+  const lh = new Header();
+  lh.name = "././@LongLink";
+  lh.mode = 420;
+  lh.uid = 0;
+  lh.gid = 0;
+  lh.size = bytes.length + 1;
+  lh.mtime = 0;
+  lh.typeflag = type;
+  if (!o.numericOwner) {
+    lh.uname = userNameFor(0);
+    lh.gname = groupNameFor(0);
+  }
+  const blk = buildHeaderBlock(o, lh);
+  writeBlock(w, blk);
+  writeRaw(w, bytes);
+  writeRaw(w, [0]);
+  padBlock(w);
+}
+
+fn writeLabelBlock(w: ArchiveWriter, o: Opts, label: string): void {
+  const block: number[] = [];
+  for (let i = 0; i < 512; i++) block.push(0);
+  putStr(block, 0, 100, label);
+  putNumber(block, 136, 12, o.startTime, true);
+  for (let i = 148; i < 156; i++) block[i] = 32;
+  block[156] = 86;
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += block[i];
+  putOctal(block, 148, 6, sum);
+  block[154] = 0;
+  block[155] = 32;
+  writeBlock(w, block);
+}
+
+fn headerFromStat(o: Opts, name: string, st: any, linkTarget: string, typeflag: string): Header {
