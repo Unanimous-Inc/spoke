@@ -557,3 +557,46 @@ fn cpApplyMeta(ctx: CpCtx, dstPath: string, st: any, isLink: boolean): void {
   }
 }
 
+fn cpCopySymlink(ctx: CpCtx, srcPath: string, dstPath: string, srcLst: any): void {
+  const o = ctx.o;
+  let target = "";
+  try {
+    target = fs.readlink(srcPath);
+  } catch (e) {
+    cpFail(o, "cannot read symbolic link " + cpQ(srcPath) + ": " + cpErrnoText(e));
+    return;
+  }
+  const dstSt = cpLstat(dstPath);
+  if (dstSt !== null) {
+    if (o.noClobber) return;
+    if (dstSt.isDirectory) {
+      cpFail(o, "cannot overwrite directory " + cpQ(dstPath) + " with non-directory " + cpQ(srcPath));
+      return;
+    }
+    if (o.interactive) {
+      if (!cpPrompt(ctx, dstPath)) {
+        o.exitStatus = 1;
+        return;
+      }
+    }
+    if (o.backup !== "none") {
+      if (!cpMakeBackup(ctx, dstPath)) return;
+    } else {
+      try {
+        fs.unlink(dstPath);
+      } catch (e) {
+        cpFail(o, "cannot remove " + cpQ(dstPath) + ": " + cpErrnoText(e));
+        return;
+      }
+    }
+  }
+  try {
+    fs.symlink(target, dstPath);
+  } catch (e) {
+    cpFail(o, "cannot create symbolic link " + cpQ(dstPath) + " to " + cpQ(target) + ": " + cpErrnoText(e));
+    return;
+  }
+  cpApplyMeta(ctx, dstPath, srcLst, true);
+  cpVerbose(o, srcPath, dstPath);
+}
+
