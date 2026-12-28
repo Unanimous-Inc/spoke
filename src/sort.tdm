@@ -484,7 +484,7 @@ fn pathErrText(e: any): string {
   return msg;
 }
 
-const RUN_BYTES = 32 * 1024 * 1024;
+const RUN_BYTES = 64 * 1024 * 1024;
 
 fn bufferLimit(): number {
   const env = process.env["SPOKE_SORT_BUFFER"];
@@ -572,6 +572,16 @@ fn renderSorted(sorted: string[], keys: KeySpec[], o: Opts): string {
   let out = "";
   let prev = "";
   let havePrev = false;
+  if (o.unique && isPlainSort(keys)) {
+    for (const line of sorted) {
+      if (havePrev && line === prev) continue;
+      out += line;
+      out += "\n";
+      prev = line;
+      havePrev = true;
+    }
+    return out;
+  }
   for (const line of sorted) {
     if (o.unique && havePrev && compareLines(prev, line, keys, o, false) === 0) continue;
     out += line;
@@ -583,6 +593,8 @@ fn renderSorted(sorted: string[], keys: KeySpec[], o: Opts): string {
 }
 
 fn mergeRuns(paths: string[], keys: KeySpec[], o: Opts, useLast: boolean): string {
+  const plain = isPlainSort(keys);
+  const reverse = keys.length === 1 && keys[0].reverse;
   const readers: LineReader[] = [];
   const heads: string[] = [];
   const alive: boolean[] = [];
@@ -611,7 +623,9 @@ fn mergeRuns(paths: string[], keys: KeySpec[], o: Opts, useLast: boolean): strin
         best = i;
         continue;
       }
-      if (compareLines(heads[i], heads[best], keys, o, useLast) < 0) best = i;
+      if (plain) {
+        if (reverse ? heads[i] > heads[best] : heads[i] < heads[best]) best = i;
+      } else if (compareLines(heads[i], heads[best], keys, o, useLast) < 0) best = i;
     }
     const line = heads[best];
     const next = readers[best].next();
@@ -621,7 +635,9 @@ fn mergeRuns(paths: string[], keys: KeySpec[], o: Opts, useLast: boolean): strin
     } else {
       heads[best] = next;
     }
-    if (o.unique && havePrev && compareLines(prev, line, keys, o, false) === 0) continue;
+    if (o.unique && havePrev) {
+      if (plain ? line === prev : compareLines(prev, line, keys, o, false) === 0) continue;
+    }
     out += line;
     out += "\n";
     prev = line;
