@@ -245,3 +245,85 @@ fn cpApplyShort(o: CpOpts, c: string, val: string, hasVal: boolean): void {
   usageFail("invalid option -- '" + c + "'");
 }
 
+fn cpParseArgs(argv: string[]): CpOpts {
+  const o = new CpOpts();
+  let i = 0;
+  let noMoreOpts = false;
+  while (i < argv.length) {
+    const a = argv[i];
+    i += 1;
+    if (noMoreOpts) {
+      o.operands.push(a);
+      continue;
+    }
+    if (a === "--") {
+      noMoreOpts = true;
+      continue;
+    }
+    if (a.length > 2 && a.substring(0, 2) === "--") {
+      let body = a.substring(2);
+      let val = "";
+      let hasVal = false;
+      const eq = body.indexOf("=");
+      if (eq >= 0) {
+        val = body.substring(eq + 1);
+        body = body.substring(0, eq);
+        hasVal = true;
+      }
+      const table = cpLongTable();
+      let match = "";
+      let matchArg = "none";
+      let exact = false;
+      let ambig = false;
+      for (const lo of table) {
+        if (lo.name === body) {
+          match = lo.name;
+          matchArg = lo.arg;
+          exact = true;
+          break;
+        }
+        if (lo.name.startsWith(body)) {
+          if (match === "") {
+            match = lo.name;
+            matchArg = lo.arg;
+          } else ambig = true;
+        }
+      }
+      if (match === "" || (ambig && !exact)) {
+        usageFail("unrecognized option '--" + body + "'");
+      }
+      if (matchArg === "req" && !hasVal) {
+        if (i >= argv.length) usageFail("option '--" + match + "' requires an argument");
+        val = argv[i];
+        i += 1;
+      }
+      cpApplyLong(o, match, val, hasVal);
+      continue;
+    }
+    if (a.length > 1 && a.charAt(0) === "-") {
+      let k = 1;
+      while (k < a.length) {
+        const c = a.charAt(k);
+        k += 1;
+        if (cpShortTakesArg(c)) {
+          let val = "";
+          if (k < a.length) {
+            val = a.substring(k);
+            k = a.length;
+          } else {
+            if (i >= argv.length) usageFail("option requires an argument -- '" + c + "'");
+            val = argv[i];
+            i += 1;
+          }
+          cpApplyShort(o, c, val, true);
+        } else {
+          cpApplyShort(o, c, "", false);
+        }
+      }
+      continue;
+    }
+    o.operands.push(a);
+  }
+  return o;
+}
+
