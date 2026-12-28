@@ -3765,3 +3765,451 @@ fn listArchive(o: Opts): void {
   if (o.totals) printTotals(o, false, readBytes, Date.now() - startMs);
 }
 
+class DeferredLink {
+  target: string = "";
+  path: string = "";
+  h: Header = new Header();
+  constructor(target: string, path: string, h: Header) {
+    this.target = target;
+    this.path = path;
+    this.h = h;
+  }
+}
+
+class ExtractState {
+  o: Opts = new Opts();
+  r: ArchiveReader = new ArchiveReader();
+  nm: NameMatch = new NameMatch();
+  delayedDirs: DelayedDir[] = [];
+  deferredLinks: DeferredLink[] = [];
+  totalBytes: number = 0;
+}
+
+fn stripComponents(name: string, n: number): string {
+  let i = 0;
+  let left = n;
+  while (left > 0 && i < name.length) {
+    while (i < name.length && name.charAt(i) === "/") i += 1;
+    if (i >= name.length) break;
+    while (i < name.length && name.charAt(i) !== "/") i += 1;
+    left -= 1;
+  }
+  while (i < name.length && name.charAt(i) === "/") i += 1;
+  return name.substring(i);
+}
+
+fn oneTopLevelName(o: Opts): string {
+  let base = o.archive;
+  const slash = base.lastIndexOf("/");
+  if (slash >= 0) base = base.substring(slash + 1);
+  const suffixes = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.lz", ".tar.lzma", ".tar.zst", ".tar.Z", ".tgz", ".tbz", ".tbz2", ".tbz2", ".txz", ".tlz", ".tzst", ".taz", ".tar"];
+  for (const suf of suffixes) {
+    if (base.endsWith(suf)) {
+      base = base.substring(0, base.length - suf.length);
+      break;
+    }
+  }
+  return base;
+}
+
+fn memberOutputPath(o: Opts, h: Header, dir: string): string {
+  let name = h.name;
+  if (!o.absoluteNames) name = stripLeadingSlashes(name);
+  if (o.stripComponents > 0) {
+    name = stripComponents(name, o.stripComponents);
+    if (name === "") return "";
+  }
+  if (o.transformOps.length > 0) {
+    name = applyTransforms(o, name, h.typeflag === "1", h.typeflag === "2");
+  }
+  if (o.hasOneTopLevel) {
+    let top = o.oneTopLevel;
+    if (top === "") top = oneTopLevelName(o);
+    if (top !== "" && name !== "") name = top + "/" + name;
+  }
+  if (name === "") return "";
+  if (dir !== "") name = joinDirPath(dir, name);
+  return name;
+}
+
+fn shouldChown(o: Opts): boolean {
+  if (o.sameOwner) return true;
+  if (o.noSameOwner) return false;
+  return os.getuid() === 0;
+}
+
+fn mkdirParents(o: Opts, path: string): void {
+  let i = 0;
+  while (i < path.length) {
+    if (path.charAt(i) === "/" && i > 0) {
+      const prefix = path.substring(0, i);
+      let exists = false;
+      try {
+        const st = fs.stat(prefix);
+        exists = true;
+      } catch (e) {
+        exists = false;
+      }
+      if (!exists) {
+        try {
+          fs.mkdir(prefix, 511 & ~o.umask);
+        } catch (e) {
+          // ignore
+        }
+      }
+    }
+    i += 1;
+  }
+}
+
+fn removePathRecursive(path: string): void {
+  let st: any = null;
+  try {
+    st = fs.lstat(path);
+  } catch (e) {
+    return;
+  }
+  if (st.isDirectory) {
+    let entries: string[] = [];
+    try {
+      entries = fs.readdir(path);
+    } catch (e) {
+      entries = [];
+    }
+    for (const ent of entries) removePathRecursive(joinDirPath(path, ent));
+    try {
+      fs.rmdir(path);
+    } catch (e) {
+      // ignore
+    }
+  } else {
+    try {
+      fs.unlink(path);
+    } catch (e) {
+      // ignore
+    }
+  }
+}
+
+fn restoreMeta(o: Opts, path: string, h: Header, isSymlink: boolean): void {
+  if (shouldChown(o)) {
+    try {
+      if (isSymlink) fs.lchown(path, h.uid, h.gid);
+      else fs.chown(path, h.uid, h.gid);
+    } catch (e) {
+      // ignore
+    }
+  }
+  if (!isSymlink) {
+    let mode = h.mode & 4095;
+    if (!o.samePermissions) mode = mode & ~o.umask;
+    try {
+      fs.chmod(path, mode);
+    } catch (e) {
+      // ignore
+    }
+  }
+  if (!o.touch) {
+    const at = h.hasAtime ? h.atime + h.atimeNsec / 1000000000 : o.startTime;
+    const mt = h.mtime + h.mtimeNsec / 1000000000;
+    try {
+      if (isSymlink) fs.lutimes(path, at, mt);
+      else fs.utimes(path, at, mt);
+    } catch (e) {
+      // ignore
+    }
+  }
+}
+
+fn checkExisting(es: ExtractState, h: Header, path: string): string {
+  // returns "ok", "skip", "error"
+  const o = es.o;
+  let st: any = null;
+  let exists = false;
+  try {
+    st = fs.lstat(path);
+    exists = true;
+  } catch (e) {
+    exists = false;
+  }
+  if (!exists) return "ok";
+  if (o.keepOldFiles) {
+    errMsg(o, quoteName(o, h.name) + ": Cannot open: File exists");
+    return "error";
+  }
+  if (o.skipOldFiles) {
+    if (o.verbose > 0) warnMsg(o, quoteName(o, h.name) + ": skipping existing file");
+    return "skip";
+  }
+  if (o.keepNewerFiles) {
+    const curM = Math.floor(st.mtimeMs / 1000);
+    if (curM >= h.mtime) {
+      warnMsg(o, "Current '" + quoteName(o, h.name) + "' is newer or same age");
+      return "skip";
+    }
+  }
+  if (st.isDirectory) {
+    if (o.recursiveUnlink || o.overwrite) {
+      removePathRecursive(path);
+      return "ok";
+    }
+    errMsg(o, quoteName(o, h.name) + ": Cannot open: Is a directory");
+    return "error";
+  }
+  try {
+    fs.unlink(path);
+  } catch (e) {
+    // ignore
+  }
+  return "ok";
+}
+
+fn extractMember(es: ExtractState, h: Header, dir: string): void {
+  const o = es.o;
+  const r = es.r;
+  if (o.toStdout) {
+    if (o.verbose > 0) printHeader(o, h, h.blockIndex, h.origName, h.hadTrailingSlash);
+    if (h.typeflag === "0" || h.typeflag === "7") readerCopyDataToFd(r, h.size, 1);
+    else readerSkipData(r, h.size);
+    return;
+  }
+  const path = memberOutputPath(o, h, dir);
+  if (path === "") {
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (o.verbose > 0) {
+    const disp = o.showTransformedNames ? path : h.origName;
+    printHeader(o, h, h.blockIndex, disp, h.hadTrailingSlash);
+  }
+  if (h.typeflag === "5") {
+    let exists = false;
+    let isDir = false;
+    try {
+      const st = fs.lstat(path);
+      exists = true;
+      isDir = st.isDirectory;
+    } catch (e) {
+      exists = false;
+    }
+    if (exists && !isDir) {
+      if (o.recursiveUnlink || o.overwrite || o.unlinkFirst) {
+        removePathRecursive(path);
+        exists = false;
+      } else {
+        errMsg(o, quoteName(o, h.name) + ": Cannot mkdir: File exists");
+        readerSkipData(r, h.size);
+        return;
+      }
+    }
+    if (!exists) {
+      mkdirParents(o, path);
+      try {
+        fs.mkdir(path, 511 & ~o.umask);
+      } catch (e) {
+        errMsg(o, quoteName(o, h.name) + ": Cannot mkdir: " + errnoText(e));
+        readerSkipData(r, h.size);
+        return;
+      }
+    }
+    const dd = new DelayedDir(path);
+    dd.mode = h.mode;
+    dd.mtime = h.mtime;
+    dd.uid = h.uid;
+    dd.gid = h.gid;
+    dd.setMode = true;
+    dd.setOwner = shouldChown(o);
+    dd.setTime = !o.touch;
+    es.delayedDirs.push(dd);
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (h.typeflag === "0" || h.typeflag === "7") {
+    const chk = checkExisting(es, h, path);
+    if (chk !== "ok") {
+      readerSkipData(r, h.size);
+      return;
+    }
+    mkdirParents(o, path);
+    let fd = -1;
+    try {
+      fd = fs.open(path, "w", 420);
+    } catch (e) {
+      errMsg(o, quoteName(o, h.name) + ": Cannot open: " + errnoText(e));
+      readerSkipData(r, h.size);
+      return;
+    }
+    readerCopyDataToFd(r, h.size, fd);
+    fs.close(fd);
+    if (r.shortData) {
+      errMsg(o, "Unexpected EOF in archive");
+      r.shortData = false;
+    }
+    restoreMeta(o, path, h, false);
+    es.totalBytes += h.size;
+    return;
+  }
+  if (h.typeflag === "2") {
+    let target = h.linkname;
+    if (o.transformOps.length > 0) target = applyTransforms(o, target, false, true);
+    const chk = checkExisting(es, h, path);
+    if (chk !== "ok") {
+      readerSkipData(r, h.size);
+      return;
+    }
+    mkdirParents(o, path);
+    try {
+      fs.symlink(target, path);
+    } catch (e) {
+      errMsg(o, quoteName(o, h.name) + ": Cannot create symlink to '" + target + "': " + errnoText(e));
+      readerSkipData(r, h.size);
+      return;
+    }
+    restoreMeta(o, path, h, true);
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (h.typeflag === "1") {
+    let target = h.linkname;
+    if (!o.absoluteNames) target = stripLeadingSlashes(target);
+    if (o.stripComponents > 0) target = stripComponents(target, o.stripComponents);
+    if (o.transformOps.length > 0) target = applyTransforms(o, target, true, false);
+    if (dir !== "") target = joinDirPath(dir, target);
+    if (target === path) {
+      readerSkipData(r, h.size);
+      return;
+    }
+    const chk = checkExisting(es, h, path);
+    if (chk !== "ok") {
+      readerSkipData(r, h.size);
+      return;
+    }
+    mkdirParents(o, path);
+    try {
+      fs.link(target, path);
+    } catch (e) {
+      const msg = errnoText(e);
+      if (msg.indexOf("No such file") >= 0) {
+        es.deferredLinks.push(new DeferredLink(target, path, h));
+      } else {
+        errMsg(o, quoteName(o, h.name) + ": Cannot hard link to '" + target + "': " + msg);
+      }
+    }
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (h.typeflag === "6") {
+    const chk = checkExisting(es, h, path);
+    if (chk !== "ok") {
+      readerSkipData(r, h.size);
+      return;
+    }
+    mkdirParents(o, path);
+    try {
+      fs.mkfifo(path, h.mode & 4095);
+    } catch (e) {
+      errMsg(o, quoteName(o, h.name) + ": Cannot mkfifo: " + errnoText(e));
+      readerSkipData(r, h.size);
+      return;
+    }
+    restoreMeta(o, path, h, false);
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (h.typeflag === "3" || h.typeflag === "4") {
+    errMsg(o, quoteName(o, h.name) + ": Cannot mknod: Operation not permitted");
+    readerSkipData(r, h.size);
+    return;
+  }
+  warnMsg(o, quoteName(o, h.name) + ": Unknown file type '" + h.typeflag + "', extracted as normal file");
+  readerSkipData(r, h.size);
+}
+
+fn finishDelayedDirs(es: ExtractState): void {
+  const o = es.o;
+  for (let i = es.delayedDirs.length - 1; i >= 0; i--) {
+    const dd = es.delayedDirs[i];
+    if (dd.setOwner) {
+      try {
+        fs.chown(dd.path, dd.uid, dd.gid);
+      } catch (e) {
+        // ignore
+      }
+    }
+    if (dd.setMode) {
+      let mode = dd.mode & 4095;
+      if (!o.samePermissions) mode = mode & ~o.umask;
+      try {
+        fs.chmod(dd.path, mode);
+      } catch (e) {
+        // ignore
+      }
+    }
+    if (dd.setTime) {
+      try {
+        fs.utimes(dd.path, o.startTime, dd.mtime);
+      } catch (e) {
+        // ignore
+      }
+    }
+  }
+}
+
+fn extractArchive(o: Opts): void {
+  const es = new ExtractState();
+  es.o = o;
+  const r = openReader(o);
+  es.r = r;
+  r.prevStatus = "unread";
+  const nm = newNameMatch(o);
+  es.nm = nm;
+  let started = !o.hasStartingFile;
+  const startMs = Date.now();
+  while (true) {
+    const h = readNextHeader(r, o);
+    if (h === null) break;
+    if (h.typeflag === "V") {
+      if (o.hasLabel && h.name !== o.label) {
+        errMsg(o, "Volume " + quoteName(o, h.name) + " does not match " + quoteName(o, o.label));
+        break;
+      }
+      continue;
+    }
+    if (!started) {
+      if (!memberMatches(o, h.name, o.startingFile)) {
+        readerSkipData(r, h.size);
+        continue;
+      }
+      started = true;
+    }
+    let dir = o.extractDir;
+    if (nm.names.length > 0) {
+      const idx = matchMemberName(o, nm, h.name);
+      if (idx < 0) {
+        readerSkipData(r, h.size);
+        continue;
+      }
+      const isDirPrefix = h.name.length > nm.names[idx].length && h.name.charAt(nm.names[idx].length) === "/" && !o.noRecursion;
+      if (!isDirPrefix || nm.foundCounts[idx] === 0) nm.foundCounts[idx] += 1;
+      if (o.hasOccurrence && nm.foundCounts[idx] !== o.occurrence) {
+        readerSkipData(r, h.size);
+        continue;
+      }
+      dir = nm.dirs[idx];
+    }
+    extractMember(es, h, dir);
+    if (allNamesFound(o, nm, h)) break;
+  }
+  for (const dl of es.deferredLinks) {
+    try {
+      fs.link(dl.target, dl.path);
+    } catch (e) {
+      errMsg(o, quoteName(o, dl.h.name) + ": Cannot hard link to '" + dl.target + "': " + errnoText(e));
+    }
+  }
+  finishDelayedDirs(es);
+  closeReader(r);
+  if (nm.names.length > 0) namesNotFound(o, nm);
+  if (o.totals) printTotals(o, false, r.bytesRead, Date.now() - startMs);
+}
+
