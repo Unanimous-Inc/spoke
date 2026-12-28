@@ -1,0 +1,4941 @@
+// tar: GNU tar 1.35 port — create, list, extract, append, update, delete,
+// compare and catenate archives in v7, ustar, gnu and pax formats, with
+// GNU's option surface, messages and exit codes.
+
+import { Result } from "./grep.tdm";
+
+class TErr {
+  message: string = "";
+  code: number = 2;
+  kind: string = "fatal";
+  constructor(message: string, code: number) {
+    this.message = message;
+    this.code = code;
+  }
+}
+
+fn fail(msg: string): void {
+  throw new TErr(msg, 2);
+}
+
+fn usageFail(msg: string): void {
+  const e = new TErr(msg, 2);
+  e.kind = "usage";
+  throw e;
+}
+
+fn argpFail(msg: string): void {
+  throw new TErr(msg, 64);
+}
+
+fn plainFail(msg: string): void {
+  const e = new TErr(msg, 2);
+  e.kind = "plain";
+  throw e;
+}
+
+fn warnMsg(o: Opts, msg: string): void {
+  o.errParts.push(o.prog + ": " + msg + "\n");
+}
+
+fn errMsg(o: Opts, msg: string): void {
+  o.errParts.push(o.prog + ": " + msg + "\n");
+  o.exitStatus = 2;
+}
+
+class NameElt {
+  kind: string = "name";
+  value: string = "";
+  constructor(kind: string, value: string) {
+    this.kind = kind;
+    this.value = value;
+  }
+}
+
+class Opts {
+  prog: string = "tar";
+  mode: string = "";
+  archive: string = "-";
+  hasArchive: boolean = false;
+  verbose: number = 0;
+  blockingFactor: number = 20;
+  recordSize: number = 0;
+  format: string = "gnu";
+  formatSet: boolean = false;
+  compression: string = "";
+  autoCompress: boolean = false;
+  useCompressProgram: string = "";
+  ownerName: string = "";
+  ownerId: number = -1;
+  hasOwner: boolean = false;
+  groupName: string = "";
+  groupId: number = -1;
+  hasGroup: boolean = false;
+  modeOpt: string = "";
+  hasModeOpt: boolean = false;
+  mtimeRaw: string = "";
+  hasMtime: boolean = false;
+  mtimeSec: number = 0;
+  mtimeNsec: number = 0;
+  clampMtime: boolean = false;
+  numericOwner: boolean = false;
+  sortOrder: string = "none";
+  dereference: boolean = false;
+  hardDereference: boolean = false;
+  absoluteNames: boolean = false;
+  removeFiles: boolean = false;
+  ignoreFailedRead: boolean = false;
+  noRecursion: boolean = false;
+  oneFileSystem: boolean = false;
+  toStdout: boolean = false;
+  keepOldFiles: boolean = false;
+  skipOldFiles: boolean = false;
+  overwrite: boolean = false;
+  overwriteDir: boolean = true;
+  unlinkFirst: boolean = false;
+  recursiveUnlink: boolean = false;
+  keepDirectorySymlink: boolean = false;
+  keepNewerFiles: boolean = false;
+  touch: boolean = false;
+  samePermissions: boolean = false;
+  noSamePermissions: boolean = false;
+  sameOwner: boolean = false;
+  noSameOwner: boolean = false;
+  stripComponents: number = 0;
+  delayDirectoryRestore: boolean = false;
+  oneTopLevel: string = "";
+  hasOneTopLevel: boolean = false;
+  wildcards: number = -1;
+  anchored: number = -1;
+  ignoreCase: boolean = false;
+  wildcardsMatchSlash: number = -1;
+  excludes: string[] = [];
+  excludeBackups: boolean = false;
+  excludeVcs: boolean = false;
+  filesFrom: string[] = [];
+  nullTerminated: boolean = false;
+  verbatimFilesFrom: boolean = false;
+  unquote: boolean = true;
+  transforms: string[] = [];
+  showTransformedNames: boolean = false;
+  ignoreZeros: boolean = false;
+  occurrence: number = 0;
+  hasOccurrence: boolean = false;
+  totals: boolean = false;
+  checkpoint: number = 0;
+  checkpointAction: string = "";
+  fullTime: boolean = false;
+  utc: boolean = false;
+  blockNumber: boolean = false;
+  label: string = "";
+  hasLabel: boolean = false;
+  paxOptions: string[] = [];
+  startingFile: string = "";
+  hasStartingFile: boolean = false;
+  showOmittedDirs: boolean = false;
+  indexFile: string = "";
+  quotingStyle: string = "escape";
+  quoteChars: string = "";
+  noQuoteChars: string = "";
+  warning: string = "";
+  help: boolean = false;
+  usage: boolean = false;
+  version: boolean = false;
+  showDefaults: boolean = false;
+  oOption: boolean = false;
+  verify: boolean = false;
+  multiVolume: boolean = false;
+  tapeLength: number = 0;
+  infoScript: string = "";
+  volnoFile: string = "";
+  interactive: boolean = false;
+  restrict: boolean = false;
+  atimePreserve: boolean = false;
+  backup: string = "";
+  suffix: string = "";
+  newerRaw: string = "";
+  hasNewer: boolean = false;
+  newerMtimeRaw: string = "";
+  hasNewerMtime: boolean = false;
+  nameElts: NameElt[] = [];
+  dirStack: string[] = [];
+  // resolved operands: names with the directory in effect at their position
+  names: string[] = [];
+  nameDirs: string[] = [];
+  extractDir: string = "";
+  // runtime state
+  exitStatus: number = 0;
+  out: string = "";
+  err: string = "";
+  outParts: string[] = [];
+  errParts: string[] = [];
+  totalBytes: number = 0;
+  checkpointCount: number = 0;
+  // transform compiled
+  transformOps: TransformOp[] = [];
+  // pax option handling
+  paxDelete: string[] = [];
+  paxOverride: string[] = [];
+  exthdrName: string = "";
+  exthdrMtime: number = -1;
+  globexthdrName: string = "";
+  globexthdrMtime: number = -1;
+  // owner/group maps
+  ownerMap: string = "";
+  groupMap: string = "";
+  // misc
+  paxOptionSeen: boolean = false;
+  startTime: number = 0;
+  globalHeaderCount: number = 0;
+  labelPrinted: boolean = false;
+  ugswidth: number = 19;
+  datewidth: number = 16;
+  // exclude patterns compiled
+  excludePats: ExcludePat[] = [];
+  // archive state
+  archiveFd: number = -1;
+  archiveIsStdin: boolean = false;
+  archiveIsStdout: boolean = false;
+  archiveData: number[] = [];
+  archivePos: number = 0;
+  archiveLen: number = 0;
+  archiveBlock: number = 0;
+  archiveRecordBlocks: number = 0;
+  archiveEof: boolean = false;
+  archiveZeroSeen: boolean = false;
+  archiveWarned: boolean = false;
+  archiveFormatSeen: string = "";
+  archiveVolumeLabel: string = "";
+  archiveLabelChecked: boolean = false;
+  archiveBytesWritten: number = 0;
+  archiveBytesRead: number = 0;
+  tmpFiles: string[] = [];
+  // hard link tracking for create
+  linkDevs: number[] = [];
+  linkInos: number[] = [];
+  linkNames: string[] = [];
+  // delayed directory restore
+  delayedDirs: DelayedDir[] = [];
+  // member matching state for extract/list
+  matchedNames: string[] = [];
+  matchedCounts: number[] = [];
+  // extraction state
+  extractedAny: boolean = false;
+  // stats
+  filesCreated: number = 0;
+  umask: number = 0;
+  indexBuf: string = "";
+}
+
+class ExcludePat {
+  pat: string = "";
+  wildcards: boolean = true;
+  anchored: boolean = false;
+  ignoreCase: boolean = false;
+  matchSlash: boolean = true;
+  constructor(pat: string, wildcards: boolean, anchored: boolean, ignoreCase: boolean, matchSlash: boolean) {
+    this.pat = pat;
+    this.wildcards = wildcards;
+    this.anchored = anchored;
+    this.ignoreCase = ignoreCase;
+    this.matchSlash = matchSlash;
+  }
+}
+
+class TransformOp {
+  kind: string = "s";
+  from: string = "";
+  to: string = "";
+  flags: string = "";
+  constructor(kind: string, from: string, to: string, flags: string) {
+    this.kind = kind;
+    this.from = from;
+    this.to = to;
+    this.flags = flags;
+  }
+}
+
+class DelayedDir {
+  path: string = "";
+  mode: number = 0;
+  mtime: number = 0;
+  uid: number = 0;
+  gid: number = 0;
+  setOwner: boolean = false;
+  setMode: boolean = false;
+  setTime: boolean = false;
+  constructor(path: string) {
+    this.path = path;
+  }
+}
+
+class LongOpt {
+  name: string = "";
+  arg: string = "none";
+  constructor(name: string, arg: string) {
+    this.name = name;
+    this.arg = arg;
+  }
+}
+
+fn longOpts(): LongOpt[] {
+  const l: LongOpt[] = [];
+  const add = (n: string, a: string): void => {
+    l.push(new LongOpt(n, a));
+  };
+  add("list", "none");
+  add("extract", "none");
+  add("get", "none");
+  add("create", "none");
+  add("diff", "none");
+  add("compare", "none");
+  add("append", "none");
+  add("update", "none");
+  add("catenate", "none");
+  add("concatenate", "none");
+  add("delete", "none");
+  add("test-label", "none");
+  add("sparse", "none");
+  add("hole-detection", "required");
+  add("sparse-version", "required");
+  add("incremental", "none");
+  add("listed-incremental", "required");
+  add("level", "required");
+  add("ignore-failed-read", "none");
+  add("occurrence", "optional");
+  add("seek", "none");
+  add("no-seek", "none");
+  add("no-check-device", "none");
+  add("check-device", "none");
+  add("verify", "none");
+  add("remove-files", "none");
+  add("keep-old-files", "none");
+  add("skip-old-files", "none");
+  add("keep-newer-files", "none");
+  add("overwrite", "none");
+  add("unlink-first", "none");
+  add("recursive-unlink", "none");
+  add("no-overwrite-dir", "none");
+  add("overwrite-dir", "none");
+  add("keep-directory-symlink", "none");
+  add("one-top-level", "optional");
+  add("to-stdout", "none");
+  add("to-command", "required");
+  add("ignore-command-error", "none");
+  add("no-ignore-command-error", "none");
+  add("owner", "required");
+  add("group", "required");
+  add("owner-map", "required");
+  add("group-map", "required");
+  add("mtime", "required");
+  add("clamp-mtime", "none");
+  add("mode", "required");
+  add("touch", "none");
+  add("same-owner", "none");
+  add("no-same-owner", "none");
+  add("numeric-owner", "none");
+  add("preserve-permissions", "none");
+  add("same-permissions", "none");
+  add("no-same-permissions", "none");
+  add("preserve-order", "none");
+  add("same-order", "none");
+  add("delay-directory-restore", "none");
+  add("no-delay-directory-restore", "none");
+  add("sort", "required");
+  add("xattrs", "none");
+  add("no-xattrs", "none");
+  add("xattrs-include", "required");
+  add("xattrs-exclude", "required");
+  add("selinux", "none");
+  add("no-selinux", "none");
+  add("acls", "none");
+  add("no-acls", "none");
+  add("file", "required");
+  add("force-local", "none");
+  add("rmt-command", "required");
+  add("rsh-command", "required");
+  add("multi-volume", "none");
+  add("tape-length", "required");
+  add("info-script", "required");
+  add("new-volume-script", "required");
+  add("volno-file", "required");
+  add("blocking-factor", "required");
+  add("record-size", "required");
+  add("ignore-zeros", "none");
+  add("read-full-records", "none");
+  add("format", "required");
+  add("old-archive", "none");
+  add("portability", "none");
+  add("posix", "none");
+  add("pax-option", "required");
+  add("label", "required");
+  add("auto-compress", "none");
+  add("no-auto-compress", "none");
+  add("use-compress-program", "required");
+  add("bzip2", "none");
+  add("gzip", "none");
+  add("gunzip", "none");
+  add("ungzip", "none");
+  add("compress", "none");
+  add("uncompress", "none");
+  add("lzip", "none");
+  add("lzma", "none");
+  add("lzop", "none");
+  add("xz", "none");
+  add("zstd", "none");
+  add("one-file-system", "none");
+  add("absolute-names", "none");
+  add("dereference", "none");
+  add("hard-dereference", "none");
+  add("starting-file", "required");
+  add("newer", "required");
+  add("after-date", "required");
+  add("newer-mtime", "required");
+  add("backup", "optional");
+  add("suffix", "required");
+  add("strip-components", "required");
+  add("transform", "required");
+  add("xform", "required");
+  add("checkpoint", "optional");
+  add("checkpoint-action", "required");
+  add("check-links", "none");
+  add("totals", "optional");
+  add("utc", "none");
+  add("full-time", "none");
+  add("index-file", "required");
+  add("block-number", "none");
+  add("show-defaults", "none");
+  add("show-snapshot-field-ranges", "none");
+  add("show-omitted-dirs", "none");
+  add("show-transformed-names", "none");
+  add("show-stored-names", "none");
+  add("quoting-style", "required");
+  add("quote-chars", "required");
+  add("no-quote-chars", "required");
+  add("interactive", "none");
+  add("confirmation", "none");
+  add("verbose", "none");
+  add("warning", "required");
+  add("restrict", "none");
+  add("add-file", "required");
+  add("directory", "required");
+  add("files-from", "required");
+  add("null", "none");
+  add("no-null", "none");
+  add("unquote", "none");
+  add("no-unquote", "none");
+  add("verbatim-files-from", "none");
+  add("no-verbatim-files-from", "none");
+  add("exclude", "required");
+  add("exclude-from", "required");
+  add("exclude-caches", "none");
+  add("exclude-caches-under", "none");
+  add("exclude-caches-all", "none");
+  add("exclude-tag", "required");
+  add("exclude-ignore", "required");
+  add("exclude-ignore-recursive", "required");
+  add("exclude-tag-under", "required");
+  add("exclude-tag-all", "required");
+  add("exclude-vcs", "none");
+  add("exclude-vcs-ignores", "none");
+  add("exclude-backups", "none");
+  add("recursion", "none");
+  add("no-recursion", "none");
+  add("anchored", "none");
+  add("no-anchored", "none");
+  add("ignore-case", "none");
+  add("no-ignore-case", "none");
+  add("wildcards", "none");
+  add("no-wildcards", "none");
+  add("wildcards-match-slash", "none");
+  add("no-wildcards-match-slash", "none");
+  add("help", "none");
+  add("usage", "none");
+  add("version", "none");
+  return l;
+}
+
+fn shortTakesArg(c: string): boolean {
+  return c === "b" || c === "C" || c === "f" || c === "F" || c === "g" || c === "H" || c === "I" || c === "K" || c === "L" || c === "N" || c === "T" || c === "V" || c === "X";
+}
+
+fn isShortOption(c: string): boolean {
+  return "01234567AabBcCdDeEfFgGhHiIjJkKlLmMnNoOpPrRsStTuUvVwWxXzZ".indexOf(c) >= 0;
+}
+
+fn setMode(o: Opts, mode: string): void {
+  if (o.mode !== "" && o.mode !== mode) {
+    usageFail("You may not specify more than one '-Acdtrux', '--delete' or  '--test-label' option");
+  }
+  o.mode = mode;
+}
+
+fn setFormat(o: Opts, f: string): void {
+  let v = f;
+  if (f === "posix" || f === "pax") v = "posix";
+  else if (f === "gnu" || f === "oldgnu" || f === "ustar" || f === "v7") v = f;
+  else usageFail(f + ": Invalid archive format");
+  o.format = v;
+  o.formatSet = true;
+}
+
+fn setCompression(o: Opts, prog: string): void {
+  if (o.compression !== "" && o.compression !== prog) {
+    usageFail("Conflicting compression options");
+  }
+  o.compression = prog;
+}
+
+fn parseUint(s: string, what: string): number {
+  if (s.length === 0) fail(s + ": Invalid " + what);
+  let v = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 48 || c > 57) fail(s + ": Invalid " + what);
+    v = v * 10 + (c - 48);
+  }
+  return v;
+}
+
+fn parseSizeArg(s: string, what: string): number {
+  if (s.length === 0) fail(s + ": Invalid " + what);
+  let mult = 1;
+  let body = s;
+  const last = s.charAt(s.length - 1);
+  if (last === "b") { mult = 512; body = s.substring(0, s.length - 1); }
+  else if (last === "B") { mult = 1024; body = s.substring(0, s.length - 1); }
+  else if (last === "K" || last === "k") { mult = 1024; body = s.substring(0, s.length - 1); }
+  else if (last === "M" || last === "m") { mult = 1048576; body = s.substring(0, s.length - 1); }
+  else if (last === "G" || last === "g") { mult = 1073741824; body = s.substring(0, s.length - 1); }
+  return parseUint(body, what) * mult;
+}
+
+fn applyLong(o: Opts, name: string, val: string, hasVal: boolean): void {
+  if (name === "list") setMode(o, "list");
+  else if (name === "extract" || name === "get") setMode(o, "extract");
+  else if (name === "create") setMode(o, "create");
+  else if (name === "diff" || name === "compare") setMode(o, "diff");
+  else if (name === "append") setMode(o, "append");
+  else if (name === "update") setMode(o, "update");
+  else if (name === "catenate" || name === "concatenate") setMode(o, "catenate");
+  else if (name === "delete") setMode(o, "delete");
+  else if (name === "test-label") setMode(o, "test-label");
+  else if (name === "file") { o.archive = val; o.hasArchive = true; }
+  else if (name === "verbose") o.verbose += 1;
+  else if (name === "blocking-factor") {
+    const n = parseUint(val, "blocking factor");
+    if (n === 0) fail("Invalid blocking factor");
+    o.blockingFactor = n;
+  } else if (name === "record-size") {
+    const n = parseSizeArg(val, "record size");
+    if (n % 512 !== 0) usageFail("Record size must be a multiple of 512.");
+    o.recordSize = n;
+  } else if (name === "format") setFormat(o, val);
+  else if (name === "old-archive" || name === "portability") setFormat(o, "v7");
+  else if (name === "posix") setFormat(o, "posix");
+  else if (name === "pax-option") { o.paxOptions.push(val); o.paxOptionSeen = true; }
+  else if (name === "label") { o.label = val; o.hasLabel = true; }
+  else if (name === "gzip" || name === "gunzip" || name === "ungzip") setCompression(o, "gzip");
+  else if (name === "bzip2") setCompression(o, "bzip2");
+  else if (name === "xz") setCompression(o, "xz");
+  else if (name === "compress" || name === "uncompress") setCompression(o, "compress");
+  else if (name === "lzip") setCompression(o, "lzip");
+  else if (name === "lzma") setCompression(o, "lzma");
+  else if (name === "lzop") setCompression(o, "lzop");
+  else if (name === "zstd") setCompression(o, "zstd");
+  else if (name === "auto-compress") o.autoCompress = true;
+  else if (name === "no-auto-compress") o.autoCompress = false;
+  else if (name === "use-compress-program") { o.useCompressProgram = val; setCompression(o, val); }
+  else if (name === "owner") parseOwnerArg(o, val, true);
+  else if (name === "group") parseOwnerArg(o, val, false);
+  else if (name === "mode") { o.modeOpt = val; o.hasModeOpt = true; }
+  else if (name === "mtime") { o.mtimeRaw = val; o.hasMtime = true; }
+  else if (name === "clamp-mtime") o.clampMtime = true;
+  else if (name === "numeric-owner") o.numericOwner = true;
+  else if (name === "sort") {
+    if (val !== "none" && val !== "name" && val !== "inode") {
+      plainFail("invalid argument '" + val + "' for '--sort'\nValid arguments are:\n  - 'none'\n  - 'name'\n  - 'inode'");
+    }
+    o.sortOrder = val;
+  } else if (name === "dereference") o.dereference = true;
+  else if (name === "hard-dereference") o.hardDereference = true;
+  else if (name === "absolute-names") o.absoluteNames = true;
+  else if (name === "remove-files") o.removeFiles = true;
+  else if (name === "ignore-failed-read") o.ignoreFailedRead = true;
+  else if (name === "no-recursion") o.noRecursion = true;
+  else if (name === "recursion") o.noRecursion = false;
+  else if (name === "one-file-system") o.oneFileSystem = true;
+  else if (name === "to-stdout") o.toStdout = true;
+  else if (name === "keep-old-files") o.keepOldFiles = true;
+  else if (name === "skip-old-files") o.skipOldFiles = true;
+  else if (name === "overwrite") o.overwrite = true;
+  else if (name === "overwrite-dir") o.overwriteDir = true;
+  else if (name === "no-overwrite-dir") o.overwriteDir = false;
+  else if (name === "unlink-first") o.unlinkFirst = true;
+  else if (name === "recursive-unlink") o.recursiveUnlink = true;
+  else if (name === "keep-directory-symlink") o.keepDirectorySymlink = true;
+  else if (name === "keep-newer-files") o.keepNewerFiles = true;
+  else if (name === "touch") o.touch = true;
+  else if (name === "preserve-permissions" || name === "same-permissions") o.samePermissions = true;
+  else if (name === "no-same-permissions") o.noSamePermissions = true;
+  else if (name === "same-owner") o.sameOwner = true;
+  else if (name === "no-same-owner") o.noSameOwner = true;
+  else if (name === "strip-components") o.stripComponents = parseUint(val, "number of components to strip");
+  else if (name === "delay-directory-restore") o.delayDirectoryRestore = true;
+  else if (name === "no-delay-directory-restore") o.delayDirectoryRestore = false;
+  else if (name === "one-top-level") { o.hasOneTopLevel = true; o.oneTopLevel = hasVal ? val : ""; }
+  else if (name === "wildcards") o.wildcards = 1;
+  else if (name === "no-wildcards") o.wildcards = 0;
+  else if (name === "anchored") o.anchored = 1;
+  else if (name === "no-anchored") o.anchored = 0;
+  else if (name === "ignore-case") o.ignoreCase = true;
+  else if (name === "no-ignore-case") o.ignoreCase = false;
+  else if (name === "wildcards-match-slash") o.wildcardsMatchSlash = 1;
+  else if (name === "no-wildcards-match-slash") o.wildcardsMatchSlash = 0;
+  else if (name === "exclude") o.excludes.push(val);
+  else if (name === "exclude-from") o.filesFrom.push("X:" + val);
+  else if (name === "exclude-backups") o.excludeBackups = true;
+  else if (name === "exclude-vcs") o.excludeVcs = true;
+  else if (name === "exclude-caches" || name === "exclude-caches-under" || name === "exclude-caches-all" || name === "exclude-tag" || name === "exclude-tag-under" || name === "exclude-tag-all" || name === "exclude-ignore" || name === "exclude-ignore-recursive" || name === "exclude-vcs-ignores") {
+    // accepted, not implemented
+  } else if (name === "files-from") o.nameElts.push(new NameElt("files-from", val));
+  else if (name === "directory") o.nameElts.push(new NameElt("dir", val));
+  else if (name === "add-file") o.nameElts.push(new NameElt("name", val));
+  else if (name === "null") { o.nullTerminated = true; o.verbatimFilesFrom = true; }
+  else if (name === "no-null") { o.nullTerminated = false; o.verbatimFilesFrom = false; }
+  else if (name === "unquote") o.unquote = true;
+  else if (name === "no-unquote") o.unquote = false;
+  else if (name === "verbatim-files-from") o.verbatimFilesFrom = true;
+  else if (name === "no-verbatim-files-from") o.verbatimFilesFrom = false;
+  else if (name === "transform" || name === "xform") o.transforms.push(val);
+  else if (name === "show-transformed-names" || name === "show-stored-names") o.showTransformedNames = true;
+  else if (name === "ignore-zeros") o.ignoreZeros = true;
+  else if (name === "occurrence") {
+    o.hasOccurrence = true;
+    o.occurrence = hasVal ? parseUint(val, "number") : 1;
+  } else if (name === "totals") o.totals = true;
+  else if (name === "checkpoint") o.checkpoint = hasVal ? parseUint(val, "number") : 10;
+  else if (name === "checkpoint-action") o.checkpointAction = val;
+  else if (name === "full-time") o.fullTime = true;
+  else if (name === "utc") o.utc = true;
+  else if (name === "block-number") o.blockNumber = true;
+  else if (name === "starting-file") { o.startingFile = val; o.hasStartingFile = true; }
+  else if (name === "show-omitted-dirs") o.showOmittedDirs = true;
+  else if (name === "index-file") o.indexFile = val;
+  else if (name === "quoting-style") o.quotingStyle = val;
+  else if (name === "quote-chars") o.quoteChars = val;
+  else if (name === "no-quote-chars") o.noQuoteChars = val;
+  else if (name === "warning") o.warning = val;
+  else if (name === "verify") o.verify = true;
+  else if (name === "multi-volume") o.multiVolume = true;
+  else if (name === "tape-length") o.tapeLength = parseSizeArg(val, "tape length");
+  else if (name === "info-script" || name === "new-volume-script") o.infoScript = val;
+  else if (name === "volno-file") o.volnoFile = val;
+  else if (name === "interactive" || name === "confirmation") o.interactive = true;
+  else if (name === "restrict") o.restrict = true;
+  else if (name === "atime-preserve") o.atimePreserve = true;
+  else if (name === "backup") o.backup = hasVal ? val : "existing";
+  else if (name === "suffix") o.suffix = val;
+  else if (name === "newer" || name === "after-date") { o.newerRaw = val; o.hasNewer = true; }
+  else if (name === "newer-mtime") { o.newerMtimeRaw = val; o.hasNewerMtime = true; }
+  else if (name === "force-local" || name === "rmt-command" || name === "rsh-command" || name === "seek" || name === "no-seek" || name === "read-full-records" || name === "check-device" || name === "no-check-device" || name === "sparse" || name === "hole-detection" || name === "sparse-version" || name === "incremental" || name === "listed-incremental" || name === "level" || name === "preserve-order" || name === "same-order" || name === "xattrs" || name === "no-xattrs" || name === "xattrs-include" || name === "xattrs-exclude" || name === "selinux" || name === "no-selinux" || name === "acls" || name === "no-acls" || name === "check-links" || name === "ignore-command-error" || name === "no-ignore-command-error" || name === "to-command" || name === "owner-map" || name === "group-map" || name === "show-snapshot-field-ranges") {
+    // accepted no-ops
+  } else if (name === "help") o.help = true;
+  else if (name === "usage") o.usage = true;
+  else if (name === "version") o.version = true;
+  else if (name === "show-defaults") o.showDefaults = true;
+  else usageFail("unrecognized option '--" + name + "'");
+}
+
+fn parseOwnerArg(o: Opts, val: string, isOwner: boolean): void {
+  const colon = val.indexOf(":");
+  let name = "";
+  let id = -1;
+  if (colon >= 0) {
+    name = val.substring(0, colon);
+    const num = val.substring(colon + 1);
+    if (num.length > 0) {
+      let ok = true;
+      for (let i = 0; i < num.length; i++) {
+        const c = num.charCodeAt(i);
+        if (c < 48 || c > 57) ok = false;
+      }
+      if (!ok) fail(num.replace(":", "\\:") + ": Invalid owner or group ID");
+      id = parseUint(num, "owner or group ID");
+    }
+  } else {
+    let alldig = val.length > 0;
+    for (let i = 0; i < val.length; i++) {
+      const c = val.charCodeAt(i);
+      if (c < 48 || c > 57) alldig = false;
+    }
+    if (alldig) id = parseUint(val, "owner or group ID");
+    else name = val;
+  }
+  if (isOwner) {
+    o.hasOwner = true;
+    o.ownerName = name;
+    o.ownerId = id;
+  } else {
+    o.hasGroup = true;
+    o.groupName = name;
+    o.groupId = id;
+  }
+}
+
+fn applyShort(o: Opts, c: string, val: string, hasVal: boolean): void {
+  if (c === "A") setMode(o, "catenate");
+  else if (c === "c") setMode(o, "create");
+  else if (c === "d") setMode(o, "diff");
+  else if (c === "r") setMode(o, "append");
+  else if (c === "t") setMode(o, "list");
+  else if (c === "u") setMode(o, "update");
+  else if (c === "x") setMode(o, "extract");
+  else if (c === "f") { o.archive = val; o.hasArchive = true; }
+  else if (c === "v") o.verbose += 1;
+  else if (c === "z") setCompression(o, "gzip");
+  else if (c === "j") setCompression(o, "bzip2");
+  else if (c === "J") setCompression(o, "xz");
+  else if (c === "Z") setCompression(o, "compress");
+  else if (c === "a") o.autoCompress = true;
+  else if (c === "I") { o.useCompressProgram = val; setCompression(o, val); }
+  else if (c === "b") {
+    const n = parseUint(val, "blocking factor");
+    if (n === 0) fail("Invalid blocking factor");
+    o.blockingFactor = n;
+  } else if (c === "B") { /* read-full-records: no-op */ }
+  else if (c === "i") o.ignoreZeros = true;
+  else if (c === "n") { /* seek: no-op */ }
+  else if (c === "O") o.toStdout = true;
+  else if (c === "k") o.keepOldFiles = true;
+  else if (c === "U") o.unlinkFirst = true;
+  else if (c === "m") o.touch = true;
+  else if (c === "p") o.samePermissions = true;
+  else if (c === "s") { /* preserve-order: no-op */ }
+  else if (c === "h") o.dereference = true;
+  else if (c === "P") o.absoluteNames = true;
+  else if (c === "H") setFormat(o, val);
+  else if (c === "V") { o.label = val; o.hasLabel = true; }
+  else if (c === "C") o.nameElts.push(new NameElt("dir", val));
+  else if (c === "T") o.nameElts.push(new NameElt("files-from", val));
+  else if (c === "X") o.filesFrom.push("X:" + val);
+  else if (c === "K") { o.startingFile = val; o.hasStartingFile = true; }
+  else if (c === "N") { o.newerRaw = val; o.hasNewer = true; }
+  else if (c === "R") o.blockNumber = true;
+  else if (c === "S") { /* sparse: no-op */ }
+  else if (c === "W") o.verify = true;
+  else if (c === "w") o.interactive = true;
+  else if (c === "l") { /* check-links: no-op */ }
+  else if (c === "o") o.oOption = true;
+  else if (c === "M") o.multiVolume = true;
+  else if (c === "L") o.tapeLength = parseSizeArg(val, "tape length");
+  else if (c === "F") o.infoScript = val;
+  else if (c === "g" || c === "G") { /* incremental: no-op */ }
+  else if (c === "?") o.help = true;
+  else argpFail("invalid option -- '" + c + "'");
+}
+
+class Parsed {
+  opts: Opts = new Opts();
+  operands: string[] = [];
+}
+
+fn parseArgs(argv: string[]): Parsed {
+  const p = new Parsed();
+  const o = p.opts;
+  const args: string[] = [];
+  let i = 0;
+  if (argv.length > 0 && argv[0].length > 0 && argv[0].charAt(0) !== "-") {
+    const cluster = argv[0];
+    i = 1;
+    for (let k = 0; k < cluster.length; k++) {
+      const c = cluster.charAt(k);
+      if (!isShortOption(c)) argpFail("invalid option -- '" + c + "'");
+      args.push("-" + c);
+      if (shortTakesArg(c)) {
+        if (i >= argv.length) argpFail("Old option '" + c + "' requires an argument.");
+        args.push(argv[i]);
+        i += 1;
+      }
+    }
+  }
+  while (i < argv.length) {
+    args.push(argv[i]);
+    i += 1;
+  }
+  const longs = longOpts();
+  let onlyOperands = false;
+  let idx = 0;
+  while (idx < args.length) {
+    const a = args[idx];
+    idx += 1;
+    if (onlyOperands) {
+      o.nameElts.push(new NameElt("name", a));
+      continue;
+    }
+    if (a === "--") {
+      onlyOperands = true;
+      continue;
+    }
+    if (a.length >= 2 && a.charAt(0) === "-" && a.charAt(1) === "-") {
+      let body = a.substring(2);
+      let val = "";
+      let hasVal = false;
+      const eq = body.indexOf("=");
+      if (eq >= 0) {
+        val = body.substring(eq + 1);
+        hasVal = true;
+        body = body.substring(0, eq);
+      }
+      let found: LongOpt | null = null;
+      for (const lo of longs) {
+        if (lo.name === body) {
+          found = lo;
+          break;
+        }
+      }
+      if (found === null) {
+        // unique prefix match
+        let count = 0;
+        let match: LongOpt | null = null;
+        for (const lo of longs) {
+          if (lo.name.startsWith(body)) {
+            count += 1;
+            match = lo;
+          }
+        }
+        if (count === 1) found = match;
+      }
+      if (found === null) argpFail("unrecognized option '--" + body + "'");
+      const lo = found;
+      if (lo.arg === "none") {
+        if (hasVal) argpFail("option '--" + lo.name + "' doesn't allow an argument");
+        applyLong(o, lo.name, "", false);
+      } else if (lo.arg === "required") {
+        if (!hasVal) {
+          if (idx >= args.length) argpFail("option '--" + lo.name + "' requires an argument");
+          val = args[idx];
+          idx += 1;
+        }
+        applyLong(o, lo.name, val, true);
+      } else {
+        applyLong(o, lo.name, val, hasVal);
+      }
+      continue;
+    }
+    if (a.length >= 2 && a.charAt(0) === "-") {
+      let k = 1;
+      while (k < a.length) {
+        const c = a.charAt(k);
+        if (!isShortOption(c)) argpFail("invalid option -- '" + c + "'");
+        if (shortTakesArg(c)) {
+          let val = "";
+          if (k + 1 < a.length) {
+            val = a.substring(k + 1);
+          } else {
+            if (idx >= args.length) argpFail("option requires an argument -- '" + c + "'");
+            val = args[idx];
+            idx += 1;
+          }
+          applyShort(o, c, val, true);
+          break;
+        }
+        applyShort(o, c, "", false);
+        k += 1;
+      }
+      continue;
+    }
+    o.nameElts.push(new NameElt("name", a));
+  }
+  return p;
+}
+
+fn joinDirPath(base: string, dir: string): string {
+  if (dir.length > 0 && dir.charAt(0) === "/") return dir;
+  if (base === "") return dir;
+  if (dir === "") return base;
+  if (base.charAt(base.length - 1) === "/") return base + dir;
+  return base + "/" + dir;
+}
+
+fn unquoteName(s: string): string {
+  let out = "";
+  let i = 0;
+  while (i < s.length) {
+    const c = s.charAt(i);
+    if (c === "\\" && i + 1 < s.length) {
+      const n = s.charAt(i + 1);
+      if (n === "a") { out += "\u0007"; i += 2; }
+      else if (n === "b") { out += "\b"; i += 2; }
+      else if (n === "f") { out += "\f"; i += 2; }
+      else if (n === "n") { out += "\n"; i += 2; }
+      else if (n === "r") { out += "\r"; i += 2; }
+      else if (n === "t") { out += "\t"; i += 2; }
+      else if (n === "v") { out += "\u000b"; i += 2; }
+      else if (n === "\\") { out += "\\"; i += 2; }
+      else if (n === "?") { out += String.fromCharCode(127); i += 2; }
+      else if (n >= "0" && n <= "7") {
+        let v = 0;
+        let k = 0;
+        while (k < 3 && i + 1 + k < s.length) {
+          const d = s.charAt(i + 1 + k);
+          if (d < "0" || d > "7") break;
+          v = v * 8 + (d.charCodeAt(0) - 48);
+          k += 1;
+        }
+        out += String.fromCharCode(v & 255);
+        i += 1 + k;
+      } else {
+        out += "\\" + n;
+        i += 2;
+      }
+    } else {
+      out += c;
+      i += 1;
+    }
+  }
+  return out;
+}
+
+fn readTextFile(path: string): string {
+  return fs.readFile(path);
+}
+
+fn splitLinesKeep(text: string, term: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  while (start <= text.length) {
+    const at = text.indexOf(term, start);
+    if (at < 0) {
+      if (start < text.length) parts.push(text.substring(start));
+      break;
+    }
+    parts.push(text.substring(start, at));
+    start = at + term.length;
+  }
+  return parts;
+}
+
+fn parseModeString(s: string): number {
+  // octal mode like 0644 or 644
+  let v = 0;
+  let i = 0;
+  if (s.length > 0 && (s.charAt(0) === "0" || s.charAt(0) === "1" || s.charAt(0) === "2" || s.charAt(0) === "3" || s.charAt(0) === "4" || s.charAt(0) === "5" || s.charAt(0) === "6" || s.charAt(0) === "7")) {
+    while (i < s.length) {
+      const c = s.charCodeAt(i);
+      if (c < 48 || c > 55) return -1;
+      v = v * 8 + (c - 48);
+      i += 1;
+    }
+    return v;
+  }
+  return -1;
+}
+
+fn applyModeChanges(mode: number, spec: string, isDir: boolean, umask: number): number {
+  let m = mode & 4095;
+  const parts = spec.split(",");
+  for (const part of parts) {
+    if (part.length === 0) continue;
+    let i = 0;
+    let who = 0;
+    while (i < part.length) {
+      const c = part.charAt(i);
+      if (c === "u") { who |= 448; i += 1; }
+      else if (c === "g") { who |= 56; i += 1; }
+      else if (c === "o") { who |= 7; i += 1; }
+      else if (c === "a") { who |= 511; i += 1; }
+      else break;
+    }
+    if (who === 0) who = 511 & ~umask;
+    while (i < part.length) {
+      const op = part.charAt(i);
+      if (op !== "+" && op !== "-" && op !== "=") return -1;
+      i += 1;
+      let bits = 0;
+      let copyFrom = "";
+      while (i < part.length) {
+        const c = part.charAt(i);
+        if (c === "r") { bits |= 292; i += 1; }
+        else if (c === "w") { bits |= 146; i += 1; }
+        else if (c === "x") { bits |= 73; i += 1; }
+        else if (c === "X") {
+          if (isDir || (m & 73) !== 0) bits |= 73;
+          i += 1;
+        } else if (c === "s") { bits |= 3072; i += 1; }
+        else if (c === "t") { bits |= 512; i += 1; }
+        else if (c === "u" || c === "g" || c === "o") { copyFrom = c; i += 1; }
+        else break;
+      }
+      if (copyFrom === "u") {
+        const u = (m >> 6) & 7;
+        bits = (u << 6) | (u << 3) | u;
+      } else if (copyFrom === "g") {
+        const g = (m >> 3) & 7;
+        bits = (g << 6) | (g << 3) | g;
+      } else if (copyFrom === "o") {
+        const o = m & 7;
+        bits = (o << 6) | (o << 3) | o;
+      }
+      const eff = bits & who;
+      if (op === "+") m |= eff;
+      else if (op === "-") m &= ~eff;
+      else m = (m & ~who) | eff;
+      if (i < part.length && part.charAt(i) === ",") break;
+    }
+  }
+  return m;
+}
+
+fn parseDateArg(s: string): number {
+  // returns seconds since epoch, or a very negative number when unknown
+  if (s.length === 0) return -9223372036854775807;
+  if (s.charAt(0) === "@") {
+    let body = s.substring(1);
+    let neg = false;
+    if (body.length > 0 && body.charAt(0) === "-") { neg = true; body = body.substring(1); }
+    const dot = body.indexOf(".");
+    let secPart = body;
+    let frac = 0;
+    if (dot >= 0) {
+      secPart = body.substring(0, dot);
+      const fs2 = body.substring(dot + 1);
+      let k = 0;
+      while (k < fs2.length && k < 9) {
+        const c = fs2.charCodeAt(k);
+        if (c < 48 || c > 57) break;
+        frac = frac * 10 + (c - 48);
+        k += 1;
+      }
+      while (k < 9) { frac *= 10; k += 1; }
+    }
+    let v = 0;
+    for (let i = 0; i < secPart.length; i++) {
+      const c = secPart.charCodeAt(i);
+      if (c < 48 || c > 57) return -9223372036854775807;
+      v = v * 10 + (c - 48);
+    }
+    if (neg) return -v;
+    return v;
+  }
+  // YYYY-MM-DD[ HH:MM[:SS]] in local time
+  const m = parseIsoDate(s);
+  if (m >= 0) return m;
+  if (s === "now") return Math.floor(Date.now() / 1000);
+  return -9223372036854775807;
+}
+
+fn parseIsoDate(s: string): number {
+  let i = 0;
+  let neg = false;
+  if (s.length > 0 && s.charAt(0) === "-") { neg = true; i = 1; }
+  let year = 0;
+  let digits = 0;
+  while (i < s.length && digits < 4) {
+    const c = s.charCodeAt(i);
+    if (c < 48 || c > 57) break;
+    year = year * 10 + (c - 48);
+    i += 1;
+    digits += 1;
+  }
+  if (digits < 4) return -1;
+  if (neg) year = -year;
+  if (i >= s.length || s.charAt(i) !== "-") return -1;
+  i += 1;
+  let mon = 0;
+  digits = 0;
+  while (i < s.length && digits < 2) {
+    const c = s.charCodeAt(i);
+    if (c < 48 || c > 57) break;
+    mon = mon * 10 + (c - 48);
+    i += 1;
+    digits += 1;
+  }
+  if (digits === 0) return -1;
+  if (i >= s.length || s.charAt(i) !== "-") return -1;
+  i += 1;
+  let day = 0;
+  digits = 0;
+  while (i < s.length && digits < 2) {
+    const c = s.charCodeAt(i);
+    if (c < 48 || c > 57) break;
+    day = day * 10 + (c - 48);
+    i += 1;
+    digits += 1;
+  }
+  if (digits === 0) return -1;
+  let hour = 0;
+  let min = 0;
+  let sec = 0;
+  if (i < s.length && (s.charAt(i) === " " || s.charAt(i) === "T")) {
+    i += 1;
+    let d2 = 0;
+    while (i < s.length && d2 < 2) {
+      const c = s.charCodeAt(i);
+      if (c < 48 || c > 57) break;
+      hour = hour * 10 + (c - 48);
+      i += 1;
+      d2 += 1;
+    }
+    if (i < s.length && s.charAt(i) === ":") {
+      i += 1;
+      d2 = 0;
+      while (i < s.length && d2 < 2) {
+        const c = s.charCodeAt(i);
+        if (c < 48 || c > 57) break;
+        min = min * 10 + (c - 48);
+        i += 1;
+        d2 += 1;
+      }
+    }
+    if (i < s.length && s.charAt(i) === ":") {
+      i += 1;
+      d2 = 0;
+      while (i < s.length && d2 < 2) {
+        const c = s.charCodeAt(i);
+        if (c < 48 || c > 57) break;
+        sec = sec * 10 + (c - 48);
+        i += 1;
+        d2 += 1;
+      }
+    }
+  }
+  if (i !== s.length) return -1;
+  const d = new Date(year, mon - 1, day, hour, min, sec);
+  return Math.floor(d.getTime() / 1000);
+}
+
+fn parseTransformExpr(expr: string): TransformOp {
+  if (expr.length < 2) usageFail("Invalid transform expression");
+  const kind = expr.charAt(0);
+  if (kind !== "s") usageFail("Invalid transform expression");
+  const delim = expr.charAt(1);
+  if (delim === "\\" || delim === "\n" || delim === "") usageFail("Invalid transform expression");
+  let i = 2;
+  let from = "";
+  let closed = false;
+  while (i < expr.length) {
+    const c = expr.charAt(i);
+    if (c === "\\" && i + 1 < expr.length) {
+      const n = expr.charAt(i + 1);
+      if (n === delim) { from += delim; i += 2; }
+      else if (n === "\\") { from += "\\"; i += 2; }
+      else if (n === "n") { from += "\n"; i += 2; }
+      else if (n === "t") { from += "\t"; i += 2; }
+      else { from += "\\" + n; i += 2; }
+    } else if (c === delim) {
+      closed = true;
+      i += 1;
+      break;
+    } else {
+      from += c;
+      i += 1;
+    }
+  }
+  if (!closed) usageFail("Invalid transform expression");
+  let to = "";
+  closed = false;
+  while (i < expr.length) {
+    const c = expr.charAt(i);
+    if (c === "\\" && i + 1 < expr.length) {
+      const n = expr.charAt(i + 1);
+      if (n === delim) { to += delim; i += 2; }
+      else if (n === "\\") { to += "\\"; i += 2; }
+      else if (n === "n") { to += "\n"; i += 2; }
+      else if (n === "t") { to += "\t"; i += 2; }
+      else { to += "\\" + n; i += 2; }
+    } else if (c === delim) {
+      closed = true;
+      i += 1;
+      break;
+    } else {
+      to += c;
+      i += 1;
+    }
+  }
+  if (!closed) usageFail("Invalid transform expression");
+  const flags = expr.substring(i);
+  for (let k = 0; k < flags.length; k++) {
+    const f = flags.charAt(k);
+    if (f !== "g" && f !== "x" && f !== "r" && f !== "R" && f !== "s" && f !== "S" && f !== "h" && f !== "H") {
+      usageFail("Invalid transform expression");
+    }
+  }
+  return new TransformOp("s", from, to, flags);
+}
+
+fn parsePaxOptions(o: Opts): void {
+  for (const raw of o.paxOptions) {
+    const items = raw.split(",");
+    for (const item of items) {
+      if (item.length === 0) continue;
+      const eq = item.indexOf("=");
+      if (eq < 0) {
+        if (item === "delete" || item.startsWith("delete=")) {
+          const v = item.substring(7);
+          if (v.length > 0) o.paxDelete.push(v);
+        }
+        continue;
+      }
+      let kw = item.substring(0, eq);
+      let val = item.substring(eq + 1);
+      let global = true;
+      if (kw.length > 0 && kw.charAt(kw.length - 1) === ":") {
+        kw = kw.substring(0, kw.length - 1);
+        global = false;
+      }
+      if (kw === "exthdr.name") o.exthdrName = val;
+      else if (kw === "globexthdr.name") o.globexthdrName = val;
+      else if (kw === "exthdr.mtime") o.exthdrMtime = parseDateArg(val);
+      else if (kw === "globexthdr.mtime") o.globexthdrMtime = parseDateArg(val);
+      else if (kw === "delete") {
+        for (const d of val.split(",")) if (d.length > 0) o.paxDelete.push(d);
+      } else {
+        o.paxOverride.push(kw + "=" + val);
+      }
+    }
+  }
+}
+
+fn finalizeOpts(o: Opts): void {
+  if (o.oOption) {
+    if (o.mode === "create") setFormat(o, "v7");
+    else o.noSameOwner = true;
+  }
+  if (o.format === "gnu" && !o.formatSet && o.paxOptionSeen) o.format = "posix";
+  if (o.recordSize > 0) o.blockingFactor = Math.floor(o.recordSize / 512);
+  if (o.autoCompress && o.compression === "") {
+    const a = o.archive;
+    if (a.endsWith(".gz") || a.endsWith(".tgz") || a.endsWith(".taz")) o.compression = "gzip";
+    else if (a.endsWith(".bz2") || a.endsWith(".tbz") || a.endsWith(".tbz2") || a.endsWith(".tz2")) o.compression = "bzip2";
+    else if (a.endsWith(".xz") || a.endsWith(".txz")) o.compression = "xz";
+    else if (a.endsWith(".lzma") || a.endsWith(".tlz")) o.compression = "lzma";
+    else if (a.endsWith(".lz")) o.compression = "lzip";
+    else if (a.endsWith(".lzo")) o.compression = "lzop";
+    else if (a.endsWith(".zst") || a.endsWith(".tzst")) o.compression = "zstd";
+    else if (a.endsWith(".Z") || a.endsWith(".taZ")) o.compression = "compress";
+  }
+  // resolve name elements
+  let curDir = "";
+  for (const elt of o.nameElts) {
+    if (elt.kind === "dir") {
+      curDir = joinDirPath(curDir, elt.value);
+    } else if (elt.kind === "name") {
+      o.names.push(elt.value);
+      o.nameDirs.push(curDir);
+    } else if (elt.kind === "files-from") {
+      let path = elt.value;
+      if (path === "-") {
+        // read stdin
+        let s = "";
+        while (true) {
+          const chunk = fs.read(0, 65536);
+          if (chunk === "") break;
+          s += chunk;
+        }
+        expandFilesFrom(o, s, curDir);
+      } else {
+        let full = path;
+        if (curDir !== "" && path.charAt(0) !== "/") full = joinDirPath(curDir, path);
+        let text = "";
+        try {
+          text = fs.readFile(full);
+        } catch (e) {
+          fail(elt.value + ": Cannot open: No such file or directory");
+        }
+        expandFilesFrom(o, text, curDir);
+      }
+    }
+  }
+  o.extractDir = curDir;
+  // excludes
+  const wc = o.wildcards === -1 ? true : o.wildcards === 1;
+  const anch = o.anchored === -1 ? false : o.anchored === 1;
+  const slash = o.wildcardsMatchSlash === -1 ? true : o.wildcardsMatchSlash === 1;
+  for (const pat of o.excludes) {
+    o.excludePats.push(new ExcludePat(pat, wc, anch, o.ignoreCase, slash));
+  }
+  for (const xf of o.filesFrom) {
+    if (xf.startsWith("X:")) {
+      const path = xf.substring(2);
+      let text = "";
+      try {
+        text = fs.readFile(path);
+      } catch (e) {
+        fail(path + ": Cannot open: No such file or directory");
+      }
+      for (const line of splitLinesKeep(text, "\n")) {
+        if (line.length === 0) continue;
+        o.excludePats.push(new ExcludePat(line, wc, anch, o.ignoreCase, slash));
+      }
+    }
+  }
+  if (o.excludeBackups) {
+    for (const p of [".#*", "*~", "#*#"]) {
+      o.excludePats.push(new ExcludePat(p, true, false, false, true));
+    }
+  }
+  if (o.excludeVcs) {
+    for (const p of ["CVS", ".cvsignore", "RCS", "SCCS", ".svn", ".git", ".gitignore", ".gitattributes", ".gitmodules", ".arch-ids", "{arch}", "=RELEASE-ID", "=meta-update", "=update", ".bzr", ".bzrignore", ".bzrtags", ".hg", ".hgignore", ".hgtags", "_darcs"]) {
+      o.excludePats.push(new ExcludePat(p, false, false, false, true));
+    }
+  }
+  // transforms
+  for (const t of o.transforms) o.transformOps.push(parseTransformExpr(t));
+  // mtime
+  if (o.hasMtime) {
+    let raw = o.mtimeRaw;
+    let sec = -9223372036854775807;
+    let nsec = 0;
+    if (raw.startsWith("@")) {
+      sec = parseDateArg(raw);
+    } else {
+      // a file name?
+      let isFile = false;
+      try {
+        const st = fs.stat(raw);
+        isFile = true;
+        sec = Math.floor(st.mtimeMs / 1000);
+        nsec = Math.floor((st.mtimeMs - sec * 1000) * 1000000);
+      } catch (e) {
+        isFile = false;
+      }
+      if (!isFile) sec = parseDateArg(raw);
+    }
+    if (sec === -9223372036854775807) {
+      o.errParts.push(o.prog + ": Substituting -9223372036854775807 for unknown date format '" + raw + "'\n");
+    }
+    o.mtimeSec = sec;
+    o.mtimeNsec = nsec;
+  }
+  // mode option
+  if (o.hasModeOpt) {
+    const oct = parseModeString(o.modeOpt);
+    if (oct >= 0) {
+      o.modeOpt = String(oct);
+    } else {
+      // symbolic: validate by applying to 0
+      const test = applyModeChanges(0, o.modeOpt, false, 0);
+      if (test < 0) fail("Invalid mode given on option");
+    }
+  }
+  parsePaxOptions(o);
+  // checks
+  if (o.mode === "") {
+    usageFail("You must specify one of the '-Acdtrux', '--delete' or '--test-label' options");
+  }
+  if (o.hasOccurrence) {
+    if (o.names.length === 0) usageFail("--occurrence is meaningless without a file list");
+    if (o.mode !== "delete" && o.mode !== "diff" && o.mode !== "extract" && o.mode !== "list") {
+      usageFail("'--occurrence' cannot be used with '" + modeOptionName(o.mode) + "'");
+    }
+  }
+  if (o.compression !== "" && (o.mode === "append" || o.mode === "update" || o.mode === "delete")) {
+    usageFail("Cannot update compressed archives");
+  }
+  if (o.compression !== "" && o.mode === "catenate") {
+    usageFail("Cannot concatenate compressed archives");
+  }
+  if (o.paxOptionSeen && o.format !== "posix") {
+    usageFail("--pax-option can be used only on POSIX archives");
+  }
+  if (o.mode === "create" && o.names.length === 0) {
+    usageFail("Cowardly refusing to create an empty archive");
+  }
+  if (o.mode === "create" && o.hasLabel) {
+    // ok
+  }
+  if (o.mode === "extract" || o.mode === "list" || o.mode === "diff" || o.mode === "delete") {
+    if (o.hasLabel && o.mode === "extract") {
+      // label matching handled at read time
+    }
+  }
+  if (o.mode === "test-label" && !o.hasLabel) {
+    // test-label without --label reads the archive label
+  }
+  if (o.mode === "verify" || o.verify) {
+    if (o.compression !== "") usageFail("Cannot verify compressed archives");
+  }
+  if (o.archive === "-" && (o.mode === "append" || o.mode === "update" || o.mode === "catenate")) {
+    usageFail("Options '-Aru' are incompatible with '-f -'");
+  }
+  if (o.multiVolume) usageFail("Cannot use multi-volume compressed archives");
+  if (o.tapeLength > 0 && o.tapeLength < o.blockingFactor * 512) {
+    usageFail("Volume length cannot be less than record size");
+  }
+  if (o.hasNewer && o.hasNewerMtime) usageFail("More than one threshold date");
+}
+
+fn modeOptionName(mode: string): string {
+  if (mode === "create") return "-c";
+  if (mode === "extract") return "-x";
+  if (mode === "list") return "-t";
+  if (mode === "append") return "-r";
+  if (mode === "update") return "-u";
+  if (mode === "catenate") return "-A";
+  if (mode === "delete") return "-D";
+  if (mode === "diff") return "-d";
+  if (mode === "test-label") return "--test-label";
+  return "-" + mode;
+}
+
+fn expandFilesFrom(o: Opts, text: string, curDir: string): void {
+  let entries: string[] = [];
+  if (o.nullTerminated) {
+    entries = splitLinesKeep(text, "\u0000");
+  } else {
+    entries = splitLinesKeep(text, "\n");
+  }
+  for (const raw of entries) {
+    if (raw.length === 0) continue;
+    if (!o.verbatimFilesFrom && raw.charAt(0) === "-") {
+      // option line
+      const words: string[] = [];
+      let w = "";
+      for (let k = 0; k < raw.length; k++) {
+        const ch = raw.charAt(k);
+        if (ch === " " || ch === "\t") {
+          if (w !== "") {
+            words.push(w);
+            w = "";
+          }
+        } else {
+          w += ch;
+        }
+      }
+      if (w !== "") words.push(w);
+      const parsed = parseArgs(words);
+      for (const elt of parsed.opts.nameElts) {
+        if (elt.kind === "dir") {
+          curDir = joinDirPath(curDir, elt.value);
+        } else if (elt.kind === "name") {
+          o.names.push(elt.value);
+          o.nameDirs.push(curDir);
+        }
+      }
+      continue;
+    }
+    let name = raw;
+    if (o.unquote && !o.nullTerminated) name = unquoteName(raw);
+    o.names.push(name);
+    o.nameDirs.push(curDir);
+  }
+}
+
+fn charEq(a: string, b: string, fold: boolean): boolean {
+  if (a === b) return true;
+  if (!fold) return false;
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+fn matchClass(cls: string, ch: string, fold: boolean): boolean {
+  const c = ch.charCodeAt(0);
+  if (cls === "alpha") return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+  if (cls === "digit") return c >= 48 && c <= 57;
+  if (cls === "alnum") return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57);
+  if (cls === "upper") return c >= 65 && c <= 90;
+  if (cls === "lower") return c >= 97 && c <= 122;
+  if (cls === "space") return c === 32 || (c >= 9 && c <= 13);
+  if (cls === "blank") return c === 32 || c === 9;
+  if (cls === "punct") return (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126);
+  if (cls === "print") return c >= 32 && c <= 126;
+  if (cls === "graph") return c >= 33 && c <= 126;
+  if (cls === "cntrl") return c < 32 || c === 127;
+  if (cls === "xdigit") return (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+  return false;
+}
+
+fn fnmatchAt(pat: string, pi: number, f: string, fi: number, flags: number): boolean {
+  const fileName = (flags & 1) !== 0;
+  const leadingDir = (flags & 2) !== 0;
+  const fold = (flags & 4) !== 0;
+  while (pi < pat.length) {
+    const c = pat.charAt(pi);
+    if (c === "*") {
+      while (pi < pat.length && pat.charAt(pi) === "*") pi += 1;
+      if (pi === pat.length) {
+        if (fileName) {
+          for (let k = fi; k < f.length; k++) if (f.charAt(k) === "/") return false;
+        }
+        return true;
+      }
+      let k = fi;
+      while (true) {
+        if (fnmatchAt(pat, pi, f, k, flags)) return true;
+        if (k >= f.length) return false;
+        if (fileName && f.charAt(k) === "/") return false;
+        k += 1;
+      }
+    } else if (c === "?") {
+      if (fi >= f.length) return false;
+      if (fileName && f.charAt(fi) === "/") return false;
+      pi += 1;
+      fi += 1;
+    } else if (c === "[") {
+      if (fi >= f.length) return false;
+      const ch = f.charAt(fi);
+      if (fileName && ch === "/") return false;
+      let k = pi + 1;
+      let neg = false;
+      if (k < pat.length && (pat.charAt(k) === "!" || pat.charAt(k) === "^")) {
+        neg = true;
+        k += 1;
+      }
+      let matched = false;
+      let first = true;
+      while (k < pat.length) {
+        if (pat.charAt(k) === "]" && !first) break;
+        first = false;
+        if (pat.charAt(k) === "[" && k + 1 < pat.length && pat.charAt(k + 1) === ":") {
+          const end = pat.indexOf(":]", k + 2);
+          if (end >= 0) {
+            const cls = pat.substring(k + 2, end);
+            if (matchClass(cls, ch, fold)) matched = true;
+            k = end + 2;
+            continue;
+          }
+        }
+        let lo = pat.charAt(k);
+        if (lo === "\\" && k + 1 < pat.length) {
+          k += 1;
+          lo = pat.charAt(k);
+        }
+        k += 1;
+        if (k + 1 < pat.length && pat.charAt(k) === "-" && pat.charAt(k + 1) !== "]") {
+          k += 1;
+          let hi = pat.charAt(k);
+          if (hi === "\\" && k + 1 < pat.length) {
+            k += 1;
+            hi = pat.charAt(k);
+          }
+          k += 1;
+          let a = lo;
+          let b = hi;
+          let cc = ch;
+          if (fold) {
+            a = a.toLowerCase();
+            b = b.toLowerCase();
+            cc = cc.toLowerCase();
+          }
+          if (cc >= a && cc <= b) matched = true;
+        } else {
+          if (charEq(lo, ch, fold)) matched = true;
+        }
+      }
+      if (k >= pat.length) return false;
+      if (matched === neg) return false;
+      pi = k + 1;
+      fi += 1;
+    } else if (c === "\\") {
+      pi += 1;
+      if (pi >= pat.length) return false;
+      if (fi >= f.length) return false;
+      if (!charEq(pat.charAt(pi), f.charAt(fi), fold)) return false;
+      pi += 1;
+      fi += 1;
+    } else {
+      if (fi >= f.length) return false;
+      if (!charEq(c, f.charAt(fi), fold)) return false;
+      pi += 1;
+      fi += 1;
+    }
+  }
+  if (fi === f.length) return true;
+  if (leadingDir && f.charAt(fi) === "/") return true;
+  return false;
+}
+
+fn literalMatch(pattern: string, name: string, fold: boolean, leadingDir: boolean): boolean {
+  if (pattern.length > name.length) return false;
+  for (let i = 0; i < pattern.length; i++) {
+    if (!charEq(pattern.charAt(i), name.charAt(i), fold)) return false;
+  }
+  if (name.length === pattern.length) return true;
+  if (leadingDir && name.charAt(pattern.length) === "/") return true;
+  return false;
+}
+
+fn matchPattern(pattern: string, name: string, wildcards: boolean, anchored: boolean, ignoreCase: boolean, matchSlash: boolean, leadingDir: boolean): boolean {
+  let flags = 0;
+  if (!matchSlash) flags |= 1;
+  if (leadingDir) flags |= 2;
+  if (ignoreCase) flags |= 4;
+  if (!wildcards) {
+    if (literalMatch(pattern, name, ignoreCase, leadingDir)) return true;
+    if (!anchored) {
+      for (let i = 0; i < name.length; i++) {
+        if (name.charAt(i) === "/" && i + 1 < name.length && name.charAt(i + 1) !== "/") {
+          if (literalMatch(pattern, name.substring(i + 1), ignoreCase, leadingDir)) return true;
+        }
+      }
+    }
+    return false;
+  }
+  if (fnmatchAt(pattern, 0, name, 0, flags)) return true;
+  if (!anchored) {
+    for (let i = 0; i < name.length; i++) {
+      if (name.charAt(i) === "/" && i + 1 < name.length && name.charAt(i + 1) !== "/") {
+        if (fnmatchAt(pattern, 0, name, i + 1, flags)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+fn isExcluded(o: Opts, name: string): boolean {
+  for (const ep of o.excludePats) {
+    if (matchPattern(ep.pat, name, ep.wildcards, ep.anchored, ep.ignoreCase, ep.matchSlash, true)) return true;
+  }
+  return false;
+}
+
+fn memberMatches(o: Opts, name: string, pattern: string): boolean {
+  const wc = o.wildcards === 1;
+  const anch = o.anchored === -1 ? true : o.anchored === 1;
+  const slash = o.wildcardsMatchSlash === -1 ? true : o.wildcardsMatchSlash === 1;
+  return matchPattern(pattern, name, wc, anch, o.ignoreCase, slash, !o.noRecursion);
+}
+
+fn patternHasWildcards(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charAt(i);
+    if (c === "*" || c === "?" || c === "[") return true;
+  }
+  return false;
+}
+
+fn utf8Bytes(code: number): number[] {
+  const out: number[] = [];
+  if (code < 128) {
+    out.push(code);
+  } else if (code < 2048) {
+    out.push(192 | (code >> 6));
+    out.push(128 | (code & 63));
+  } else if (code < 65536) {
+    out.push(224 | (code >> 12));
+    out.push(128 | ((code >> 6) & 63));
+    out.push(128 | (code & 63));
+  } else {
+    out.push(240 | (code >> 18));
+    out.push(128 | ((code >> 12) & 63));
+    out.push(128 | ((code >> 6) & 63));
+    out.push(128 | (code & 63));
+  }
+  return out;
+}
+
+fn octal3(b: number): string {
+  const o1 = Math.floor(b / 64);
+  const o2 = Math.floor((b % 64) / 8);
+  const o3 = b % 8;
+  return "\\" + String(o1) + String(o2) + String(o3);
+}
+
+fn quoteEscape(s: string): string {
+  const parts: string[] = [];
+  let run = 0;
+  let i = 0;
+  while (i < s.length) {
+    let code = s.charCodeAt(i);
+    let step = 1;
+    if (code >= 55296 && code <= 56319 && i + 1 < s.length) {
+      code = s.codePointAt(i);
+      step = 2;
+    }
+    const plain = (code >= 32 && code < 127 && code !== 92);
+    if (plain) {
+      i += step;
+      continue;
+    }
+    if (i > run) parts.push(s.substring(run, i));
+    if (code === 92) parts.push("\\\\");
+    else if (code === 7) parts.push("\\a");
+    else if (code === 8) parts.push("\\b");
+    else if (code === 12) parts.push("\\f");
+    else if (code === 10) parts.push("\\n");
+    else if (code === 13) parts.push("\\r");
+    else if (code === 9) parts.push("\\t");
+    else if (code === 11) parts.push("\\v");
+    else {
+      const bs = utf8Bytes(code);
+      let esc = "";
+      for (const b of bs) esc += octal3(b);
+      parts.push(esc);
+    }
+    i += step;
+    run = i;
+  }
+  if (run < s.length) parts.push(s.substring(run));
+  return parts.join("");
+}
+
+fn quoteName(o: Opts, s: string): string {
+  if (o.quotingStyle === "literal") return s;
+  return quoteEscape(s);
+}
+
+fn pad2(n: number): string {
+  return n < 10 ? "0" + String(n) : String(n);
+}
+
+fn formatTarTime(sec: number, nsec: number, fullTime: boolean, utc: boolean): string {
+  const d = new Date(sec * 1000);
+  let year = 0;
+  let mon = 0;
+  let day = 0;
+  let hour = 0;
+  let min = 0;
+  let s2 = 0;
+  if (utc) {
+    year = d.getUTCFullYear();
+    mon = d.getUTCMonth();
+    day = d.getUTCDate();
+    hour = d.getUTCHours();
+    min = d.getUTCMinutes();
+    s2 = d.getUTCSeconds();
+  } else {
+    year = d.getFullYear();
+    mon = d.getMonth();
+    day = d.getDate();
+    hour = d.getHours();
+    min = d.getMinutes();
+    s2 = d.getSeconds();
+  }
+  let ys = String(year);
+  while (ys.length < 4) ys = "0" + ys;
+  let out = ys + "-" + pad2(mon + 1) + "-" + pad2(day) + " " + pad2(hour) + ":" + pad2(min);
+  if (fullTime) {
+    out += ":" + pad2(s2);
+    if (nsec !== 0) {
+      let ns = String(nsec);
+      while (ns.length < 9) ns = "0" + ns;
+      while (ns.length > 1 && ns.charAt(ns.length - 1) === "0") ns = ns.substring(0, ns.length - 1);
+      out += "." + ns;
+    }
+  }
+  return out;
+}
+
+fn modeString(typeflag: string, mode: number, hadTrailingSlash: boolean): string {
+  let t = "-";
+  if (typeflag === "0" || typeflag === "\u0000" || typeflag === "7" || typeflag === "S") t = hadTrailingSlash ? "d" : "-";
+  else if (typeflag === "1") t = "h";
+  else if (typeflag === "2") t = "l";
+  else if (typeflag === "3") t = "c";
+  else if (typeflag === "4") t = "b";
+  else if (typeflag === "5" || typeflag === "D") t = "d";
+  else if (typeflag === "6") t = "p";
+  else if (typeflag === "V") t = "V";
+  else if (typeflag === "M") t = "M";
+  else if (typeflag === "L" || typeflag === "K") t = "L";
+  let s = t;
+  s += (mode & 256) !== 0 ? "r" : "-";
+  s += (mode & 128) !== 0 ? "w" : "-";
+  if ((mode & 2048) !== 0) s += (mode & 64) !== 0 ? "s" : "S";
+  else s += (mode & 64) !== 0 ? "x" : "-";
+  s += (mode & 32) !== 0 ? "r" : "-";
+  s += (mode & 16) !== 0 ? "w" : "-";
+  if ((mode & 1024) !== 0) s += (mode & 8) !== 0 ? "s" : "S";
+  else s += (mode & 8) !== 0 ? "x" : "-";
+  s += (mode & 4) !== 0 ? "r" : "-";
+  s += (mode & 2) !== 0 ? "w" : "-";
+  if ((mode & 512) !== 0) s += (mode & 1) !== 0 ? "t" : "T";
+  else s += (mode & 1) !== 0 ? "x" : "-";
+  return s;
+}
+
+fn errnoText(e: any): string {
+  let msg = "";
+  try {
+    msg = String(e);
+  } catch (e2) {
+    msg = "I/O error";
+  }
+  if (msg.indexOf("ENOENT") >= 0) return "No such file or directory";
+  if (msg.indexOf("EACCES") >= 0) return "Permission denied";
+  if (msg.indexOf("EEXIST") >= 0) return "File exists";
+  if (msg.indexOf("ENOTEMPTY") >= 0) return "Directory not empty";
+  if (msg.indexOf("ENOTDIR") >= 0) return "Not a directory";
+  if (msg.indexOf("EISDIR") >= 0) return "Is a directory";
+  if (msg.indexOf("ELOOP") >= 0) return "Too many levels of symbolic links";
+  if (msg.indexOf("ENAMETOOLONG") >= 0) return "File name too long";
+  if (msg.indexOf("EPERM") >= 0) return "Operation not permitted";
+  if (msg.indexOf("EROFS") >= 0) return "Read-only file system";
+  return msg;
+}
+
+fn strBytes(s: string): number[] {
+  const out: number[] = [];
+  for (const ch of s) {
+    const code = ch.codePointAt(0);
+    if (code < 128) out.push(code);
+    else if (code >= 56320 && code <= 56575) out.push(code - 56320);
+    else for (const b of utf8Bytes(code)) out.push(b);
+  }
+  return out;
+}
+
+fn bytesToStr(b: number[], start: number, end: number): string {
+  const parts: string[] = [];
+  let chunk: number[] = [];
+  let i = start;
+  while (i < end) {
+    const c = b[i];
+    if (c === 0) break;
+    let code = 0;
+    if (c < 128) {
+      code = c;
+      i += 1;
+    } else if (c >= 194 && c <= 223 && i + 1 < end && (b[i + 1] & 192) === 128) {
+      code = ((c & 31) << 6) | (b[i + 1] & 63);
+      i += 2;
+    } else if (c >= 224 && c <= 239 && i + 2 < end && (b[i + 1] & 192) === 128 && (b[i + 2] & 192) === 128) {
+      code = ((c & 15) << 12) | ((b[i + 1] & 63) << 6) | (b[i + 2] & 63);
+      i += 3;
+    } else if (c >= 240 && c <= 244 && i + 3 < end && (b[i + 1] & 192) === 128 && (b[i + 2] & 192) === 128 && (b[i + 3] & 192) === 128) {
+      code = ((c & 7) << 18) | ((b[i + 1] & 63) << 12) | ((b[i + 2] & 63) << 6) | (b[i + 3] & 63);
+      i += 4;
+    } else {
+      code = 56320 + c;
+      i += 1;
+    }
+    if (code > 65535) {
+      const v = code - 65536;
+      chunk.push(55296 + (v >> 10));
+      chunk.push(56320 + (v & 1023));
+    } else {
+      chunk.push(code);
+    }
+    if (chunk.length >= 1024) {
+      parts.push(String.fromCharCode(...chunk));
+      chunk = [];
+    }
+  }
+  if (chunk.length > 0) parts.push(String.fromCharCode(...chunk));
+  return parts.join("");
+}
+
+fn putStr(block: number[], off: number, maxLen: number, s: string): void {
+  const bytes = strBytes(s);
+  let n = bytes.length;
+  if (n > maxLen) n = maxLen;
+  for (let i = 0; i < n; i++) block[off + i] = bytes[i];
+}
+
+fn putOctal(block: number[], off: number, size: number, value: number): void {
+  let v = value;
+  for (let i = size - 1; i >= 0; i--) {
+    block[off + i] = 48 + (v % 8);
+    v = Math.floor(v / 8);
+  }
+}
+
+fn putBase256(block: number[], off: number, size: number, value: number): void {
+  let v = value;
+  let neg = false;
+  if (v < 0) {
+    neg = true;
+    v = -v;
+  }
+  for (let i = size - 1; i >= 0; i--) {
+    block[off + i] = v % 256;
+    v = Math.floor(v / 256);
+  }
+  if (neg) {
+    // two's complement
+    let carry = 1;
+    for (let i = size - 1; i >= 0; i--) {
+      const x = (255 - block[off + i]) + carry;
+      block[off + i] = x % 256;
+      carry = x >= 256 ? 1 : 0;
+    }
+    block[off] = 255;
+  } else {
+    block[off] = 128;
+  }
+}
+
+fn maxOctal(size: number): number {
+  let v = 1;
+  for (let i = 0; i < (size - 1) * 3; i++) v *= 2;
+  return v - 1;
+}
+
+fn putNumber(block: number[], off: number, size: number, value: number, gnuFmt: boolean): boolean {
+  if (value >= 0 && value <= maxOctal(size)) {
+    putOctal(block, off, size - 1, value);
+    block[off + size - 1] = 0;
+    return true;
+  }
+  if (gnuFmt) {
+    putBase256(block, off, size, value);
+    return true;
+  }
+  return false;
+}
+
+fn readNumber(block: number[], off: number, size: number): number {
+  if ((block[off] & 128) !== 0) {
+    // base-256
+    let neg = block[off] === 255;
+    let v = block[off] & 127;
+    for (let i = 1; i < size; i++) v = v * 256 + block[off + i];
+    if (neg) {
+      // two's complement: value = v - 2^(8*(size-1)+7)
+      let p = 1;
+      for (let i = 0; i < (size - 1) * 8 + 7; i++) p *= 2;
+      v = v - p;
+    }
+    return v;
+  }
+  let v = 0;
+  let i = 0;
+  while (i < size && (block[off + i] === 32 || block[off + i] === 0)) i += 1;
+  while (i < size) {
+    const c = block[off + i];
+    if (c < 48 || c > 55) break;
+    v = v * 8 + (c - 48);
+    i += 1;
+  }
+  return v;
+}
+
+fn readStr(block: number[], off: number, size: number): string {
+  return bytesToStr(block, off, off + size);
+}
+
+fn isZeroBlock(block: number[]): boolean {
+  for (let i = 0; i < 512; i++) if (block[i] !== 0) return false;
+  return true;
+}
+
+fn blockChecksum(block: number[]): number {
+  let sum = 0;
+  for (let i = 0; i < 512; i++) {
+    if (i >= 148 && i < 156) sum += 32;
+    else sum += block[i];
+  }
+  return sum;
+}
+
+class Header {
+  name: string = "";
+  mode: number = 0;
+  uid: number = 0;
+  gid: number = 0;
+  size: number = 0;
+  mtime: number = 0;
+  mtimeNsec: number = 0;
+  typeflag: string = "0";
+  linkname: string = "";
+  uname: string = "";
+  gname: string = "";
+  devmajor: number = 0;
+  devminor: number = 0;
+  atime: number = 0;
+  atimeNsec: number = 0;
+  ctime: number = 0;
+  ctimeNsec: number = 0;
+  prefix: string = "";
+  format: string = "gnu";
+  blockIndex: number = 0;
+  hadTrailingSlash: boolean = false;
+  origName: string = "";
+  paxPath: string = "";
+  hasPaxPath: boolean = false;
+  paxLinkpath: string = "";
+  hasPaxLinkpath: boolean = false;
+  paxSize: number = -1;
+  paxUid: number = -1;
+  paxGid: number = -1;
+  paxMtime: number = 0;
+  paxMtimeNsec: number = 0;
+  hasPaxMtime: boolean = false;
+  paxAtime: number = 0;
+  paxAtimeNsec: number = 0;
+  hasPaxAtime: boolean = false;
+  hasAtime: boolean = false;
+  paxCtime: number = 0;
+  paxCtimeNsec: number = 0;
+  hasPaxCtime: boolean = false;
+  paxUname: string = "";
+  hasPaxUname: boolean = false;
+  paxGname: string = "";
+  hasPaxGname: boolean = false;
+  paxDevmajor: number = -1;
+  paxDevminor: number = -1;
+  rawMode: number = -1;
+  longName: string = "";
+  longLink: string = "";
+  isLongName: boolean = false;
+  isLongLink: boolean = false;
+  isExtended: boolean = false;
+  isGlobal: boolean = false;
+  isVolumeLabel: boolean = false;
+  sparse: boolean = false;
+  realSize: number = 0;
+  // global pax overrides applied to this header
+  globals: string[] = [];
+}
+
+fn buildHeaderBlock(o: Opts, h: Header): number[] {
+  const fmt = o.format;
+  const gnuFmt = fmt === "gnu" || fmt === "oldgnu";
+  const block: number[] = [];
+  for (let i = 0; i < 512; i++) block.push(0);
+  putStr(block, 0, 100, h.name);
+  let modeVal = h.mode & 4095;
+  if (fmt === "oldgnu" && h.rawMode >= 0) modeVal = h.rawMode;
+  putNumber(block, 100, 8, modeVal, gnuFmt);
+  putNumber(block, 108, 8, h.uid, gnuFmt);
+  putNumber(block, 116, 8, h.gid, gnuFmt);
+  putNumber(block, 124, 12, h.size, gnuFmt);
+  putNumber(block, 136, 12, h.mtime, gnuFmt);
+  for (let i = 148; i < 156; i++) block[i] = 32;
+  block[156] = h.typeflag.charCodeAt(0);
+  putStr(block, 157, 100, h.linkname);
+  if (fmt === "ustar" || fmt === "posix") {
+    putStr(block, 257, 6, "ustar");
+    block[263] = 48;
+    block[264] = 48;
+  } else if (gnuFmt) {
+    putStr(block, 257, 8, "ustar  ");
+  }
+  if (fmt !== "v7" && !o.numericOwner) {
+    putStr(block, 265, 32, h.uname);
+    putStr(block, 297, 32, h.gname);
+  }
+  if (h.typeflag === "3" || h.typeflag === "4") {
+    putNumber(block, 329, 8, h.devmajor, gnuFmt);
+    putNumber(block, 337, 8, h.devminor, gnuFmt);
+  }
+  if (h.prefix !== "") putStr(block, 345, 155, h.prefix);
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += block[i];
+  putOctal(block, 148, 6, sum);
+  block[154] = 0;
+  block[155] = 32;
+  return block;
+}
+
+fn splitLongName(name: string, length: number): number {
+  let len = length;
+  if (len > 156) len = 156;
+  else if (name.charAt(len - 1) === "/") len -= 1;
+  for (let i = len - 1; i > 0; i--) {
+    if (name.charAt(i) === "/") return i;
+  }
+  return 0;
+}
+
+fn parsePaxTime(val: string): number[] {
+  // returns [sec, nsec]
+  let neg = false;
+  let s = val;
+  if (s.length > 0 && s.charAt(0) === "-") {
+    neg = true;
+    s = s.substring(1);
+  }
+  const dot = s.indexOf(".");
+  let secPart = s;
+  let nsec = 0;
+  if (dot >= 0) {
+    secPart = s.substring(0, dot);
+    const frac = s.substring(dot + 1);
+    let k = 0;
+    while (k < frac.length && k < 9) {
+      const c = frac.charCodeAt(k);
+      if (c < 48 || c > 57) break;
+      nsec = nsec * 10 + (c - 48);
+      k += 1;
+    }
+    while (k < 9) {
+      nsec *= 10;
+      k += 1;
+    }
+  }
+  let sec = 0;
+  for (let i = 0; i < secPart.length; i++) {
+    const c = secPart.charCodeAt(i);
+    if (c < 48 || c > 57) break;
+    sec = sec * 10 + (c - 48);
+  }
+  if (neg) {
+    if (nsec !== 0) {
+      sec = -sec - 1;
+      nsec = 1000000000 - nsec;
+    } else {
+      sec = -sec;
+    }
+  }
+  return [sec, nsec];
+}
+
+fn applyPaxKey(h: Header, key: string, val: string): void {
+  if (key === "path") { h.paxPath = val; h.hasPaxPath = true; }
+  else if (key === "linkpath") { h.paxLinkpath = val; h.hasPaxLinkpath = true; }
+  else if (key === "size") h.paxSize = Number(val);
+  else if (key === "uid") h.paxUid = Number(val);
+  else if (key === "gid") h.paxGid = Number(val);
+  else if (key === "devmajor") h.paxDevmajor = Number(val);
+  else if (key === "devminor") h.paxDevminor = Number(val);
+  else if (key === "mtime") {
+    const t = parsePaxTime(val);
+    h.paxMtime = t[0];
+    h.paxMtimeNsec = t[1];
+    h.hasPaxMtime = true;
+  } else if (key === "atime") {
+    const t = parsePaxTime(val);
+    h.paxAtime = t[0];
+    h.paxAtimeNsec = t[1];
+    h.hasPaxAtime = true;
+  } else if (key === "ctime") {
+    const t = parsePaxTime(val);
+    h.paxCtime = t[0];
+    h.paxCtimeNsec = t[1];
+    h.hasPaxCtime = true;
+  } else if (key === "uname") { h.paxUname = val; h.hasPaxUname = true; }
+  else if (key === "gname") { h.paxGname = val; h.hasPaxGname = true; }
+}
+
+fn parsePaxRecords(text: string, h: Header): void {
+  let i = 0;
+  while (i < text.length) {
+    const sp = text.indexOf(" ", i);
+    if (sp < 0) break;
+    const lenStr = text.substring(i, sp);
+    const len = Number(lenStr);
+    if (len <= 0 || i + len > text.length) break;
+    let rec = text.substring(sp + 1, i + len);
+    if (rec.endsWith("\n")) rec = rec.substring(0, rec.length - 1);
+    const eq = rec.indexOf("=");
+    if (eq > 0) {
+      const key = rec.substring(0, eq);
+      const val = rec.substring(eq + 1);
+      applyPaxKey(h, key, val);
+    }
+    i += len;
+  }
+}
+
+fn decodeHeader(o: Opts, block: number[], blockIndex: number): Header {
+  const h = new Header();
+  h.blockIndex = blockIndex;
+  h.name = readStr(block, 0, 100);
+  h.mode = readNumber(block, 100, 8) & 4095;
+  h.uid = readNumber(block, 108, 8);
+  h.gid = readNumber(block, 116, 8);
+  h.size = readNumber(block, 124, 12);
+  h.mtime = readNumber(block, 136, 12);
+  const tf = block[156];
+  h.typeflag = tf === 0 ? "\u0000" : String.fromCharCode(tf);
+  h.linkname = readStr(block, 157, 100);
+  const magic = readStr(block, 257, 6);
+  const version = readStr(block, 263, 2);
+  if (magic === "ustar" && version === "00") h.format = "ustar";
+  else if (magic === "ustar ") h.format = "gnu";
+  else h.format = "v7";
+  h.uname = readStr(block, 265, 32);
+  h.gname = readStr(block, 297, 32);
+  h.devmajor = readNumber(block, 329, 8);
+  h.devminor = readNumber(block, 337, 8);
+  h.prefix = readStr(block, 345, 155);
+  if (h.prefix !== "") h.name = h.prefix + "/" + h.name;
+  h.origName = h.name;
+  return h;
+}
+
+fn shellQuote(s: string): string {
+  let out = "'";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charAt(i);
+    if (c === "'") out += "'\\''";
+    else out += c;
+  }
+  return out + "'";
+}
+
+fn makeTempFile(o: Opts, prefix: string): string {
+  const r = fs.mkstemp(prefix);
+  fs.close(r.fd);
+  o.tmpFiles.push(r.path);
+  return r.path;
+}
+
+fn cleanupTemps(o: Opts): void {
+  for (const p of o.tmpFiles) {
+    try {
+      fs.unlink(p);
+    } catch (e) {
+      // ignore
+    }
+  }
+  o.tmpFiles = [];
+}
+
+fn compressCommandFor(prog: string, forRead: boolean): string {
+  if (forRead) return prog + " -d";
+  if (prog === "gzip") return "gzip -n";
+  return prog;
+}
+
+fn compressCommand(o: Opts, forRead: boolean): string {
+  if (o.useCompressProgram !== "") {
+    return forRead ? o.useCompressProgram + " -d" : o.useCompressProgram;
+  }
+  return compressCommandFor(o.compression, forRead);
+}
+
+fn decompressCommand(o: Opts, detected: string): string {
+  if (o.useCompressProgram !== "") return o.useCompressProgram + " -d";
+  if (o.compression !== "") return compressCommandFor(o.compression, true);
+  return compressCommandFor(detected, true);
+}
+
+fn compressOptionFor(comp: string): string {
+  if (comp === "gzip") return "-z";
+  if (comp === "bzip2") return "-j";
+  if (comp === "xz") return "-J";
+  if (comp === "compress") return "-Z";
+  if (comp === "lzip") return "--lzip";
+  if (comp === "lzma") return "--lzma";
+  if (comp === "lzop") return "--lzop";
+  if (comp === "zstd") return "--zstd";
+  return "-z";
+}
+
+fn detectCompression(path: string): string {
+  let head: number[] = [];
+  try {
+    const fd = fs.open(path, "r");
+    head = fs.readBytes(fd, 8);
+    fs.close(fd);
+  } catch (e) {
+    return "";
+  }
+  if (head.length >= 2 && head[0] === 31 && head[1] === 139) return "gzip";
+  if (head.length >= 3 && head[0] === 66 && head[1] === 90 && head[2] === 104) return "bzip2";
+  if (head.length >= 2 && head[0] === 31 && head[1] === 157) return "compress";
+  if (head.length >= 4 && head[0] === 76 && head[1] === 90 && head[2] === 73 && head[3] === 80) return "lzip";
+  if (head.length >= 6 && head[0] === 253 && head[1] === 55 && head[2] === 122 && head[3] === 88 && head[4] === 90 && head[5] === 0) return "xz";
+  if (head.length >= 4 && head[0] === 40 && head[1] === 181 && head[2] === 47 && head[3] === 253) return "zstd";
+  if (head.length >= 4 && head[0] === 137 && head[1] === 76 && head[2] === 90 && head[3] === 79) return "lzop";
+  if (head.length >= 5 && head[0] === 255 && head[1] === 76 && head[2] === 90 && head[3] === 77 && head[4] === 65) return "lzma";
+  if (head.length >= 3 && head[0] === 93 && head[1] === 0 && head[2] === 0) return "lzma";
+  return "";
+}
+
+fn runFilter(o: Opts, cmd: string, inPath: string, outPath: string): void {
+  const full = cmd + " < " + shellQuote(inPath) + " > " + shellQuote(outPath);
+  const r = os.spawnSync("/bin/sh", ["-c", full], { maxBuffer: 0 });
+  if (r.stderr !== "") o.errParts.push(r.stderr);
+  if (r.error !== "" && r.error !== undefined && r.error !== null) {
+    fail("Cannot exec " + cmd + ": " + String(r.error));
+  }
+  if (r.status !== 0) {
+    if (r.status < 0) fail("Child died with signal " + String(-r.status));
+    fail("Child returned status " + String(r.status));
+  }
+}
+
+class ArchiveWriter {
+  fd: number = -1;
+  isStdout: boolean = false;
+  buf: number[] = [];
+  out: number[] = [];
+  recordBytes: number = 10240;
+  bytesWritten: number = 0;
+  blocksWritten: number = 0;
+  tmpPath: string = "";
+  destPath: string = "";
+  o: Opts = new Opts();
+  compressProg: string = "";
+  compressed: boolean = false;
+  closed: boolean = false;
+}
+
+fn newWriter(o: Opts): ArchiveWriter {
+  const w = new ArchiveWriter();
+  w.o = o;
+  w.recordBytes = o.blockingFactor * 512;
+  if (o.compression === "" && o.useCompressProgram === "") {
+    if (o.archive === "-") {
+      w.fd = 1;
+      w.isStdout = true;
+    } else {
+      try {
+        w.fd = fs.open(o.archive, "w", 438);
+      } catch (e) {
+        fail(o.archive + ": Cannot open: " + errnoText(e));
+      }
+    }
+  } else {
+    w.compressed = true;
+    w.tmpPath = makeTempFile(o, "/tmp/spoke-tar-out-");
+    w.fd = fs.open(w.tmpPath, "w", 420);
+    w.destPath = o.archive;
+    w.compressProg = compressCommand(o, false);
+  }
+  return w;
+}
+
+fn flushWriter(w: ArchiveWriter): void {
+  if (w.out.length === 0) return;
+  fs.write(w.fd, w.out);
+  w.bytesWritten += w.out.length;
+  w.out = [];
+  w.o.checkpointCount += 1;
+  if (w.o.checkpoint > 0 && w.o.checkpointCount % w.o.checkpoint === 0) {
+    w.o.errParts.push(w.o.prog + ": Write checkpoint " + String(w.o.checkpointCount) + "\n");
+  }
+}
+
+fn writeBlock(w: ArchiveWriter, block: number[]): void {
+  for (const b of block) w.out.push(b);
+  w.blocksWritten += 1;
+  if (w.out.length >= w.recordBytes) flushWriter(w);
+}
+
+fn writeRaw(w: ArchiveWriter, bytes: number[]): void {
+  let i = 0;
+  while (i < bytes.length) {
+    const need = 512 - w.buf.length;
+    let take = bytes.length - i;
+    if (take > need) take = need;
+    for (let k = 0; k < take; k++) w.buf.push(bytes[i + k]);
+    i += take;
+    if (w.buf.length === 512) {
+      writeBlock(w, w.buf);
+      w.buf = [];
+    }
+  }
+}
+
+fn padBlock(w: ArchiveWriter): void {
+  if (w.buf.length === 0) return;
+  while (w.buf.length < 512) w.buf.push(0);
+  writeBlock(w, w.buf);
+  w.buf = [];
+}
+
+fn zeroBlock(): number[] {
+  const z: number[] = [];
+  for (let i = 0; i < 512; i++) z.push(0);
+  return z;
+}
+
+fn finishWriter(w: ArchiveWriter): void {
+  if (w.closed) return;
+  w.closed = true;
+  padBlock(w);
+  writeBlock(w, zeroBlock());
+  writeBlock(w, zeroBlock());
+  while (w.out.length > 0 && w.out.length < w.recordBytes) w.out.push(0);
+  flushWriter(w);
+  if (w.compressed) {
+    fs.close(w.fd);
+    if (w.destPath === "-") {
+      const outTmp = makeTempFile(w.o, "/tmp/spoke-tar-cmp-");
+      runFilter(w.o, w.compressProg, w.tmpPath, outTmp);
+      const bytes = fs.readFileBytes(outTmp);
+      fs.write(1, bytes);
+    } else {
+      runFilter(w.o, w.compressProg, w.tmpPath, w.destPath);
+    }
+  } else if (!w.isStdout) {
+    fs.close(w.fd);
+  }
+}
+
+class ArchiveReader {
+  fd: number = -1;
+  buf: number[] = [];
+  pos: number = 0;
+  eof: boolean = false;
+  blockIndex: number = 0;
+  recordBytes: number = 10240;
+  bytesRead: number = 0;
+  o: Opts = new Opts();
+  shortData: boolean = false;
+  sawZero: boolean = false;
+  label: string = "";
+  labelSeen: boolean = false;
+  firstBlock: number[] = [];
+  haveFirst: boolean = false;
+  compressed: boolean = false;
+  tmpPath: string = "";
+  prevStatus: string = "unread";
+  globalPax: Header | null = null;
+  memberStart: number = 0;
+  zeroOffset: number = -1;
+  labelChecked: boolean = false;
+}
+
+fn openReader(o: Opts): ArchiveReader {
+  const r = new ArchiveReader();
+  r.o = o;
+  r.recordBytes = o.blockingFactor * 512;
+  let path = o.archive;
+  if (path === "-") {
+    const tmpIn = makeTempFile(o, "/tmp/spoke-tar-in-");
+    const fd = fs.open(tmpIn, "w", 420);
+    while (true) {
+      const chunk = fs.readBytes(0, 65536);
+      if (chunk.length === 0) break;
+      fs.write(fd, chunk);
+    }
+    fs.close(fd);
+    path = tmpIn;
+    let comp = o.compression;
+    if (comp === "" && o.useCompressProgram === "") {
+      comp = detectCompression(path);
+      if (comp !== "") {
+        fail("Archive is compressed. Use " + compressOptionFor(comp) + " option");
+      }
+    }
+    if (comp !== "" || o.useCompressProgram !== "") {
+      const outTmp = makeTempFile(o, "/tmp/spoke-tar-dec-");
+      runFilter(o, decompressCommand(o, comp), path, outTmp);
+      r.fd = fs.open(outTmp, "r");
+      r.compressed = true;
+      r.tmpPath = outTmp;
+    } else {
+      r.fd = fs.open(path, "r");
+    }
+    checkArchiveShort(o, r);
+    return r;
+  }
+  let isDir = false;
+  try {
+    const st = fs.stat(path);
+    isDir = st.isDirectory;
+  } catch (e) {
+    fail(path + ": Cannot open: " + errnoText(e));
+  }
+  if (isDir) {
+    o.errParts.push(o.prog + ": " + path + ": Cannot read: Is a directory\n");
+    fail("At beginning of tape, quitting now");
+  }
+  let comp = o.compression;
+  if (comp === "" && o.useCompressProgram === "") comp = detectCompression(path);
+  if (comp !== "") {
+    const outTmp = makeTempFile(o, "/tmp/spoke-tar-dec-");
+    runFilter(o, decompressCommand(o, comp), path, outTmp);
+    r.fd = fs.open(outTmp, "r");
+    r.compressed = true;
+    r.tmpPath = outTmp;
+  } else {
+    r.fd = fs.open(path, "r");
+  }
+  checkArchiveShort(o, r);
+  return r;
+}
+
+fn checkArchiveShort(o: Opts, r: ArchiveReader): void {
+  try {
+    const st = fs.fstat(r.fd);
+    if (st.size < 512) errMsg(o, "This does not look like a tar archive");
+  } catch (e) {
+    // ignore
+  }
+}
+
+fn readerEnsure(r: ArchiveReader, want: number): boolean {
+  while (r.buf.length - r.pos < want && !r.eof) {
+    const chunk = fs.readBytes(r.fd, 262144);
+    if (chunk.length === 0) {
+      r.eof = true;
+      break;
+    }
+    r.buf = r.buf.concat(chunk);
+    r.bytesRead += chunk.length;
+  }
+  return r.buf.length - r.pos >= want;
+}
+
+fn readerCompact(r: ArchiveReader): void {
+  if (r.pos >= 262144) {
+    r.buf = r.buf.slice(r.pos);
+    r.pos = 0;
+  }
+}
+
+fn readerReadBlock(r: ArchiveReader): number[] | null {
+  if (!readerEnsure(r, 512)) return null;
+  const blk: number[] = r.buf.slice(r.pos, r.pos + 512);
+  r.pos += 512;
+  r.blockIndex += 1;
+  readerCompact(r);
+  return blk;
+}
+
+fn readerSkipData(r: ArchiveReader, size: number): void {
+  let blocks = Math.floor((size + 511) / 512);
+  while (blocks > 0) {
+    if (!readerEnsure(r, 512)) {
+      r.shortData = true;
+      return;
+    }
+    let have = Math.floor((r.buf.length - r.pos) / 512);
+    if (have > blocks) have = blocks;
+    r.pos += have * 512;
+    r.blockIndex += have;
+    blocks -= have;
+    readerCompact(r);
+  }
+}
+
+fn readerReadDataBytes(r: ArchiveReader, size: number): number[] {
+  const out: number[] = [];
+  let remaining = size;
+  while (remaining > 0) {
+    const blk = readerReadBlock(r);
+    if (blk === null) {
+      r.shortData = true;
+      break;
+    }
+    const take = remaining < 512 ? remaining : 512;
+    for (let i = 0; i < take; i++) out.push(blk[i]);
+    remaining -= take;
+  }
+  return out;
+}
+
+fn readerCopyDataToFd(r: ArchiveReader, size: number, fd: number): void {
+  let remaining = size;
+  while (remaining > 0) {
+    if (!readerEnsure(r, 512)) {
+      r.shortData = true;
+      break;
+    }
+    const take = remaining < 512 ? remaining : 512;
+    fs.write(fd, r.buf.slice(r.pos, r.pos + take));
+    r.pos += 512;
+    r.blockIndex += 1;
+    remaining -= take;
+    readerCompact(r);
+  }
+}
+
+fn closeReader(r: ArchiveReader): void {
+  if (r.fd >= 0) {
+    try {
+      fs.close(r.fd);
+    } catch (e) {
+      // ignore
+    }
+    r.fd = -1;
+  }
+}
+
+let tarPasswdText: string = "";
+let tarGroupText: string = "";
+let tarPasswdLoaded: boolean = false;
+let tarGroupLoaded: boolean = false;
+let tarWarnedAbsolute: boolean = false;
+let tarWarnedHardLink: boolean = false;
+
+fn userNameFor(uid: number): string {
+  if (!tarPasswdLoaded) {
+    tarPasswdLoaded = true;
+    try {
+      tarPasswdText = fs.readFile("/etc/passwd");
+    } catch (e) {
+      tarPasswdText = "";
+    }
+  }
+  for (const line of tarPasswdText.split("\n")) {
+    const parts = line.split(":");
+    if (parts.length >= 3 && Number(parts[2]) === uid) return parts[0];
+  }
+  return "";
+}
+
+fn groupNameFor(gid: number): string {
+  if (!tarGroupLoaded) {
+    tarGroupLoaded = true;
+    try {
+      tarGroupText = fs.readFile("/etc/group");
+    } catch (e) {
+      tarGroupText = "";
+    }
+  }
+  for (const line of tarGroupText.split("\n")) {
+    const parts = line.split(":");
+    if (parts.length >= 3 && Number(parts[2]) === gid) return parts[0];
+  }
+  return "";
+}
+
+fn uidForName(name: string): number {
+  if (!tarPasswdLoaded) {
+    tarPasswdLoaded = true;
+    try {
+      tarPasswdText = fs.readFile("/etc/passwd");
+    } catch (e) {
+      tarPasswdText = "";
+    }
+  }
+  for (const line of tarPasswdText.split("\n")) {
+    const parts = line.split(":");
+    if (parts.length >= 3 && parts[0] === name) return Number(parts[2]);
+  }
+  return -1;
+}
+
+fn gidForName(name: string): number {
+  if (!tarGroupLoaded) {
+    tarGroupLoaded = true;
+    try {
+      tarGroupText = fs.readFile("/etc/group");
+    } catch (e) {
+      tarGroupText = "";
+    }
+  }
+  for (const line of tarGroupText.split("\n")) {
+    const parts = line.split(":");
+    if (parts.length >= 3 && parts[0] === name) return Number(parts[2]);
+  }
+  return -1;
+}
+
+fn byteLen(s: string): number {
+  return strBytes(s).length;
+}
+
+fn isAscii(s: string): boolean {
+  for (const ch of s) {
+    if (ch.codePointAt(0) >= 128) return false;
+  }
+  return true;
+}
+
+fn truncateBytes(s: string, maxBytes: number): string {
+  const bytes = strBytes(s);
+  if (bytes.length <= maxBytes) return s;
+  return bytesToStr(bytes, 0, maxBytes);
+}
+
+fn stripLeadingSlashes(name: string): string {
+  let i = 0;
+  while (i < name.length && name.charAt(i) === "/") i += 1;
+  return name.substring(i);
+}
+
+fn saferName(o: Opts, name: string, isLinkTarget: boolean): string {
+  if (o.absoluteNames) return name;
+  let out = name;
+  let changed = false;
+  while (out.startsWith("/")) {
+    out = out.substring(1);
+    changed = true;
+  }
+  while (out.startsWith("../")) {
+    out = out.substring(3);
+    changed = true;
+  }
+  if (out === "..") {
+    out = ".";
+    changed = true;
+  }
+  if (changed) {
+    if (isLinkTarget) {
+      if (!tarWarnedHardLink) {
+        tarWarnedHardLink = true;
+        o.errParts.push(o.prog + ": Removing leading `/' from hard link targets\n");
+      }
+    } else {
+      if (!tarWarnedAbsolute) {
+        tarWarnedAbsolute = true;
+        o.errParts.push(o.prog + ": Removing leading `/' from member names\n");
+      }
+    }
+  }
+  return out;
+}
+
+class RxAtom {
+  kind: string = "lit";
+  ch: string = "";
+  cls: string = "";
+  neg: boolean = false;
+  star: boolean = false;
+  constructor(kind: string) {
+    this.kind = kind;
+  }
+}
+
+fn rxParse(pat: string): RxAtom[] {
+  const atoms: RxAtom[] = [];
+  let i = 0;
+  while (i < pat.length) {
+    const c = pat.charAt(i);
+    if (c === "^" && atoms.length === 0) {
+      atoms.push(new RxAtom("bol"));
+      i += 1;
+    } else if (c === "$" && i === pat.length - 1) {
+      atoms.push(new RxAtom("eol"));
+      i += 1;
+    } else if (c === ".") {
+      atoms.push(new RxAtom("any"));
+      i += 1;
+    } else if (c === "*") {
+      if (atoms.length > 0 && atoms[atoms.length - 1].kind !== "bol" && atoms[atoms.length - 1].kind !== "eol") {
+        atoms[atoms.length - 1].star = true;
+      } else {
+        const a = new RxAtom("lit");
+        a.ch = "*";
+        atoms.push(a);
+      }
+      i += 1;
+    } else if (c === "[") {
+      let k = i + 1;
+      let neg = false;
+      if (k < pat.length && pat.charAt(k) === "^") {
+        neg = true;
+        k += 1;
+      }
+      let cls = "";
+      let first = true;
+      while (k < pat.length) {
+        const d = pat.charAt(k);
+        if (d === "]" && !first) break;
+        first = false;
+        cls += d;
+        k += 1;
+      }
+      if (k >= pat.length) {
+        const a = new RxAtom("lit");
+        a.ch = "[";
+        atoms.push(a);
+        i += 1;
+      } else {
+        const a = new RxAtom("class");
+        a.cls = cls;
+        a.neg = neg;
+        atoms.push(a);
+        i = k + 1;
+      }
+    } else if (c === "\\" && i + 1 < pat.length) {
+      const a = new RxAtom("lit");
+      a.ch = pat.charAt(i + 1);
+      atoms.push(a);
+      i += 2;
+    } else {
+      const a = new RxAtom("lit");
+      a.ch = c;
+      atoms.push(a);
+      i += 1;
+    }
+  }
+  return atoms;
+}
+
+fn rxClassMatches(cls: string, ch: string): boolean {
+  let i = 0;
+  while (i < cls.length) {
+    const lo = cls.charAt(i);
+    if (i + 2 < cls.length && cls.charAt(i + 1) === "-") {
+      const hi = cls.charAt(i + 2);
+      if (ch >= lo && ch <= hi) return true;
+      i += 3;
+    } else {
+      if (ch === lo) return true;
+      i += 1;
+    }
+  }
+  return false;
+}
+
+fn rxAtomMatches(a: RxAtom, ch: string): boolean {
+  if (a.kind === "any") return true;
+  if (a.kind === "lit") return a.ch === ch;
+  if (a.kind === "class") {
+    const m = rxClassMatches(a.cls, ch);
+    return a.neg ? !m : m;
+  }
+  return false;
+}
+
+fn rxMatchHere(atoms: RxAtom[], ai: number, s: string, si: number): number {
+  if (ai >= atoms.length) return si;
+  const a = atoms[ai];
+  if (a.kind === "bol") {
+    if (si !== 0) return -1;
+    return rxMatchHere(atoms, ai + 1, s, si);
+  }
+  if (a.kind === "eol") {
+    if (si !== s.length) return -1;
+    return rxMatchHere(atoms, ai + 1, s, si);
+  }
+  if (a.star) {
+    let end = si;
+    while (end < s.length && rxAtomMatches(a, s.charAt(end))) end += 1;
+    let k = end;
+    while (k >= si) {
+      const r = rxMatchHere(atoms, ai + 1, s, k);
+      if (r >= 0) return r;
+      k -= 1;
+    }
+    return -1;
+  }
+  if (si < s.length && rxAtomMatches(a, s.charAt(si))) return rxMatchHere(atoms, ai + 1, s, si + 1);
+  return -1;
+}
+
+fn expandReplacement(to: string, matched: string): string {
+  let out = "";
+  let i = 0;
+  while (i < to.length) {
+    const c = to.charAt(i);
+    if (c === "&") {
+      out += matched;
+      i += 1;
+    } else if (c === "\\" && i + 1 < to.length) {
+      const n = to.charAt(i + 1);
+      if (n === "&") { out += "&"; i += 2; }
+      else if (n === "\\") { out += "\\"; i += 2; }
+      else if (n >= "1" && n <= "9") { i += 2; }
+      else { out += n; i += 2; }
+    } else {
+      out += c;
+      i += 1;
+    }
+  }
+  return out;
+}
+
+fn applyTransformOp(name: string, op: TransformOp, global: boolean): string {
+  const atoms = rxParse(op.from);
+  let out = "";
+  let pos = 0;
+  let replaced = false;
+  while (pos <= name.length) {
+    let start = pos;
+    let end = -1;
+    while (start <= name.length) {
+      const e = rxMatchHere(atoms, 0, name, start);
+      if (e >= 0) {
+        end = e;
+        break;
+      }
+      start += 1;
+    }
+    if (end < 0) break;
+    out += name.substring(pos, start);
+    out += expandReplacement(op.to, name.substring(start, end));
+    replaced = true;
+    if (!global) {
+      pos = end;
+      break;
+    }
+    if (end === start) {
+      if (start < name.length) out += name.charAt(start);
+      pos = start + 1;
+    } else {
+      pos = end;
+    }
+  }
+  if (!replaced) return name;
+  if (pos <= name.length) out += name.substring(pos);
+  return out;
+}
+
+fn applyTransforms(o: Opts, name: string, isHardLink: boolean, isSymlink: boolean): string {
+  let cur = name;
+  for (const op of o.transformOps) {
+    const f = op.flags;
+    const hasR = f.indexOf("r") >= 0 || f.indexOf("R") >= 0;
+    const hasS = f.indexOf("s") >= 0 || f.indexOf("S") >= 0;
+    const hasH = f.indexOf("h") >= 0 || f.indexOf("H") >= 0;
+    let apply = true;
+    if (hasR || hasS || hasH) {
+      apply = false;
+      if (hasR && !isSymlink && !isHardLink) apply = true;
+      if (hasS && isSymlink) apply = true;
+      if (hasH && isHardLink) apply = true;
+    }
+    if (!apply) continue;
+    const global = f.indexOf("g") >= 0;
+    cur = applyTransformOp(cur, op, global);
+  }
+  return cur;
+}
+
+fn paxTimeString(sec: number, nsec: number): string {
+  let out = String(sec);
+  if (nsec !== 0) {
+    let ns = String(nsec);
+    while (ns.length < 9) ns = "0" + ns;
+    while (ns.length > 1 && ns.charAt(ns.length - 1) === "0") ns = ns.substring(0, ns.length - 1);
+    out += "." + ns;
+  }
+  return out;
+}
+
+fn paxRecord(key: string, val: string): string {
+  const body = " " + key + "=" + val + "\n";
+  const bodyBytes = byteLen(body);
+  let len = bodyBytes + 1;
+  while (String(len).length + bodyBytes !== len) len = String(len).length + bodyBytes;
+  return String(len) + body;
+}
+
+fn paxDeleted(o: Opts, key: string): boolean {
+  for (const d of o.paxDelete) if (d === key) return true;
+  return false;
+}
+
+fn paxHeaderName(o: Opts, name: string): string {
+  let n = name;
+  while (n.length > 1 && n.charAt(n.length - 1) === "/") n = n.substring(0, n.length - 1);
+  let dir = ".";
+  let base = n;
+  const slash = n.lastIndexOf("/");
+  if (slash >= 0) {
+    dir = slash === 0 ? "/" : n.substring(0, slash);
+    base = n.substring(slash + 1);
+  }
+  if (!o.absoluteNames) dir = stripLeadingSlashes(dir);
+  if (dir === "") dir = ".";
+  let tmpl = o.exthdrName !== "" ? o.exthdrName : "%d/PaxHeaders/%f";
+  let out = "";
+  let i = 0;
+  while (i < tmpl.length) {
+    const c = tmpl.charAt(i);
+    if (c === "%" && i + 1 < tmpl.length) {
+      const k = tmpl.charAt(i + 1);
+      if (k === "d") out += dir;
+      else if (k === "f") out += base;
+      else if (k === "p") out += String(os.getpid());
+      else if (k === "%") out += "%";
+      else out += "%" + k;
+      i += 2;
+    } else {
+      out += c;
+      i += 1;
+    }
+  }
+  return out;
+}
+
+fn buildPaxRecords(o: Opts, h: Header, needPath: boolean, needLink: boolean): string {
+  let recs = "";
+  if (needLink) recs += paxRecord("linkpath", h.linkname);
+  if (needPath) recs += paxRecord("path", h.name);
+  if (h.uid > 2097151) recs += paxRecord("uid", String(h.uid));
+  if (h.gid > 2097151) recs += paxRecord("gid", String(h.gid));
+  if (h.size > 8589934591) recs += paxRecord("size", String(h.size));
+  if (h.mtime > 8589934591 || h.mtimeNsec !== 0) recs += paxRecord("mtime", paxTimeString(h.mtime, h.mtimeNsec));
+  if (h.typeflag === "3" || h.typeflag === "4") {
+    if (h.devmajor > 2097151) recs += paxRecord("devmajor", String(h.devmajor));
+    if (h.devminor > 2097151) recs += paxRecord("devminor", String(h.devminor));
+  }
+  if (!paxDeleted(o, "atime")) recs += paxRecord("atime", paxTimeString(h.atime, h.atimeNsec));
+  if (!paxDeleted(o, "ctime")) recs += paxRecord("ctime", paxTimeString(h.ctime, h.ctimeNsec));
+  if (byteLen(h.uname) > 32 || !isAscii(h.uname)) recs += paxRecord("uname", h.uname);
+  if (byteLen(h.gname) > 32 || !isAscii(h.gname)) recs += paxRecord("gname", h.gname);
+  for (const ov of o.paxOverride) {
+    if (!ov.startsWith("P:")) continue;
+    const body = ov.substring(2);
+    const eq = body.indexOf("=");
+    if (eq <= 0) continue;
+    const kw = body.substring(0, eq);
+    const val = body.substring(eq + 1);
+    recs += paxRecord(kw, val);
+  }
+  return recs;
+}
+
+fn writePaxHeader(w: ArchiveWriter, o: Opts, h: Header, records: string): void {
+  const recBytes = strBytes(records);
+  const xh = new Header();
+  xh.name = paxHeaderName(o, h.origName !== "" ? h.origName : h.name);
+  xh.mode = 420;
+  xh.uid = 0;
+  xh.gid = 0;
+  xh.size = recBytes.length;
+  xh.mtime = o.hasMtime ? o.mtimeSec : h.mtime;
+  xh.typeflag = "x";
+  const blk = buildHeaderBlock(o, xh);
+  writeBlock(w, blk);
+  writeRaw(w, recBytes);
+  padBlock(w);
+}
+
+fn writeGlobalHeader(w: ArchiveWriter, o: Opts): void {
+  let records = "";
+  if (o.hasLabel) records += paxRecord("GNU.volume.label", o.label);
+  for (const ov of o.paxOverride) {
+    if (ov.startsWith("P:")) continue;
+    const eq = ov.indexOf("=");
+    if (eq <= 0) continue;
+    records += paxRecord(ov.substring(0, eq), ov.substring(eq + 1));
+  }
+  if (records === "") return;
+  const recBytes = strBytes(records);
+  const xh = new Header();
+  let tmpl = o.globexthdrName;
+  if (tmpl === "") {
+    let tmp = "/tmp";
+    try {
+      const t = os.getenv("TMPDIR");
+      if (t !== undefined && t !== null && t !== "") tmp = t;
+    } catch (e) {
+      tmp = "/tmp";
+    }
+    tmpl = tmp + "/GlobalHead.%n";
+  }
+  o.globalHeaderCount += 1;
+  let nm = "";
+  let i = 0;
+  while (i < tmpl.length) {
+    const c = tmpl.charAt(i);
+    if (c === "%" && i + 1 < tmpl.length) {
+      const k = tmpl.charAt(i + 1);
+      if (k === "n") nm += String(o.globalHeaderCount);
+      else if (k === "p") nm += String(os.getpid());
+      else if (k === "%") nm += "%";
+      else nm += "%" + k;
+      i += 2;
+    } else {
+      nm += c;
+      i += 1;
+    }
+  }
+  xh.name = nm;
+  xh.mode = 420;
+  xh.uid = 0;
+  xh.gid = 0;
+  xh.size = recBytes.length;
+  xh.mtime = o.globexthdrMtime >= 0 ? o.globexthdrMtime : o.startTime;
+  xh.typeflag = "g";
+  const blk = buildHeaderBlock(o, xh);
+  writeBlock(w, blk);
+  writeRaw(w, recBytes);
+  padBlock(w);
+}
+
+fn writeGnuLong(w: ArchiveWriter, o: Opts, data: string, type: string): void {
+  const bytes = strBytes(data);
+  const lh = new Header();
+  lh.name = "././@LongLink";
+  lh.mode = 420;
+  lh.uid = 0;
+  lh.gid = 0;
+  lh.size = bytes.length + 1;
+  lh.mtime = 0;
+  lh.typeflag = type;
+  if (!o.numericOwner) {
+    lh.uname = userNameFor(0);
+    lh.gname = groupNameFor(0);
+  }
+  const blk = buildHeaderBlock(o, lh);
+  writeBlock(w, blk);
+  writeRaw(w, bytes);
+  writeRaw(w, [0]);
+  padBlock(w);
+}
+
+fn writeLabelBlock(w: ArchiveWriter, o: Opts, label: string): void {
+  const block: number[] = [];
+  for (let i = 0; i < 512; i++) block.push(0);
+  putStr(block, 0, 100, label);
+  putNumber(block, 136, 12, o.startTime, true);
+  for (let i = 148; i < 156; i++) block[i] = 32;
+  block[156] = 86;
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += block[i];
+  putOctal(block, 148, 6, sum);
+  block[154] = 0;
+  block[155] = 32;
+  writeBlock(w, block);
+}
+
+fn headerFromStat(o: Opts, name: string, st: any, linkTarget: string, typeflag: string): Header {
+  const h = new Header();
+  h.name = name;
+  h.origName = name;
+  h.mode = st.mode & 4095;
+  h.rawMode = st.mode;
+  h.uid = st.uid;
+  h.gid = st.gid;
+  h.uname = userNameFor(st.uid);
+  h.gname = groupNameFor(st.gid);
+  h.mtime = Math.floor(st.mtimeMs / 1000);
+  h.mtimeNsec = Math.floor((st.mtimeMs - h.mtime * 1000) * 1000000);
+  h.atime = Math.floor(st.atimeMs / 1000);
+  h.atimeNsec = Math.floor((st.atimeMs - h.atime * 1000) * 1000000);
+  h.ctime = Math.floor(st.ctimeMs / 1000);
+  h.ctimeNsec = Math.floor((st.ctimeMs - h.ctime * 1000) * 1000000);
+  h.typeflag = typeflag;
+  h.linkname = linkTarget;
+  h.size = 0;
+  if (typeflag === "0" || typeflag === "\u0000") h.size = st.size;
+  if (typeflag === "3" || typeflag === "4") {
+    h.devmajor = Math.floor(st.rdev / 256) % 4096;
+    h.devminor = st.rdev % 256;
+  }
+  return h;
+}
+
+fn applyHeaderOverrides(o: Opts, h: Header, isDir: boolean): void {
+  if (o.hasOwner) {
+    if (o.ownerId >= 0) {
+      h.uid = o.ownerId;
+      if (o.ownerName !== "") h.uname = o.ownerName;
+      else h.uname = userNameFor(o.ownerId);
+    } else {
+      const id = uidForName(o.ownerName);
+      if (id >= 0) h.uid = id;
+      h.uname = o.ownerName;
+    }
+  }
+  if (o.hasGroup) {
+    if (o.groupId >= 0) {
+      h.gid = o.groupId;
+      if (o.groupName !== "") h.gname = o.groupName;
+      else h.gname = groupNameFor(o.groupId);
+    } else {
+      const id = gidForName(o.groupName);
+      if (id >= 0) h.gid = id;
+      h.gname = o.groupName;
+    }
+  }
+  if (o.hasModeOpt) {
+    let allDigits = o.modeOpt.length > 0;
+    for (let i = 0; i < o.modeOpt.length; i++) {
+      const c = o.modeOpt.charCodeAt(i);
+      if (c < 48 || c > 57) allDigits = false;
+    }
+    if (allDigits) {
+      h.mode = Number(o.modeOpt) & 4095;
+    } else {
+      const m = applyModeChanges(h.mode, o.modeOpt, isDir, o.umask);
+      if (m >= 0) h.mode = m & 4095;
+    }
+    if (h.rawMode >= 0) h.rawMode = (h.rawMode & 61440) | (h.mode & 4095);
+  }
+  if (o.hasMtime) {
+    if (o.clampMtime) {
+      if (h.mtime > o.mtimeSec) {
+        h.mtime = o.mtimeSec;
+        h.mtimeNsec = o.mtimeNsec;
+      }
+    } else {
+      h.mtime = o.mtimeSec;
+      h.mtimeNsec = o.mtimeNsec;
+    }
+  }
+}
+
+fn writeMember(w: ArchiveWriter, o: Opts, h: Header, dataPath: string): boolean {
+  const fmt = o.format;
+  const nameLen = byteLen(h.name);
+  const linkLen = byteLen(h.linkname);
+  let needPath = false;
+  let needLink = false;
+  let needGnuName = false;
+  let needGnuLink = false;
+  let prefix = "";
+  let shortName = h.name;
+  let shortLink = h.linkname;
+  if (fmt === "gnu" || fmt === "oldgnu") {
+    const maxName = fmt === "oldgnu" ? 99 : 100;
+    if (nameLen > maxName) {
+      needGnuName = true;
+      shortName = truncateBytes(h.name, 100);
+    }
+    if (linkLen > 100) {
+      needGnuLink = true;
+      shortLink = truncateBytes(h.linkname, 100);
+    }
+  } else if (fmt === "ustar" || fmt === "posix") {
+    if (fmt === "posix") {
+      if (nameLen > 100 || !isAscii(h.name)) {
+        needPath = true;
+        shortName = truncateBytes(h.name, 100);
+      }
+      if (linkLen > 100 || !isAscii(h.linkname)) {
+        needLink = true;
+        shortLink = truncateBytes(h.linkname, 100);
+      }
+    } else {
+      if (nameLen > 100) {
+        if (nameLen > 256) {
+          errMsg(o, quoteName(o, h.name) + ": file name is too long (max 256); not dumped");
+          return false;
+        }
+        const i = splitLongName(h.name, nameLen);
+        const nlen = nameLen - i - 1;
+        if (i === 0 || nlen > 100 || nlen === 0) {
+          errMsg(o, quoteName(o, h.name) + ": file name is too long (cannot be split); not dumped");
+          return false;
+        }
+        prefix = h.name.substring(0, i);
+        shortName = h.name.substring(i + 1);
+      }
+      if (linkLen > 100) {
+        errMsg(o, quoteName(o, h.linkname) + ": link name is too long; not dumped");
+        return false;
+      }
+    }
+  } else if (fmt === "v7") {
+    if (nameLen > 99) {
+      errMsg(o, quoteName(o, h.name) + ": file name is too long (max 99); not dumped");
+      return false;
+    }
+    if (linkLen > 99) {
+      errMsg(o, quoteName(o, h.linkname) + ": link name is too long; not dumped");
+      return false;
+    }
+  }
+  if (needGnuLink) writeGnuLong(w, o, h.linkname, "K");
+  if (needGnuName) writeGnuLong(w, o, h.name, "L");
+  if (fmt === "posix") {
+    const recs = buildPaxRecords(o, h, needPath, needLink);
+    if (recs !== "") writePaxHeader(w, o, h, recs);
+  }
+  const real = new Header();
+  real.name = shortName;
+  real.mode = h.mode;
+  real.uid = h.uid;
+  real.gid = h.gid;
+  real.size = h.size;
+  real.mtime = h.mtime;
+  real.typeflag = h.typeflag;
+  real.linkname = shortLink;
+  real.uname = h.uname;
+  real.gname = h.gname;
+  real.devmajor = h.devmajor;
+  real.devminor = h.devminor;
+  real.prefix = prefix;
+  real.rawMode = h.rawMode;
+  if (fmt === "v7" && real.typeflag === "0") real.typeflag = "\u0000";
+  const blk = buildHeaderBlock(o, real);
+  writeBlock(w, blk);
+  if (h.size > 0 && dataPath !== "") {
+    writeFileData(w, dataPath, h.size);
+  }
+  return true;
+}
+
+fn writeFileData(w: ArchiveWriter, path: string, size: number): void {
+  let fd = -1;
+  try {
+    fd = fs.open(path, "r");
+  } catch (e) {
+    return;
+  }
+  let remaining = size;
+  while (remaining > 0) {
+    let want = 65536;
+    if (remaining < want) want = remaining;
+    const chunk = fs.readBytes(fd, want);
+    if (chunk.length === 0) break;
+    writeRaw(w, chunk);
+    remaining -= chunk.length;
+  }
+  fs.close(fd);
+  padBlock(w);
+}
+
+fn stdlisWrite(o: Opts, s: string): void {
+  if (o.indexFile !== "") {
+    o.indexBuf += s;
+    return;
+  }
+  if (o.toStdout) {
+    o.errParts.push(s);
+    return;
+  }
+  if (o.archive === "-" && (o.mode === "create" || o.mode === "append" || o.mode === "update" || o.mode === "catenate")) {
+    o.errParts.push(s);
+    return;
+  }
+  o.outParts.push(s);
+}
+
+fn padLeft(s: string, width: number): string {
+  let out = s;
+  while (out.length < width) out = " " + out;
+  return out;
+}
+
+fn padRight(s: string, width: number): string {
+  let out = s;
+  while (out.length < width) out = out + " ";
+  return out;
+}
+
+fn printHeader(o: Opts, h: Header, blockOrdinal: number, displayName: string, hadTrailingSlash: boolean): void {
+  let prefix = "";
+  if (o.blockNumber) prefix = "block " + String(blockOrdinal) + ": ";
+  if (o.verbose <= 1) {
+    let nm = quoteName(o, displayName);
+    if (o.showTransformedNames && hadTrailingSlash && !nm.endsWith("/")) nm += "/";
+    stdlisWrite(o, prefix + nm + "\n");
+    return;
+  }
+  const modes = modeString(h.typeflag, h.mode, hadTrailingSlash);
+  let user = String(h.uid);
+  if (h.uname !== "" && h.format !== "v7" && !o.numericOwner) user = h.uname;
+  let group = String(h.gid);
+  if (h.gname !== "" && h.format !== "v7" && !o.numericOwner) group = h.gname;
+  let size = String(h.size);
+  if (h.typeflag === "3" || h.typeflag === "4") size = String(h.devmajor) + "," + String(h.devminor);
+  const pad = user.length + 1 + group.length + 1 + size.length;
+  if (pad > o.ugswidth) o.ugswidth = pad;
+  const ts = formatTarTime(h.mtime, h.mtimeNsec, o.fullTime, o.utc);
+  if (ts.length > o.datewidth) o.datewidth = ts.length;
+  let line = prefix + modes + " " + user + "/" + group + " " + padLeft(size, o.ugswidth - pad + size.length) + " " + padRight(ts, o.datewidth) + " " + quoteName(o, displayName);
+  if (h.typeflag === "2") line += " -> " + quoteName(o, h.linkname) + "\n";
+  else if (h.typeflag === "1") line += " link to " + quoteName(o, h.linkname) + "\n";
+  else if (h.typeflag === "V") line += "--Volume Header--\n";
+  else if (h.typeflag === "L" || h.typeflag === "K") line += "--Long Name--\n";
+  else line += "\n";
+  stdlisWrite(o, line);
+}
+
+class CreateState {
+  w: ArchiveWriter = new ArchiveWriter();
+  o: Opts = new Opts();
+  totalBytes: number = 0;
+  linkDevs: number[] = [];
+  linkInos: number[] = [];
+  linkNames: string[] = [];
+  archDev: number = 0;
+  archIno: number = 0;
+  hasArchStat: boolean = false;
+  blocksWritten: number = 0;
+  startMs: number = 0;
+}
+
+fn findLink(cs: CreateState, dev: number, ino: number): number {
+  for (let i = 0; i < cs.linkDevs.length; i++) {
+    if (cs.linkDevs[i] === dev && cs.linkInos[i] === ino) return i;
+  }
+  return -1;
+}
+
+fn stripTrailingSlashes(s: string): string {
+  let out = s;
+  while (out.length > 1 && out.charAt(out.length - 1) === "/") out = out.substring(0, out.length - 1);
+  return out;
+}
+
+fn dumpEntry(cs: CreateState, fullPath: string, origName: string, storedName: string, topLevel: boolean, parentDev: number): void {
+  const o = cs.o;
+  let st: any = null;
+  try {
+    if (o.dereference) st = fs.stat(fullPath);
+    else st = fs.lstat(fullPath);
+  } catch (e) {
+    if (o.ignoreFailedRead) warnMsg(o, quoteName(o, origName) + ": Warning: Cannot stat: " + errnoText(e));
+    else errMsg(o, quoteName(o, origName) + ": Cannot stat: " + errnoText(e));
+    return;
+  }
+  if (!topLevel && o.oneFileSystem && st.dev !== parentDev) {
+    warnMsg(o, quoteName(o, origName) + ": file is on a different filesystem; not dumped");
+    return;
+  }
+  if (cs.hasArchStat && st.dev === cs.archDev && st.ino === cs.archIno) {
+    warnMsg(o, quoteName(o, origName) + ": archive cannot contain itself; not dumped");
+    return;
+  }
+  if (isExcluded(o, storedName)) return;
+  let typeflag = "0";
+  let linkTarget = "";
+  let isDir = false;
+  let isSymlink = false;
+  if (st.isDirectory) {
+    typeflag = "5";
+    isDir = true;
+  } else if (st.isSymbolicLink) {
+    typeflag = "2";
+    isSymlink = true;
+    try {
+      linkTarget = fs.readlink(fullPath);
+    } catch (e) {
+      errMsg(o, quoteName(o, origName) + ": Cannot readlink: " + errnoText(e));
+      return;
+    }
+  } else if (st.isFile) typeflag = "0";
+  else if (st.isFIFO) typeflag = "6";
+  else if (st.isCharacterDevice) typeflag = "3";
+  else if (st.isBlockDevice) typeflag = "4";
+  else if (st.isSocket) {
+    warnMsg(o, quoteName(o, origName) + ": socket ignored");
+    return;
+  } else {
+    warnMsg(o, quoteName(o, origName) + ": Unknown file type; file ignored");
+    return;
+  }
+  let transformed = applyTransforms(o, storedName, false, isSymlink);
+  if (isSymlink) linkTarget = applyTransforms(o, linkTarget, false, true);
+  let headerName = transformed;
+  if (isDir && !headerName.endsWith("/")) headerName += "/";
+  if (typeflag === "0" && st.nlink > 1 && !o.hardDereference) {
+    const idx = findLink(cs, st.dev, st.ino);
+    if (idx >= 0) {
+      typeflag = "1";
+      linkTarget = cs.linkNames[idx];
+    } else {
+      cs.linkDevs.push(st.dev);
+      cs.linkInos.push(st.ino);
+      cs.linkNames.push(transformed);
+    }
+  }
+  const h = headerFromStat(o, headerName, st, linkTarget, typeflag);
+  applyHeaderOverrides(o, h, isDir);
+  if (typeflag === "1") h.size = 0;
+  if (o.verbose > 0) {
+    let disp = origName;
+    if (isDir && !disp.endsWith("/")) disp += "/";
+    if (o.showTransformedNames) disp = headerName;
+    printHeader(o, h, cs.w.blocksWritten, disp, isDir);
+  }
+  const ok = writeMember(cs.w, o, h, typeflag === "0" ? fullPath : "");
+  if (!ok) return;
+  if (typeflag === "0") cs.totalBytes += h.size;
+  if (o.removeFiles) {
+    try {
+      if (isDir) fs.rmdir(fullPath);
+      else fs.unlink(fullPath);
+    } catch (e) {
+      errMsg(o, quoteName(o, origName) + ": Cannot remove: " + errnoText(e));
+    }
+  }
+  if (isDir && !o.noRecursion) {
+    let entries: string[] = [];
+    try {
+      entries = fs.readdir(fullPath);
+    } catch (e) {
+      errMsg(o, quoteName(o, origName) + ": Cannot read: " + errnoText(e));
+      return;
+    }
+    if (o.sortOrder === "name") {
+      entries.sort();
+    } else if (o.sortOrder === "inode") {
+      const inos: number[] = [];
+      for (const ent of entries) {
+        let ino = 0;
+        try {
+          ino = fs.lstat(joinDirPath(fullPath, ent)).ino;
+        } catch (e) {
+          ino = 0;
+        }
+        inos.push(ino);
+      }
+      // insertion sort by inode
+      for (let a = 1; a < entries.length; a++) {
+        const e = entries[a];
+        const iv = inos[a];
+        let b = a - 1;
+        while (b >= 0 && inos[b] > iv) {
+          entries[b + 1] = entries[b];
+          inos[b + 1] = inos[b];
+          b -= 1;
+        }
+        entries[b + 1] = e;
+        inos[b + 1] = iv;
+      }
+    }
+    for (const ent of entries) {
+      const childFull = joinDirPath(fullPath, ent);
+      let childOrig = origName;
+      if (!childOrig.endsWith("/")) childOrig += "/";
+      childOrig += ent;
+      let childStored = storedName;
+      if (!childStored.endsWith("/")) childStored += "/";
+      childStored += ent;
+      dumpEntry(cs, childFull, childOrig, childStored, false, st.dev);
+    }
+  }
+}
+
+fn humanSize(n: number): string {
+  if (n < 1024) return String(n) + "B";
+  if (n < 1024 * 1024) return String(Math.round(n / 1024 * 10) / 10) + "KiB";
+  if (n < 1024 * 1024 * 1024) return String(Math.round(n / (1024 * 1024) * 10) / 10) + "MiB";
+  return String(Math.round(n / (1024 * 1024 * 1024) * 10) / 10) + "GiB";
+}
+
+fn printTotals(o: Opts, written: boolean, bytes: number, elapsedMs: number): void {
+  let secs = elapsedMs / 1000;
+  if (secs <= 0) secs = 0.001;
+  const rate = bytes / secs;
+  const what = written ? "written" : "read";
+  o.errParts.push("Total bytes " + what + ": " + String(bytes) + " (" + humanSize(bytes) + ", " + humanSize(rate) + "/s)\n");
+}
+
+fn createArchive(o: Opts): void {
+  const cs = new CreateState();
+  cs.o = o;
+  cs.startMs = Date.now();
+  const w = newWriter(o);
+  cs.w = w;
+  if (o.archive !== "-") {
+    try {
+      const ast = fs.stat(o.archive);
+      cs.archDev = ast.dev;
+      cs.archIno = ast.ino;
+      cs.hasArchStat = true;
+    } catch (e) {
+      cs.hasArchStat = false;
+    }
+  }
+  if (o.hasLabel && o.format !== "posix") writeLabelBlock(w, o, o.label);
+  if (o.format === "posix") writeGlobalHeader(w, o);
+  for (let i = 0; i < o.names.length; i++) {
+    const name = o.names[i];
+    const dir = o.nameDirs[i];
+    const fullPath = joinDirPath(dir, name);
+    const stored = stripTrailingSlashes(saferName(o, name, false));
+    cs.blocksWritten = w.blocksWritten;
+    dumpEntry(cs, fullPath, name, stored, true, 0);
+  }
+  finishWriter(w);
+  if (o.totals) printTotals(o, true, w.bytesWritten, Date.now() - cs.startMs);
+}
+
+fn readerUnreadBlock(r: ArchiveReader): void {
+  r.pos -= 512;
+  r.blockIndex -= 1;
+}
+
+fn applyPaxToHeader(h: Header, p: Header): void {
+  if (p.hasPaxPath) {
+    h.name = p.paxPath;
+    h.origName = p.paxPath;
+  }
+  if (p.hasPaxLinkpath) h.linkname = p.paxLinkpath;
+  if (p.paxSize >= 0) h.size = p.paxSize;
+  if (p.paxUid >= 0) h.uid = p.paxUid;
+  if (p.paxGid >= 0) h.gid = p.paxGid;
+  if (p.hasPaxMtime) {
+    h.mtime = p.paxMtime;
+    h.mtimeNsec = p.paxMtimeNsec;
+  }
+  if (p.hasPaxAtime) {
+    h.atime = p.paxAtime;
+    h.atimeNsec = p.paxAtimeNsec;
+    h.hasAtime = true;
+  }
+  if (p.hasPaxCtime) {
+    h.ctime = p.paxCtime;
+    h.ctimeNsec = p.paxCtimeNsec;
+  }
+  if (p.hasPaxUname) h.uname = p.paxUname;
+  if (p.hasPaxGname) h.gname = p.paxGname;
+  if (p.paxDevmajor >= 0) h.devmajor = p.paxDevmajor;
+  if (p.paxDevminor >= 0) h.devminor = p.paxDevminor;
+  h.format = "posix";
+}
+
+fn paxGlobalLabel(text: string): string {
+  let i = 0;
+  while (i < text.length) {
+    const sp = text.indexOf(" ", i);
+    if (sp < 0) break;
+    const len = Number(text.substring(i, sp));
+    if (len <= 0 || i + len > text.length) break;
+    let rec = text.substring(sp + 1, i + len);
+    if (rec.endsWith("\n")) rec = rec.substring(0, rec.length - 1);
+    const eq = rec.indexOf("=");
+    if (eq > 0 && rec.substring(0, eq) === "GNU.volume.label") return rec.substring(eq + 1);
+    i += len;
+  }
+  return "";
+}
+
+fn readNextHeader(r: ArchiveReader, o: Opts): Header | null {
+  let longName = "";
+  let longLink = "";
+  let hasLongName = false;
+  let hasLongLink = false;
+  let paxH: Header | null = null;
+  let longBlocks = 0;
+  while (true) {
+    const blk = readerReadBlock(r);
+    if (blk === null) {
+      r.prevStatus = "eof";
+      return null;
+    }
+    const ordinal = r.blockIndex - 1;
+    if (isZeroBlock(blk)) {
+      if (r.zeroOffset < 0) r.zeroOffset = ordinal * 512;
+      if (o.blockNumber) stdlisWrite(o, "block " + String(ordinal) + ": ** Block of NULs **\n");
+      if (o.ignoreZeros) continue;
+      const blk2 = readerReadBlock(r);
+      if (blk2 === null) {
+        r.prevStatus = "eof";
+        return null;
+      }
+      if (isZeroBlock(blk2)) {
+        r.prevStatus = "zero";
+        return null;
+      }
+      warnMsg(o, "A lone zero block at " + String(ordinal + 1));
+      readerUnreadBlock(r);
+      continue;
+    }
+    const sum = readNumber(blk, 148, 8);
+    const calc = blockChecksum(blk);
+    if (sum !== calc) {
+      if (r.prevStatus === "unread") {
+        errMsg(o, "This does not look like a tar archive");
+        if (o.blockNumber) stdlisWrite(o, "block " + String(ordinal) + ": ");
+        errMsg(o, "Skipping to next header");
+      } else if (r.prevStatus === "zero" || r.prevStatus === "success") {
+        if (o.blockNumber) stdlisWrite(o, "block " + String(ordinal) + ": ");
+        errMsg(o, "Skipping to next header");
+      }
+      r.prevStatus = "failure";
+      continue;
+    }
+    const h = decodeHeader(o, blk, ordinal);
+    if (h.typeflag === "L" || h.typeflag === "K") {
+      const data = readerReadDataBytes(r, h.size);
+      let s = bytesToStr(data, 0, data.length);
+      const nul = s.indexOf("\u0000");
+      if (nul >= 0) s = s.substring(0, nul);
+      if (h.typeflag === "L") {
+        longName = s;
+        hasLongName = true;
+      } else {
+        longLink = s;
+        hasLongLink = true;
+      }
+      longBlocks += 1 + Math.floor((h.size + 511) / 512);
+      continue;
+    }
+    if (h.typeflag === "x") {
+      const data = readerReadDataBytes(r, h.size);
+      const text = bytesToStr(data, 0, data.length);
+      if (paxH === null) paxH = new Header();
+      const ph = paxH;
+      parsePaxRecords(text, ph);
+      continue;
+    }
+    if (h.typeflag === "g") {
+      const data = readerReadDataBytes(r, h.size);
+      const text = bytesToStr(data, 0, data.length);
+      if (r.globalPax === null) r.globalPax = new Header();
+      const gp = r.globalPax;
+      parsePaxRecords(text, gp);
+      const gl = paxGlobalLabel(text);
+      if (gl !== "") {
+        r.label = gl;
+        r.labelSeen = true;
+      }
+      continue;
+    }
+    if (h.typeflag === "V") {
+      r.label = h.name;
+      r.labelSeen = true;
+      r.prevStatus = "success";
+      h.blockIndex = ordinal - longBlocks;
+      if (!r.labelChecked && o.hasLabel && o.mode !== "create" && o.mode !== "test-label") {
+        r.labelChecked = true;
+        if (r.label !== o.label) fail("Volume '" + r.label + "' does not match '" + o.label + "'");
+      }
+      return h;
+    }
+    if (hasLongName) {
+      h.name = longName;
+      h.origName = longName;
+    }
+    if (hasLongLink) h.linkname = longLink;
+    const gp2 = r.globalPax;
+    if (gp2 !== null) applyPaxToHeader(h, gp2);
+    if (paxH !== null) applyPaxToHeader(h, paxH);
+    if (h.typeflag === "\u0000") h.typeflag = "0";
+    h.origName = h.name;
+    h.hadTrailingSlash = h.name.endsWith("/");
+    h.name = stripTrailingSlashes(h.name);
+    h.blockIndex = ordinal - longBlocks;
+    r.prevStatus = "success";
+    if (!r.labelChecked && o.hasLabel && o.mode !== "create" && o.mode !== "test-label") {
+      r.labelChecked = true;
+      if (!r.labelSeen) fail("Archive not labeled to match '" + o.label + "'");
+      if (r.label !== o.label) fail("Volume '" + r.label + "' does not match '" + o.label + "'");
+    }
+    return h;
+  }
+  return null;
+}
+
+class NameMatch {
+  names: string[] = [];
+  foundCounts: number[] = [];
+  dirs: string[] = [];
+  warnedWild: boolean = false;
+}
+
+fn newNameMatch(o: Opts): NameMatch {
+  const nm = new NameMatch();
+  for (let i = 0; i < o.names.length; i++) {
+    nm.names.push(o.names[i]);
+    nm.foundCounts.push(0);
+    nm.dirs.push(o.nameDirs[i]);
+  }
+  if (o.hasStartingFile) {
+    nm.names.push(o.startingFile);
+    nm.foundCounts.push(0);
+    nm.dirs.push(o.extractDir);
+  }
+  return nm;
+}
+
+fn matchMemberName(o: Opts, nm: NameMatch, fileName: string): number {
+  for (let i = 0; i < nm.names.length; i++) {
+    if (nm.names[i] === "") continue;
+    if (memberMatches(o, fileName, nm.names[i])) return i;
+  }
+  return -1;
+}
+
+fn namesNotFound(o: Opts, nm: NameMatch): void {
+  for (let i = 0; i < nm.names.length; i++) {
+    if (nm.names[i] === "") continue;
+    if (nm.foundCounts[i] === 0 || (o.hasOccurrence && nm.foundCounts[i] < o.occurrence)) {
+      if (o.wildcards === -1 && patternHasWildcards(nm.names[i]) && !nm.warnedWild) {
+        nm.warnedWild = true;
+        warnMsg(o, "Pattern matching characters used in file names");
+        warnMsg(o, "Use --wildcards to enable pattern matching, or --no-wildcards to suppress this warning");
+      }
+      if (nm.foundCounts[i] === 0) errMsg(o, quoteName(o, nm.names[i]) + ": Not found in archive");
+      else errMsg(o, quoteName(o, nm.names[i]) + ": Required occurrence not found in archive");
+    }
+  }
+}
+
+fn allNamesFound(o: Opts, nm: NameMatch, h: Header): boolean {
+  if (!o.hasOccurrence || h.hadTrailingSlash) return false;
+  for (let i = 0; i < nm.names.length; i++) {
+    if (nm.names[i] !== "" && nm.foundCounts[i] < o.occurrence) return false;
+    if (h.name.length >= nm.names[i].length && h.name.charAt(nm.names[i].length) === "/") return false;
+  }
+  return true;
+}
+
+fn listArchive(o: Opts): void {
+  const r = openReader(o);
+  r.prevStatus = "unread";
+  const nm = newNameMatch(o);
+  let started = !o.hasStartingFile;
+  let readBytes = 0;
+  const startMs = Date.now();
+  while (true) {
+    const h = readNextHeader(r, o);
+    if (h === null) break;
+    if (h.typeflag === "V") {
+      if (o.verbose > 0) printHeader(o, h, h.blockIndex, h.origName, false);
+      continue;
+    }
+    if (!started) {
+      if (!memberMatches(o, h.name, o.startingFile)) {
+        readerSkipData(r, h.size);
+        continue;
+      }
+      started = true;
+    }
+    if (nm.names.length > 0) {
+      const idx = matchMemberName(o, nm, h.name);
+      if (idx < 0) {
+        if (o.showOmittedDirs && h.typeflag === "5") warnMsg(o, h.name + ": Omitting");
+        readerSkipData(r, h.size);
+        continue;
+      }
+      const isDirPrefix = h.name.length > nm.names[idx].length && h.name.charAt(nm.names[idx].length) === "/" && !o.noRecursion;
+      if (!isDirPrefix || nm.foundCounts[idx] === 0) nm.foundCounts[idx] += 1;
+      if (o.hasOccurrence && nm.foundCounts[idx] !== o.occurrence) {
+        readerSkipData(r, h.size);
+        continue;
+      }
+    }
+    if (o.verbose > 0) printHeader(o, h, h.blockIndex, h.origName, h.hadTrailingSlash);
+    readerSkipData(r, h.size);
+    if (allNamesFound(o, nm, h)) break;
+  }
+  readBytes = r.bytesRead;
+  closeReader(r);
+  if (nm.names.length > 0) namesNotFound(o, nm);
+  if (o.totals) printTotals(o, false, readBytes, Date.now() - startMs);
+}
+
+class DeferredLink {
+  target: string = "";
+  path: string = "";
+  h: Header = new Header();
+  constructor(target: string, path: string, h: Header) {
+    this.target = target;
+    this.path = path;
+    this.h = h;
+  }
+}
+
+class ExtractState {
+  o: Opts = new Opts();
+  r: ArchiveReader = new ArchiveReader();
+  nm: NameMatch = new NameMatch();
+  delayedDirs: DelayedDir[] = [];
+  deferredLinks: DeferredLink[] = [];
+  totalBytes: number = 0;
+}
+
+fn stripComponents(name: string, n: number): string {
+  let i = 0;
+  let left = n;
+  while (left > 0 && i < name.length) {
+    while (i < name.length && name.charAt(i) === "/") i += 1;
+    if (i >= name.length) break;
+    while (i < name.length && name.charAt(i) !== "/") i += 1;
+    left -= 1;
+  }
+  while (i < name.length && name.charAt(i) === "/") i += 1;
+  return name.substring(i);
+}
+
+fn oneTopLevelName(o: Opts): string {
+  let base = o.archive;
+  const slash = base.lastIndexOf("/");
+  if (slash >= 0) base = base.substring(slash + 1);
+  const suffixes = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.lz", ".tar.lzma", ".tar.zst", ".tar.Z", ".tgz", ".tbz", ".tbz2", ".tbz2", ".txz", ".tlz", ".tzst", ".taz", ".tar"];
+  for (const suf of suffixes) {
+    if (base.endsWith(suf)) {
+      base = base.substring(0, base.length - suf.length);
+      break;
+    }
+  }
+  return base;
+}
+
+fn memberOutputPath(o: Opts, h: Header, dir: string): string {
+  let name = h.name;
+  if (!o.absoluteNames) name = stripLeadingSlashes(name);
+  if (o.stripComponents > 0) {
+    name = stripComponents(name, o.stripComponents);
+    if (name === "") return "";
+  }
+  if (o.transformOps.length > 0) {
+    name = applyTransforms(o, name, h.typeflag === "1", h.typeflag === "2");
+  }
+  if (o.hasOneTopLevel) {
+    let top = o.oneTopLevel;
+    if (top === "") top = oneTopLevelName(o);
+    if (top !== "" && name !== "") name = top + "/" + name;
+  }
+  if (name === "") return "";
+  if (dir !== "") name = joinDirPath(dir, name);
+  return name;
+}
+
+fn shouldChown(o: Opts): boolean {
+  if (o.sameOwner) return true;
+  if (o.noSameOwner) return false;
+  return os.getuid() === 0;
+}
+
+fn mkdirParents(o: Opts, path: string): void {
+  let i = 0;
+  while (i < path.length) {
+    if (path.charAt(i) === "/" && i > 0) {
+      const prefix = path.substring(0, i);
+      let exists = false;
+      try {
+        const st = fs.stat(prefix);
+        exists = true;
+      } catch (e) {
+        exists = false;
+      }
+      if (!exists) {
+        try {
+          fs.mkdir(prefix, 511 & ~o.umask);
+        } catch (e) {
+          // ignore
+        }
+      }
+    }
+    i += 1;
+  }
+}
+
+fn removePathRecursive(path: string): void {
+  let st: any = null;
+  try {
+    st = fs.lstat(path);
+  } catch (e) {
+    return;
+  }
+  if (st.isDirectory) {
+    let entries: string[] = [];
+    try {
+      entries = fs.readdir(path);
+    } catch (e) {
+      entries = [];
+    }
+    for (const ent of entries) removePathRecursive(joinDirPath(path, ent));
+    try {
+      fs.rmdir(path);
+    } catch (e) {
+      // ignore
+    }
+  } else {
+    try {
+      fs.unlink(path);
+    } catch (e) {
+      // ignore
+    }
+  }
+}
+
+fn restoreMeta(o: Opts, path: string, h: Header, isSymlink: boolean): void {
+  if (shouldChown(o)) {
+    try {
+      if (isSymlink) fs.lchown(path, h.uid, h.gid);
+      else fs.chown(path, h.uid, h.gid);
+    } catch (e) {
+      // ignore
+    }
+  }
+  if (!isSymlink) {
+    let mode = h.mode & 4095;
+    if (!o.samePermissions) mode = mode & ~o.umask;
+    try {
+      fs.chmod(path, mode);
+    } catch (e) {
+      // ignore
+    }
+  }
+  if (!o.touch) {
+    const at = h.hasAtime ? h.atime + h.atimeNsec / 1000000000 : o.startTime;
+    const mt = h.mtime + h.mtimeNsec / 1000000000;
+    try {
+      if (isSymlink) fs.lutimes(path, at, mt);
+      else fs.utimes(path, at, mt);
+    } catch (e) {
+      // ignore
+    }
+  }
+}
+
+fn checkExisting(es: ExtractState, h: Header, path: string): string {
+  // returns "ok", "skip", "error"
+  const o = es.o;
+  let st: any = null;
+  let exists = false;
+  try {
+    st = fs.lstat(path);
+    exists = true;
+  } catch (e) {
+    exists = false;
+  }
+  if (!exists) return "ok";
+  if (o.keepOldFiles) {
+    errMsg(o, quoteName(o, h.name) + ": Cannot open: File exists");
+    return "error";
+  }
+  if (o.skipOldFiles) {
+    if (o.verbose > 0) warnMsg(o, quoteName(o, h.name) + ": skipping existing file");
+    return "skip";
+  }
+  if (o.keepNewerFiles) {
+    const curM = Math.floor(st.mtimeMs / 1000);
+    if (curM >= h.mtime) {
+      warnMsg(o, "Current '" + quoteName(o, h.name) + "' is newer or same age");
+      return "skip";
+    }
+  }
+  if (st.isDirectory) {
+    if (o.recursiveUnlink || o.overwrite) {
+      removePathRecursive(path);
+      return "ok";
+    }
+    errMsg(o, quoteName(o, h.name) + ": Cannot open: Is a directory");
+    return "error";
+  }
+  try {
+    fs.unlink(path);
+  } catch (e) {
+    // ignore
+  }
+  return "ok";
+}
+
+fn extractMember(es: ExtractState, h: Header, dir: string): void {
+  const o = es.o;
+  const r = es.r;
+  if (o.toStdout) {
+    if (o.verbose > 0) printHeader(o, h, h.blockIndex, h.origName, h.hadTrailingSlash);
+    if (h.typeflag === "0" || h.typeflag === "7") readerCopyDataToFd(r, h.size, 1);
+    else readerSkipData(r, h.size);
+    return;
+  }
+  const path = memberOutputPath(o, h, dir);
+  if (path === "") {
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (o.verbose > 0) {
+    const disp = o.showTransformedNames ? path : h.origName;
+    printHeader(o, h, h.blockIndex, disp, h.hadTrailingSlash);
+  }
+  if (h.typeflag === "5") {
+    let exists = false;
+    let isDir = false;
+    try {
+      const st = fs.lstat(path);
+      exists = true;
+      isDir = st.isDirectory;
+    } catch (e) {
+      exists = false;
+    }
+    if (exists && !isDir) {
+      if (o.recursiveUnlink || o.overwrite || o.unlinkFirst) {
+        removePathRecursive(path);
+        exists = false;
+      } else {
+        errMsg(o, quoteName(o, h.name) + ": Cannot mkdir: File exists");
+        readerSkipData(r, h.size);
+        return;
+      }
+    }
+    if (!exists) {
+      mkdirParents(o, path);
+      try {
+        fs.mkdir(path, 511 & ~o.umask);
+      } catch (e) {
+        errMsg(o, quoteName(o, h.name) + ": Cannot mkdir: " + errnoText(e));
+        readerSkipData(r, h.size);
+        return;
+      }
+    }
+    const dd = new DelayedDir(path);
+    dd.mode = h.mode;
+    dd.mtime = h.mtime;
+    dd.uid = h.uid;
+    dd.gid = h.gid;
+    dd.setMode = true;
+    dd.setOwner = shouldChown(o);
+    dd.setTime = !o.touch;
+    es.delayedDirs.push(dd);
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (h.typeflag === "0" || h.typeflag === "7") {
+    const chk = checkExisting(es, h, path);
+    if (chk !== "ok") {
+      readerSkipData(r, h.size);
+      return;
+    }
+    mkdirParents(o, path);
+    let fd = -1;
+    try {
+      fd = fs.open(path, "w", 420);
+    } catch (e) {
+      errMsg(o, quoteName(o, h.name) + ": Cannot open: " + errnoText(e));
+      readerSkipData(r, h.size);
+      return;
+    }
+    readerCopyDataToFd(r, h.size, fd);
+    fs.close(fd);
+    if (r.shortData) {
+      errMsg(o, "Unexpected EOF in archive");
+      r.shortData = false;
+    }
+    restoreMeta(o, path, h, false);
+    es.totalBytes += h.size;
+    return;
+  }
+  if (h.typeflag === "2") {
+    let target = h.linkname;
+    if (o.transformOps.length > 0) target = applyTransforms(o, target, false, true);
+    const chk = checkExisting(es, h, path);
+    if (chk !== "ok") {
+      readerSkipData(r, h.size);
+      return;
+    }
+    mkdirParents(o, path);
+    try {
+      fs.symlink(target, path);
+    } catch (e) {
+      errMsg(o, quoteName(o, h.name) + ": Cannot create symlink to '" + target + "': " + errnoText(e));
+      readerSkipData(r, h.size);
+      return;
+    }
+    restoreMeta(o, path, h, true);
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (h.typeflag === "1") {
+    let target = h.linkname;
+    if (!o.absoluteNames) target = stripLeadingSlashes(target);
+    if (o.stripComponents > 0) target = stripComponents(target, o.stripComponents);
+    if (o.transformOps.length > 0) target = applyTransforms(o, target, true, false);
+    if (dir !== "") target = joinDirPath(dir, target);
+    if (target === path) {
+      readerSkipData(r, h.size);
+      return;
+    }
+    const chk = checkExisting(es, h, path);
+    if (chk !== "ok") {
+      readerSkipData(r, h.size);
+      return;
+    }
+    mkdirParents(o, path);
+    try {
+      fs.link(target, path);
+    } catch (e) {
+      const msg = errnoText(e);
+      if (msg.indexOf("No such file") >= 0) {
+        es.deferredLinks.push(new DeferredLink(target, path, h));
+      } else {
+        errMsg(o, quoteName(o, h.name) + ": Cannot hard link to '" + target + "': " + msg);
+      }
+    }
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (h.typeflag === "6") {
+    const chk = checkExisting(es, h, path);
+    if (chk !== "ok") {
+      readerSkipData(r, h.size);
+      return;
+    }
+    mkdirParents(o, path);
+    try {
+      fs.mkfifo(path, h.mode & 4095);
+    } catch (e) {
+      errMsg(o, quoteName(o, h.name) + ": Cannot mkfifo: " + errnoText(e));
+      readerSkipData(r, h.size);
+      return;
+    }
+    restoreMeta(o, path, h, false);
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (h.typeflag === "3" || h.typeflag === "4") {
+    errMsg(o, quoteName(o, h.name) + ": Cannot mknod: Operation not permitted");
+    readerSkipData(r, h.size);
+    return;
+  }
+  warnMsg(o, quoteName(o, h.name) + ": Unknown file type '" + h.typeflag + "', extracted as normal file");
+  readerSkipData(r, h.size);
+}
+
+fn finishDelayedDirs(es: ExtractState): void {
+  const o = es.o;
+  for (let i = es.delayedDirs.length - 1; i >= 0; i--) {
+    const dd = es.delayedDirs[i];
+    if (dd.setOwner) {
+      try {
+        fs.chown(dd.path, dd.uid, dd.gid);
+      } catch (e) {
+        // ignore
+      }
+    }
+    if (dd.setMode) {
+      let mode = dd.mode & 4095;
+      if (!o.samePermissions) mode = mode & ~o.umask;
+      try {
+        fs.chmod(dd.path, mode);
+      } catch (e) {
+        // ignore
+      }
+    }
+    if (dd.setTime) {
+      try {
+        fs.utimes(dd.path, o.startTime, dd.mtime);
+      } catch (e) {
+        // ignore
+      }
+    }
+  }
+}
+
+fn extractArchive(o: Opts): void {
+  const es = new ExtractState();
+  es.o = o;
+  const r = openReader(o);
+  es.r = r;
+  r.prevStatus = "unread";
+  const nm = newNameMatch(o);
+  es.nm = nm;
+  let started = !o.hasStartingFile;
+  const startMs = Date.now();
+  while (true) {
+    const h = readNextHeader(r, o);
+    if (h === null) break;
+    if (h.typeflag === "V") {
+      if (o.hasLabel && h.name !== o.label) {
+        errMsg(o, "Volume " + quoteName(o, h.name) + " does not match " + quoteName(o, o.label));
+        break;
+      }
+      continue;
+    }
+    if (!started) {
+      if (!memberMatches(o, h.name, o.startingFile)) {
+        readerSkipData(r, h.size);
+        continue;
+      }
+      started = true;
+    }
+    let dir = o.extractDir;
+    if (nm.names.length > 0) {
+      const idx = matchMemberName(o, nm, h.name);
+      if (idx < 0) {
+        readerSkipData(r, h.size);
+        continue;
+      }
+      const isDirPrefix = h.name.length > nm.names[idx].length && h.name.charAt(nm.names[idx].length) === "/" && !o.noRecursion;
+      if (!isDirPrefix || nm.foundCounts[idx] === 0) nm.foundCounts[idx] += 1;
+      if (o.hasOccurrence && nm.foundCounts[idx] !== o.occurrence) {
+        readerSkipData(r, h.size);
+        continue;
+      }
+      dir = nm.dirs[idx];
+    }
+    extractMember(es, h, dir);
+    if (allNamesFound(o, nm, h)) break;
+  }
+  for (const dl of es.deferredLinks) {
+    try {
+      fs.link(dl.target, dl.path);
+    } catch (e) {
+      errMsg(o, quoteName(o, dl.h.name) + ": Cannot hard link to '" + dl.target + "': " + errnoText(e));
+    }
+  }
+  finishDelayedDirs(es);
+  closeReader(r);
+  if (nm.names.length > 0) namesNotFound(o, nm);
+  if (o.totals) printTotals(o, false, r.bytesRead, Date.now() - startMs);
+}
+
+fn readerFileOffset(r: ArchiveReader): number {
+  return r.bytesRead - (r.buf.length - r.pos);
+}
+
+fn openReaderPath(o: Opts, path: string): ArchiveReader {
+  const saved = o.archive;
+  o.archive = path;
+  const r = openReader(o);
+  o.archive = saved;
+  return r;
+}
+
+class ScanMember {
+  h: Header = new Header();
+  start: number = 0;
+  dataStart: number = 0;
+  end: number = 0;
+  constructor(h: Header, start: number, dataStart: number, end: number) {
+    this.h = h;
+    this.start = start;
+    this.dataStart = dataStart;
+    this.end = end;
+  }
+}
+
+class ScanResult {
+  members: ScanMember[] = [];
+  endPos: number = 0;
+  label: string = "";
+  hasLabel: boolean = false;
+}
+
+fn scanArchive(o: Opts, path: string): ScanResult {
+  const res = new ScanResult();
+  const r = openReaderPath(o, path);
+  r.prevStatus = "unread";
+  while (true) {
+    r.memberStart = readerFileOffset(r);
+    const h = readNextHeader(r, o);
+    if (h === null) break;
+    const start = r.memberStart;
+    const dataStart = readerFileOffset(r);
+    if (h.typeflag === "V") {
+      res.label = h.name;
+      res.hasLabel = true;
+      readerSkipData(r, h.size);
+      continue;
+    }
+    readerSkipData(r, h.size);
+    const end = readerFileOffset(r);
+    res.members.push(new ScanMember(h, start, dataStart, end));
+  }
+  if (r.zeroOffset >= 0) res.endPos = r.zeroOffset;
+  else res.endPos = r.bytesRead;
+  closeReader(r);
+  return res;
+}
+
+fn readStdinToTemp(o: Opts, prefix: string): string {
+  const path = makeTempFile(o, prefix);
+  const fd = fs.open(path, "w", 420);
+  while (true) {
+    const chunk = fs.readBytes(0, 65536);
+    if (chunk.length === 0) break;
+    fs.write(fd, chunk);
+  }
+  fs.close(fd);
+  return path;
+}
+
+fn appendUpdateArchive(o: Opts, isUpdate: boolean): void {
+  let path = o.archive;
+  let filterIn = false;
+  if (path === "-") {
+    path = readStdinToTemp(o, "/tmp/spoke-tar-upd-");
+    filterIn = true;
+  }
+  let exists = true;
+  try {
+    fs.stat(path);
+  } catch (e) {
+    exists = false;
+  }
+  if (!exists) {
+    createArchive(o);
+    return;
+  }
+  const scan = scanArchive(o, path);
+  const pendingNames: string[] = [];
+  const pendingDirs: string[] = [];
+  for (let i = 0; i < o.names.length; i++) {
+    pendingNames.push(o.names[i]);
+    pendingDirs.push(o.nameDirs[i]);
+  }
+  if (isUpdate) {
+    for (const m of scan.members) {
+      for (let i = 0; i < pendingNames.length; i++) {
+        if (pendingNames[i] === "") continue;
+        if (!memberMatches(o, m.h.name, pendingNames[i])) continue;
+        const full = joinDirPath(pendingDirs[i], pendingNames[i]);
+        let st: any = null;
+        try {
+          if (o.dereference) st = fs.stat(full);
+          else st = fs.lstat(full);
+        } catch (e) {
+          continue;
+        }
+        if (st.isDirectory) {
+          let entries: string[] = [];
+          try {
+            entries = fs.readdir(full);
+          } catch (e) {
+            entries = [];
+          }
+          if (o.sortOrder === "name") entries.sort();
+          const base = pendingNames[i];
+          for (const ent of entries) {
+            pendingNames.push(base + "/" + ent);
+            pendingDirs.push(pendingDirs[i]);
+          }
+          pendingNames[i] = "";
+        } else if (Math.floor(st.mtimeMs / 1000) <= m.h.mtime) {
+          pendingNames[i] = "";
+        }
+      }
+    }
+  }
+  let fd = -1;
+  try {
+    fd = fs.open(path, "r+");
+  } catch (e) {
+    fail(path + ": Cannot open: " + errnoText(e));
+  }
+  fs.lseek(fd, scan.endPos, "set");
+  const w = new ArchiveWriter();
+  w.o = o;
+  w.fd = fd;
+  w.recordBytes = o.blockingFactor * 512;
+  w.isStdout = true;
+  const cs = new CreateState();
+  cs.o = o;
+  cs.w = w;
+  cs.startMs = Date.now();
+  if (path !== "-") {
+    try {
+      const ast = fs.stat(path);
+      cs.archDev = ast.dev;
+      cs.archIno = ast.ino;
+      cs.hasArchStat = true;
+    } catch (e) {
+      cs.hasArchStat = false;
+    }
+  }
+  for (let i = 0; i < pendingNames.length; i++) {
+    if (pendingNames[i] === "") continue;
+    const full = joinDirPath(pendingDirs[i], pendingNames[i]);
+    const stored = stripTrailingSlashes(saferName(o, pendingNames[i], false));
+    cs.blocksWritten = w.blocksWritten;
+    dumpEntry(cs, full, pendingNames[i], stored, true, 0);
+  }
+  padBlock(w);
+  writeBlock(w, zeroBlock());
+  writeBlock(w, zeroBlock());
+  flushWriter(w);
+  const total = scan.endPos + w.bytesWritten;
+  const rem = total % w.recordBytes;
+  let finalSize = total;
+  if (rem !== 0) {
+    const padBytes: number[] = [];
+    for (let i = 0; i < w.recordBytes - rem; i++) padBytes.push(0);
+    fs.write(fd, padBytes);
+    finalSize = total + w.recordBytes - rem;
+  }
+  fs.ftruncate(fd, finalSize);
+  fs.close(fd);
+  if (filterIn) {
+    const bytes = fs.readFileBytes(path);
+    fs.write(1, bytes);
+  }
+  if (o.totals) printTotals(o, true, w.bytesWritten, Date.now() - cs.startMs);
+}
+
+fn deleteFromArchive(o: Opts): void {
+  let path = o.archive;
+  let filterIn = false;
+  if (path === "-") {
+    path = readStdinToTemp(o, "/tmp/spoke-tar-del-");
+    filterIn = true;
+  }
+  const scan = scanArchive(o, path);
+  const nm = newNameMatch(o);
+  const keep: boolean[] = [];
+  for (const m of scan.members) {
+    let del = false;
+    if (nm.names.length > 0) {
+      const idx = matchMemberName(o, nm, m.h.name);
+      if (idx >= 0) {
+        const isDirPrefix = m.h.name.length > nm.names[idx].length && m.h.name.charAt(nm.names[idx].length) === "/" && !o.noRecursion;
+        if (!isDirPrefix || nm.foundCounts[idx] === 0) nm.foundCounts[idx] += 1;
+        if (!o.hasOccurrence || nm.foundCounts[idx] === o.occurrence) del = true;
+      }
+    }
+    keep.push(!del);
+  }
+  const tmp = makeTempFile(o, "/tmp/spoke-tar-del-");
+  const outFd = fs.open(tmp, "w", 420);
+  const inFd = fs.open(path, "r");
+  let written = 0;
+  for (let i = 0; i < scan.members.length; i++) {
+    if (!keep[i]) continue;
+    const m = scan.members[i];
+    let off = m.start;
+    let left = m.end - m.start;
+    while (left > 0) {
+      const want = left < 65536 ? left : 65536;
+      fs.lseek(inFd, off, "set");
+      const chunk = fs.readBytes(inFd, want);
+      if (chunk.length === 0) break;
+      fs.write(outFd, chunk);
+      off += chunk.length;
+      left -= chunk.length;
+      written += chunk.length;
+    }
+  }
+  const z = zeroBlock();
+  fs.write(outFd, z);
+  fs.write(outFd, z);
+  written += 1024;
+  const rec = o.blockingFactor * 512;
+  const rem = written % rec;
+  if (rem !== 0) {
+    const padBytes: number[] = [];
+    for (let i = 0; i < rec - rem; i++) padBytes.push(0);
+    fs.write(outFd, padBytes);
+  }
+  fs.close(outFd);
+  fs.close(inFd);
+  const bytes = fs.readFileBytes(tmp);
+  const wfd = fs.open(path, "w", 420);
+  fs.write(wfd, bytes);
+  fs.close(wfd);
+  if (filterIn) fs.write(1, bytes);
+  if (nm.names.length > 0) namesNotFound(o, nm);
+}
+
+fn catenateArchive(o: Opts): void {
+  const scan = scanArchive(o, o.archive);
+  let fd = -1;
+  try {
+    fd = fs.open(o.archive, "r+");
+  } catch (e) {
+    fail(o.archive + ": Cannot open: " + errnoText(e));
+  }
+  fs.lseek(fd, scan.endPos, "set");
+  let written = 0;
+  for (let i = 0; i < o.names.length; i++) {
+    const src = joinDirPath(o.nameDirs[i], o.names[i]);
+    let sfd = -1;
+    try {
+      sfd = fs.open(src, "r");
+    } catch (e) {
+      errMsg(o, quoteName(o, src) + ": Cannot open: " + errnoText(e));
+      continue;
+    }
+    let pending: number[] = [];
+    while (true) {
+      const chunk = fs.readBytes(sfd, 65536);
+      if (chunk.length === 0) break;
+      for (const b of chunk) pending.push(b);
+      let off = 0;
+      while (pending.length - off >= 512) {
+        const blk: number[] = [];
+        for (let k = 0; k < 512; k++) blk.push(pending[off + k]);
+        fs.write(fd, blk);
+        written += 512;
+        off += 512;
+      }
+      pending = pending.slice(off);
+    }
+    fs.close(sfd);
+    if (pending.length > 0) {
+      while (pending.length < 512) pending.push(0);
+      fs.write(fd, pending);
+      written += 512;
+    }
+  }
+  const z = zeroBlock();
+  fs.write(fd, z);
+  fs.write(fd, z);
+  written += 1024;
+  const rec = o.blockingFactor * 512;
+  const total = scan.endPos + written;
+  const rem = total % rec;
+  let finalSize = total;
+  if (rem !== 0) {
+    const padBytes: number[] = [];
+    for (let i = 0; i < rec - rem; i++) padBytes.push(0);
+    fs.write(fd, padBytes);
+    finalSize = total + rec - rem;
+  }
+  fs.ftruncate(fd, finalSize);
+  fs.close(fd);
+}
+
+fn reportDiff(o: Opts, h: Header, msg: string): void {
+  if (msg !== "") stdlisWrite(o, quoteName(o, h.name) + ": " + msg + "\n");
+  if (o.exitStatus === 0) o.exitStatus = 1;
+}
+
+fn compareContents(o: Opts, r: ArchiveReader, h: Header, path: string): void {
+  let fd = -1;
+  try {
+    fd = fs.open(path, "r");
+  } catch (e) {
+    errMsg(o, quoteName(o, h.name) + ": Cannot open: " + errnoText(e));
+    reportDiff(o, h, "");
+    readerSkipData(r, h.size);
+    return;
+  }
+  let remaining = h.size;
+  let differs = false;
+  while (remaining > 0) {
+    const blk = readerReadBlock(r);
+    if (blk === null) {
+      r.shortData = true;
+      break;
+    }
+    const take = remaining < 512 ? remaining : 512;
+    if (!differs) {
+      const fileBytes = fs.readBytes(fd, take);
+      if (fileBytes.length !== take) {
+        differs = true;
+      } else {
+        for (let i = 0; i < take; i++) {
+          if (fileBytes[i] !== blk[i]) {
+            differs = true;
+            break;
+          }
+        }
+      }
+    }
+    remaining -= take;
+  }
+  fs.close(fd);
+  if (differs) reportDiff(o, h, "Contents differ");
+}
+
+fn compareMember(o: Opts, r: ArchiveReader, h: Header, dir: string): void {
+  const path = memberOutputPath(o, h, dir);
+  if (path === "") {
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (o.verbose > 0) printHeader(o, h, h.blockIndex, h.origName, h.hadTrailingSlash);
+  if (h.typeflag === "2") {
+    let target = "";
+    let got = false;
+    try {
+      target = fs.readlink(path);
+      got = true;
+    } catch (e) {
+      got = false;
+    }
+    if (!got) {
+      warnMsg(o, quoteName(o, h.name) + ": Warning: Cannot readlink: No such file or directory");
+      reportDiff(o, h, "");
+      readerSkipData(r, h.size);
+      return;
+    }
+    if (target !== h.linkname) reportDiff(o, h, "Symlink differs");
+    readerSkipData(r, h.size);
+    return;
+  }
+  let st: any = null;
+  try {
+    if (o.dereference) st = fs.stat(path);
+    else st = fs.lstat(path);
+  } catch (e) {
+    const msg = errnoText(e);
+    if (msg.indexOf("No such file") >= 0) warnMsg(o, quoteName(o, h.name) + ": Warning: Cannot stat: " + msg);
+    else errMsg(o, quoteName(o, h.name) + ": Cannot stat: " + msg);
+    reportDiff(o, h, "");
+    readerSkipData(r, h.size);
+    return;
+  }
+  const tf = h.typeflag;
+  if (tf === "5") {
+    if (!st.isDirectory) reportDiff(o, h, "File type differs");
+    else if ((h.mode & 4095) !== (st.mode & 4095)) reportDiff(o, h, "Mode differs");
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (tf === "0" || tf === "7") {
+    if (!st.isFile) {
+      reportDiff(o, h, "File type differs");
+      readerSkipData(r, h.size);
+      return;
+    }
+    if ((h.mode & 4095) !== (st.mode & 4095)) reportDiff(o, h, "Mode differs");
+    if (h.uid !== st.uid) reportDiff(o, h, "Uid differs");
+    if (h.gid !== st.gid) reportDiff(o, h, "Gid differs");
+    const fm = Math.floor(st.mtimeMs / 1000);
+    if (fm !== h.mtime) reportDiff(o, h, "Mod time differs");
+    if (st.size !== h.size) {
+      reportDiff(o, h, "Size differs");
+      readerSkipData(r, h.size);
+      return;
+    }
+    compareContents(o, r, h, path);
+    return;
+  }
+  if (tf === "2") {
+    let target = "";
+    try {
+      target = fs.readlink(path);
+    } catch (e) {
+      warnMsg(o, quoteName(o, h.name) + ": Warning: Cannot readlink: " + errnoText(e));
+      reportDiff(o, h, "");
+      readerSkipData(r, h.size);
+      return;
+    }
+    if (target !== h.linkname) reportDiff(o, h, "Symlink differs");
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (tf === "1") {
+    let target = h.linkname;
+    if (!o.absoluteNames) target = stripLeadingSlashes(target);
+    if (dir !== "") target = joinDirPath(dir, target);
+    let tst: any = null;
+    try {
+      tst = fs.stat(target);
+    } catch (e) {
+      warnMsg(o, quoteName(o, h.name) + ": Warning: Cannot stat: " + errnoText(e));
+      reportDiff(o, h, "");
+      readerSkipData(r, h.size);
+      return;
+    }
+    if (tst.dev !== st.dev || tst.ino !== st.ino) reportDiff(o, h, "Not linked to " + quoteName(o, h.linkname));
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (tf === "3" || tf === "4") {
+    const wantChr = tf === "3";
+    if (wantChr && !st.isCharacterDevice) reportDiff(o, h, "File type differs");
+    else if (!wantChr && !st.isBlockDevice) reportDiff(o, h, "File type differs");
+    else {
+      const maj = Math.floor(st.rdev / 256) % 4096;
+      const min = st.rdev % 256;
+      if (maj !== h.devmajor || min !== h.devminor) reportDiff(o, h, "Device number differs");
+      if ((h.mode & 4095) !== (st.mode & 4095)) reportDiff(o, h, "Mode differs");
+    }
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (tf === "6") {
+    if (!st.isFIFO) reportDiff(o, h, "File type differs");
+    else if ((h.mode & 4095) !== (st.mode & 4095)) reportDiff(o, h, "Mode differs");
+    readerSkipData(r, h.size);
+    return;
+  }
+  readerSkipData(r, h.size);
+}
+
+fn compareArchive(o: Opts): void {
+  const r = openReader(o);
+  r.prevStatus = "unread";
+  const nm = newNameMatch(o);
+  let started = !o.hasStartingFile;
+  const startMs = Date.now();
+  while (true) {
+    const h = readNextHeader(r, o);
+    if (h === null) break;
+    if (h.typeflag === "V") {
+      readerSkipData(r, h.size);
+      continue;
+    }
+    if (!started) {
+      if (!memberMatches(o, h.name, o.startingFile)) {
+        readerSkipData(r, h.size);
+        continue;
+      }
+      started = true;
+    }
+    let dir = o.extractDir;
+    if (nm.names.length > 0) {
+      const idx = matchMemberName(o, nm, h.name);
+      if (idx < 0) {
+        readerSkipData(r, h.size);
+        continue;
+      }
+      const isDirPrefix = h.name.length > nm.names[idx].length && h.name.charAt(nm.names[idx].length) === "/" && !o.noRecursion;
+      if (!isDirPrefix || nm.foundCounts[idx] === 0) nm.foundCounts[idx] += 1;
+      if (o.hasOccurrence && nm.foundCounts[idx] !== o.occurrence) {
+        readerSkipData(r, h.size);
+        continue;
+      }
+      dir = nm.dirs[idx];
+    }
+    compareMember(o, r, h, dir);
+    if (allNamesFound(o, nm, h)) break;
+  }
+  closeReader(r);
+  if (nm.names.length > 0) namesNotFound(o, nm);
+  if (o.totals) printTotals(o, false, r.bytesRead, Date.now() - startMs);
+}
+
+fn testLabel(o: Opts): void {
+  const r = openReader(o);
+  r.prevStatus = "unread";
+  const h = readNextHeader(r, o);
+  let label = r.label;
+  let hasLabel = r.labelSeen;
+  if (h !== null && h.typeflag === "V") {
+    label = h.name;
+    hasLabel = true;
+  }
+  closeReader(r);
+  const nm = newNameMatch(o);
+  if (hasLabel) {
+    if (o.verbose > 0) {
+      const vh = new Header();
+      vh.typeflag = "V";
+      vh.name = label;
+      vh.origName = label;
+      vh.mode = 0;
+      vh.mtime = 0;
+      printHeader(o, vh, 0, label, false);
+    }
+    if (nm.names.length > 0) {
+      const idx = matchMemberName(o, nm, label);
+      if (idx >= 0) nm.foundCounts[idx] += 1;
+    }
+  }
+  if (nm.names.length > 0) {
+    let any = false;
+    for (const c of nm.foundCounts) if (c > 0) any = true;
+    if (!any) {
+      if (o.verbose > 0) errMsg(o, "Archive label mismatch");
+      if (o.exitStatus === 0) o.exitStatus = 1;
+    }
+  }
+}
+
+fn tarUsageText(): string {
+  return "Usage: tar [OPTION...] [FILE]...\n";
+}
+
+fn tarHelpText(): string {
+  let s = "Usage: tar [OPTION...] [FILE]...\n";
+  s += "GNU tar compatible archiver: store or extract files in an archive.\n\n";
+  s += "Main operation mode:\n";
+  s += "  -A, --catenate, --concatenate   append tar files to an archive\n";
+  s += "  -c, --create               create a new archive\n";
+  s += "  -d, --diff, --compare      find differences between archive and file system\n";
+  s += "      --delete               delete from the archive\n";
+  s += "  -r, --append               append files to the end of an archive\n";
+  s += "  -t, --list                 list the contents of an archive\n";
+  s += "      --test-label           test the archive volume label and exit\n";
+  s += "  -u, --update               only append files newer than copy in archive\n";
+  s += "  -x, --extract, --get       extract files from an archive\n\n";
+  s += "Device selection and switching:\n";
+  s += "  -f, --file=ARCHIVE         use archive file or device ARCHIVE\n";
+  s += "  -C, --directory=DIR        change to directory DIR\n";
+  s += "  -T, --files-from=FILE      get names to extract or create from FILE\n";
+  s += "  -X, --exclude-from=FILE    exclude patterns listed in FILE\n\n";
+  s += "Archive format selection:\n";
+  s += "  -H, --format=FORMAT        create archive of the given format\n";
+  s += "  -V, --label=TEXT           create archive with volume name TEXT\n";
+  s += "      --pax-option=keyword[[:]=value][,keyword[[:]=value]]...\n";
+  s += "                             control pax keywords\n\n";
+  s += "Compression options:\n";
+  s += "  -a, --auto-compress        use archive suffix to determine the compression program\n";
+  s += "  -I, --use-compress-program=PROG   filter through PROG (must accept -d)\n";
+  s += "  -j, --bzip2                filter the archive through bzip2\n";
+  s += "  -J, --xz                   filter the archive through xz\n";
+  s += "  -z, --gzip, --gunzip, --ungzip   filter the archive through gzip\n";
+  s += "  -Z, --compress, --uncompress   filter the archive through compress\n\n";
+  s += "Local file name selection:\n";
+  s += "      --exclude=PATTERN      exclude files, given as a PATTERN\n";
+  s += "      --exclude-backups      exclude backup and lock files\n";
+  s += "      --exclude-vcs          exclude version control system directories\n";
+  s += "      --null                 -T reads null-terminated names; disables -C\n";
+  s += "      --no-recursion         avoid descending automatically in directories\n";
+  s += "  -h, --dereference          follow symlinks; archive and dump the files they point to\n";
+  s += "  -P, --absolute-names       don't strip leading '/'s from file names\n";
+  s += "      --wildcards            use wildcards (default for exclusion)\n";
+  s += "      --no-wildcards         verbatim string matching\n";
+  s += "      --anchored             patterns match file name start\n";
+  s += "      --no-anchored          patterns match after any '/' (default for exclusion)\n";
+  s += "      --ignore-case          ignore case\n\n";
+  s += "File name transformations:\n";
+  s += "      --strip-components=NUMBER   strip NUMBER leading components from file names on extraction\n";
+  s += "      --transform=EXPRESSION, --xform=EXPRESSION\n";
+  s += "                             use sed replace EXPRESSION to transform file names\n";
+  s += "      --show-transformed-names   show file names after transformation\n\n";
+  s += "Overwrite control:\n";
+  s += "  -k, --keep-old-files       don't replace existing files when extracting\n";
+  s += "      --keep-newer-files     don't replace existing files that are newer than their archive copies\n";
+  s += "      --overwrite            overwrite existing files when extracting\n";
+  s += "      --skip-old-files       don't replace existing files when extracting, silently skip over them\n";
+  s += "  -U, --unlink-first         remove each file prior to extracting over it\n";
+  s += "  -O, --to-stdout            extract files to standard output\n";
+  s += "  -m, --touch                don't extract file modified time\n";
+  s += "  -p, --preserve-permissions, --same-permissions   extract information about file permissions\n";
+  s += "      --no-same-owner        extract files as yourself (default for ordinary users)\n";
+  s += "      --numeric-owner        always use numbers for user/group names\n\n";
+  s += "Handling of file attributes:\n";
+  s += "      --mode=CHANGES         force (symbolic) mode CHANGES for added files\n";
+  s += "      --mtime=DATE-OR-FILE   set mtime for added files from DATE-OR-FILE\n";
+  s += "      --clamp-mtime          only set time when the file is more recent than what was given with --mtime\n";
+  s += "      --owner=NAME:ID        force NAME and numeric ID as owner for added files\n";
+  s += "      --group=NAME:ID        force NAME and numeric ID as group for added files\n";
+  s += "      --sort=ORDER           directory sorting order: none (default), name or inode\n\n";
+  s += "Informative output:\n";
+  s += "  -v, --verbose              verbosely list files processed\n";
+  s += "      --checkpoint[=NUMBER]  display progress messages every NUMBERth record (default 10)\n";
+  s += "      --full-time            print file time to its full resolution\n";
+  s += "      --index-file=FILE      send verbose output to FILE\n";
+  s += "  -R, --block-number         show block number within archive with each message\n";
+  s += "      --totals               print total bytes after processing the archive\n";
+  s += "      --utc                  print file modification times in UTC\n";
+  s += "      --quoting-style=STYLE  set name quoting style\n";
+  s += "      --help                 give this help list\n";
+  s += "      --usage                give a short usage message\n";
+  s += "      --version              print program version\n";
+  return s;
+}
+
+fn tarShowDefaults(): string {
+  return "--format=gnu -f- -b20 --quoting-style=escape\n";
+}
+
+fn tarErrorResult(res: Result, prog: string, e: any, errParts: string[]): Result {
+  const msg = String(e.message);
+  const code = e.code;
+  const kind = e.kind;
+  let prefix = "";
+  for (const p of errParts) prefix += p;
+  if (code === 64) {
+    res.err = prefix + prog + ": " + msg + "\nTry '" + prog + " --help' or '" + prog + " --usage' for more information.\n";
+    res.code = 64;
+  } else if (code === 2 && kind === "usage") {
+    res.err = prefix + prog + ": " + msg + "\nTry '" + prog + " --help' or '" + prog + " --usage' for more information.\n";
+    res.code = 2;
+  } else if (code === 2 && kind === "plain") {
+    res.err = prefix + prog + ": " + msg + "\n";
+    res.code = 2;
+  } else {
+    res.err = prefix + prog + ": " + msg + "\n" + prog + ": Error is not recoverable: exiting now\n";
+    res.code = 2;
+  }
+  return res;
+}
+
+export fn runTar(argv: string[], read: () => string, prog: string): Result {
+  const res = new Result();
+  let o = new Opts();
+  o.prog = prog;
+  o.startTime = Math.floor(Date.now() / 1000);
+  let um = 0;
+  try {
+    um = os.umask(0);
+    os.umask(um);
+  } catch (e) {
+    um = 18;
+  }
+  o.umask = um;
+  try {
+    const p = parseArgs(argv);
+    o = p.opts;
+    o.prog = prog;
+    o.startTime = Math.floor(Date.now() / 1000);
+    o.umask = um;
+  } catch (e) {
+    return tarErrorResult(res, prog, e, []);
+  }
+  if (o.help) {
+    res.out = tarHelpText();
+    return res;
+  }
+  if (o.usage) {
+    res.out = tarUsageText();
+    return res;
+  }
+  if (o.version) {
+    res.out = prog + " (spoke) 0.1.0\n";
+    return res;
+  }
+  if (o.showDefaults) {
+    res.out = tarShowDefaults();
+    return res;
+  }
+  try {
+    finalizeOpts(o);
+    if (o.mode === "list") o.verbose += 1;
+    if (o.mode === "test-label" && o.names.length === 0) o.verbose += 1;
+    if (o.mode === "create") createArchive(o);
+    else if (o.mode === "list") listArchive(o);
+    else if (o.mode === "extract") extractArchive(o);
+    else if (o.mode === "diff") compareArchive(o);
+    else if (o.mode === "append") appendUpdateArchive(o, false);
+    else if (o.mode === "update") appendUpdateArchive(o, true);
+    else if (o.mode === "delete") deleteFromArchive(o);
+    else if (o.mode === "catenate") catenateArchive(o);
+    else if (o.mode === "test-label") testLabel(o);
+  } catch (e) {
+    cleanupTemps(o);
+    return tarErrorResult(res, prog, e, o.errParts);
+  }
+  if (o.indexFile !== "") {
+    try {
+      fs.writeFile(o.indexFile, o.indexBuf);
+    } catch (e) {
+      errMsg(o, o.indexFile + ": Cannot open: " + errnoText(e));
+    }
+  }
+  res.out = o.outParts.join("");
+  res.err = o.errParts.join("");
+  if (o.exitStatus === 2) {
+    res.err += prog + ": Exiting with failure status due to previous errors\n";
+  }
+  res.code = o.exitStatus;
+  cleanupTemps(o);
+  return res;
+}

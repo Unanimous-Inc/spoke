@@ -122,5 +122,18 @@ run_case "diff -q 2 lines"     "big"  diff -q "$big" "$diff_copy"
 run_case "diff -r tree"        "tree" diff -r "$tree" "$tree"
 rm -f "$diff_copy"
 
+# tar needs an archive of the corpus tree and a scratch directory to unpack into.
+tar_dir=$(mktemp -d)
+tar_arc="$tar_dir/corpus.tar"
+tar_parent=$(dirname "$tree")
+tar_base=$(basename "$tree")
+run_case "tar create tree"     "tree" tar -cf "$tar_arc" -C "$tar_parent" "$tar_base"
+run_case "tar list tree"       "tree" tar -tf "$tar_arc"
+run_case "tar list -tv tree"   "tree" tar -tvf "$tar_arc"
+mkdir -p "$tar_dir/ex"
+run_case "tar extract tree"    "tree" tar -xf "$tar_arc" -C "$tar_dir/ex"
+run_case "tar diff tree"       "tree" tar -df "$tar_arc" -C "$tar_parent"
+rm -rf "$tar_dir"
+
 echo
 echo "load after: $(awk '{print $1}' /proc/loadavg)"

@@ -1,0 +1,845 @@
+// The differential suite for tar: every case runs real GNU tar 1.35 and
+// spoke's tar on the same fixture tree and requires identical stdout, stderr,
+// exit status, archive bytes (for create/append/update/delete/catenate) and
+// resulting directory trees (for extract). Cases marked knownDiff document
+// behaviour that intentionally differs and are reported without failing.
+//
+//   make && tandem run tests/compat-tar.tdm
+
+class Fixture {
+  path: string;
+  content: string;
+  kind: string;
+  mode: number = -1;
+  mtime: number = 1700000000;
+  archiveArgs: string[] = [];
+  constructor(path: string, content: string, kind: string) {
+    this.path = path;
+    this.content = content;
+    this.kind = kind;
+  }
+}
+
+class Case {
+  name: string;
+  args: string[];
+  stdinPath: string = "in";
+  fixtures: Fixture[] = [];
+  compare: string = "stdout";
+  archivePath: string = "a.tar";
+  decompProg: string = "";
+  exclude: string[] = [];
+  codeOnly: boolean = false;
+  known: boolean = false;
+  normTotals: boolean = false;
+  constructor(name: string, args: string[]) {
+    this.name = name;
+    this.args = args;
+  }
+  withFile(name: string, content: string): Case {
+    this.fixtures.push(new Fixture(name, content, "file"));
+    return this;
+  }
+  withDir(name: string): Case {
+    this.fixtures.push(new Fixture(name, "", "dir"));
+    return this;
+  }
+  withLink(name: string, target: string): Case {
+    this.fixtures.push(new Fixture(name, target, "link"));
+    return this;
+  }
+  withHardLink(name: string, target: string): Case {
+    this.fixtures.push(new Fixture(name, target, "hardlink"));
+    return this;
+  }
+  withFifo(name: string): Case {
+    this.fixtures.push(new Fixture(name, "", "fifo"));
+    return this;
+  }
+  withMode(name: string, mode: number): Case {
+    for (const f of this.fixtures) {
+      if (f.path === name) f.mode = mode;
+    }
+    return this;
+  }
+  withMtime(name: string, mtime: number): Case {
+    for (const f of this.fixtures) {
+      if (f.path === name) f.mtime = mtime;
+    }
+    return this;
+  }
+  withArchive(name: string, args: string[]): Case {
+    const f = new Fixture(name, "", "archive");
+    f.archiveArgs = args;
+    this.fixtures.push(f);
+    return this;
+  }
+  withTouch(name: string, mtime: number): Case {
+    const f = new Fixture(name, "", "touch");
+    f.mtime = mtime;
+    this.fixtures.push(f);
+    return this;
+  }
+  withWrite(name: string, content: string): Case {
+    const f = new Fixture(name, content, "write");
+    this.fixtures.push(f);
+    return this;
+  }
+  withChmod(name: string, mode: number): Case {
+    const f = new Fixture(name, "", "chmod");
+    f.mode = mode;
+    this.fixtures.push(f);
+    return this;
+  }
+  withRemove(name: string): Case {
+    this.fixtures.push(new Fixture(name, "", "remove"));
+    return this;
+  }
+  withPatch(name: string, offset: number, byte: number): Case {
+    const f = new Fixture(name, "", "patch");
+    f.mtime = offset;
+    f.archiveArgs = [String(byte)];
+    this.fixtures.push(f);
+    return this;
+  }
+  withStdin(name: string): Case {
+    this.stdinPath = name;
+    return this;
+  }
+  cmpArchive(path: string): Case {
+    this.compare = "archive";
+    this.archivePath = path;
+    return this;
+  }
+  cmpTree(): Case {
+    this.compare = "tree";
+    return this;
+  }
+  cmpList(path: string): Case {
+    this.compare = "list";
+    this.archivePath = path;
+    return this;
+  }
+  cmpDecomp(prog: string, path: string): Case {
+    this.compare = "decomp";
+    this.decompProg = prog;
+    this.archivePath = path;
+    return this;
+  }
+  skipTree(path: string): Case {
+    this.exclude.push(path);
+    return this;
+  }
+  onlyCode(): Case {
+    this.codeOnly = true;
+    return this;
+  }
+  knownDiff(): Case {
+    this.known = true;
+    return this;
+  }
+  totals(): Case {
+    this.normTotals = true;
+    return this;
+  }
+}
+
+fn cases(): Case[] {
+  const cs: Case[] = [];
+  const add = (name: string, args: string[]): Case => {
+    const c = new Case(name, args);
+    cs.push(c);
+    return c;
+  };
+  const LONG = "d/" + "x".repeat(120);
+  const SPLIT = "a".repeat(120) + "/" + "b".repeat(100);
+  const T = 1700000000;
+  const T2 = 1700000100;
+  const tree = (c: Case): Case => {
+    return c.withDir("d").withFile("d/f", "hello\n").withFile("d/g", "world\n").withDir("d/sub").withFile("d/sub/h", "deep\n").withLink("d/sym", "f");
+  };
+  const gnuArch = (c: Case, extra: string[]): Case => {
+    const args: string[] = ["-cf", "a.tar"];
+    for (const e of extra) args.push(e);
+    args.push("--sort=name", "d", "f1");
+    return c.withArchive("a.tar", args);
+  };
+
+  // ---- create: archive bytes ----
+  add("create single", ["-cf", "a.tar", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create two files", ["-cf", "a.tar", "f1", "f2"]).withFile("f1", "hello\n").withFile("f2", "world\n").cmpArchive("a.tar");
+  add("create empty file", ["-cf", "a.tar", "e1"]).withFile("e1", "").cmpArchive("a.tar");
+  add("create dir recursive", ["-cf", "a.tar", "--sort=name", "d"]).withDir("d").withFile("d/f", "hello\n").withFile("d/g", "world\n").withDir("d/sub").withFile("d/sub/h", "deep\n").cmpArchive("a.tar");
+  add("create dir verbose", ["-cvf", "a.tar", "--sort=name", "d"]).withDir("d").withFile("d/f", "hello\n").withDir("d/sub").withFile("d/sub/h", "deep\n").cmpArchive("a.tar");
+  add("create dir vv", ["-cvvf", "a.tar", "--sort=name", "d"]).withDir("d").withFile("d/f", "hello\n").cmpArchive("a.tar");
+  add("create symlink", ["-cf", "a.tar", "l1"]).withFile("f1", "hello\n").withLink("l1", "f1").cmpArchive("a.tar");
+  add("create hard links", ["-cf", "a.tar", "f1", "f2"]).withFile("f1", "hello\n").withHardLink("f2", "f1").cmpArchive("a.tar");
+  add("create fifo", ["-cf", "a.tar", "p1"]).withFifo("p1").cmpArchive("a.tar");
+  add("create format v7", ["-cf", "a.tar", "-H", "v7", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create format ustar", ["-cf", "a.tar", "-H", "ustar", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create format oldgnu", ["-cf", "a.tar", "-H", "oldgnu", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create format posix", ["-cf", "a.tar", "-H", "posix", "--pax-option=delete=atime,delete=ctime", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create format posix default", ["-cf", "a.tar", "-H", "posix", "f1"]).withFile("f1", "hello\n").cmpList("a.tar");
+  add("create posix dir", ["-cf", "a.tar", "-H", "posix", "--pax-option=delete=atime,delete=ctime", "--sort=name", "d"]).withDir("d").withFile("d/f", "hello\n").withLink("d/sym", "f").cmpArchive("a.tar");
+  add("create long name gnu", ["-cf", "a.tar", LONG]).withDir("d").withFile(LONG, "long\n").cmpArchive("a.tar");
+  add("create long name ustar split", ["-cf", "a.tar", "-H", "ustar", SPLIT]).withDir("a".repeat(120)).withFile(SPLIT, "split\n").cmpArchive("a.tar");
+  add("create long name ustar unsplit", ["-cf", "a.tar", "-H", "ustar", LONG]).withDir("d").withFile(LONG, "long\n").cmpArchive("a.tar");
+  add("create long name posix", ["-cf", "a.tar", "-H", "posix", "--pax-option=delete=atime,delete=ctime", LONG]).withDir("d").withFile(LONG, "long\n").cmpArchive("a.tar");
+  add("create long name v7", ["-cf", "a.tar", "-H", "v7", LONG]).withDir("d").withFile(LONG, "long\n").cmpArchive("a.tar");
+  add("create owner root", ["-cf", "a.tar", "--owner=root", "--group=root", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create owner id", ["-cf", "a.tar", "--owner=1234:5678", "--group=42", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create owner name id", ["-cf", "a.tar", "--owner=nosuchuser", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create owner bad id", ["-cf", "a.tar", "--owner=1:2:3", "f1"]).withFile("f1", "hello\n");
+  add("create mode octal", ["-cf", "a.tar", "--mode=0600", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create mode symbolic", ["-cf", "a.tar", "--mode=u+x,go-r", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create mode bogus", ["-cf", "a.tar", "--mode=bogus", "f1"]).withFile("f1", "hello\n");
+  add("create mtime epoch", ["-cf", "a.tar", "--mtime=@1600000000", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create mtime iso", ["-cf", "a.tar", "--mtime=2020-01-02 03:04:05", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create mtime bogus", ["-cf", "a.tar", "--mtime=bogus", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create clamp mtime", ["-cf", "a.tar", "--mtime=@1600000000", "--clamp-mtime", "f1", "f2"]).withFile("f1", "hello\n").withFile("f2", "world\n").withMtime("f2", 1600000500).cmpArchive("a.tar");
+  add("create numeric owner", ["-cf", "a.tar", "--numeric-owner", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create -C", ["-cf", "a.tar", "-C", "d", "f", "-C", "sub", "h"]).withDir("d").withFile("d/f", "hello\n").withDir("d/sub").withFile("d/sub/h", "deep\n").cmpArchive("a.tar");
+  add("create -T list", ["-cf", "a.tar", "-T", "list.txt"]).withFile("f1", "hello\n").withFile("f2", "world\n").withFile("list.txt", "f1\nf2\n").cmpArchive("a.tar");
+  add("create -T null", ["-cf", "a.tar", "--null", "-T", "list.txt"]).withFile("f1", "hello\n").withFile("f2", "world\n").withFile("list.txt", "f1\u0000f2\u0000").cmpArchive("a.tar");
+  add("create exclude", ["-cf", "a.tar", "--sort=name", "--exclude=*.o", "d"]).withDir("d").withFile("d/a.o", "obj\n").withFile("d/a.c", "src\n").cmpArchive("a.tar");
+  add("create exclude anchored", ["-cf", "a.tar", "--sort=name", "--anchored", "--exclude=d/a.c", "d"]).withDir("d").withFile("d/a.c", "src\n").withDir("d/sub").withFile("d/sub/a.c", "src2\n").cmpArchive("a.tar");
+  add("create exclude no-anchored", ["-cf", "a.tar", "--sort=name", "--no-anchored", "--exclude=a.c", "d"]).withDir("d").withFile("d/a.c", "src\n").withDir("d/sub").withFile("d/sub/a.c", "src2\n").cmpArchive("a.tar");
+  add("create exclude ignore-case", ["-cf", "a.tar", "--sort=name", "--ignore-case", "--exclude=*.C", "d"]).withDir("d").withFile("d/a.c", "src\n").withFile("d/b.C", "src2\n").cmpArchive("a.tar");
+  add("create exclude backups", ["-cf", "a.tar", "--sort=name", "--exclude-backups", "d"]).withDir("d").withFile("d/f~", "bak\n").withFile("d/#f#", "bak\n").withFile("d/f", "ok\n").cmpArchive("a.tar");
+  add("create exclude vcs", ["-cf", "a.tar", "--sort=name", "--exclude-vcs", "d"]).withDir("d").withDir("d/.git").withFile("d/.git/config", "x\n").withFile("d/f", "ok\n").cmpArchive("a.tar");
+  add("create exclude from file", ["-cf", "a.tar", "--sort=name", "-X", "ex.txt", "d"]).withDir("d").withFile("d/a.o", "obj\n").withFile("d/a.c", "src\n").withFile("ex.txt", "*.o\n").cmpArchive("a.tar");
+  add("create transform", ["-cf", "a.tar", "--transform=s|^|pre/|", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create transform verbose", ["-cvf", "a.tar", "--transform=s|^|pre/|", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create transform show", ["-cvf", "a.tar", "--show-transformed-names", "--transform=s|^|pre/|", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create transform bad", ["-cf", "a.tar", "--transform=bogus", "f1"]).withFile("f1", "hello\n");
+  add("create dereference", ["-cf", "a.tar", "-h", "l1"]).withFile("f1", "hello\n").withLink("l1", "f1").cmpArchive("a.tar");
+  add("create no-recursion", ["-cf", "a.tar", "--no-recursion", "d"]).withDir("d").withFile("d/f", "hello\n").cmpArchive("a.tar");
+  add("create remove-files", ["-cf", "a.tar", "--remove-files", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar").cmpTree();
+  add("create label", ["-cf", "a.tar", "-V", "MYLABEL", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create label posix", ["-cf", "a.tar", "-H", "posix", "--pax-option=delete=atime,delete=ctime", "-V", "MYLABEL", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create blocking factor 1", ["-cf", "a.tar", "-b", "1", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create record size", ["-cf", "a.tar", "--record-size=1024", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create gzip", ["-czf", "a.tgz", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tgz");
+  add("create bzip2", ["-cjf", "a.tbz2", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tbz2");
+  add("create xz", ["-cJf", "a.txz", "f1"]).withFile("f1", "hello\n").cmpArchive("a.txz");
+  add("create auto compress", ["-caf", "a.tgz", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tgz");
+  add("create to stdout", ["-cf", "-", "f1"]).withFile("f1", "hello\n");
+  add("create to stdout verbose", ["-cvf", "-", "f1"]).withFile("f1", "hello\n");
+  add("create gzip to stdout", ["-czf", "-", "f1"]).withFile("f1", "hello\n");
+  add("create absolute", ["-cf", "a.tar", "/tmp/nosuch-abs-file"]).withFile("f1", "hello\n");
+  add("create missing file", ["-cf", "a.tar", "nosuch"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create missing ignore", ["-cf", "a.tar", "--ignore-failed-read", "nosuch", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create totals", ["-cf", "a.tar", "--totals", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar").totals();
+  add("create checkpoint", ["-cf", "a.tar", "--checkpoint=1", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create empty archive error", ["-cf", "a.tar"]);
+  add("create two modes error", ["-c", "-x", "-f", "a.tar"]);
+  add("create no mode error", ["-f", "a.tar"]);
+  add("create invalid format", ["-cf", "a.tar", "-H", "bogus", "f1"]).withFile("f1", "hello\n");
+  add("create unknown option", ["--bogus", "-cf", "a.tar", "f1"]).withFile("f1", "hello\n");
+  add("create missing arg", ["-cf"]);
+  add("create sort bogus", ["--sort=bogus", "-cf", "a.tar", "f1"]).withFile("f1", "hello\n");
+  add("create occurrence error", ["--occurrence", "-cf", "a.tar", "f1"]).withFile("f1", "hello\n");
+  add("create pax option non posix", ["-cf", "a.tar", "-H", "gnu", "--pax-option=delete=atime", "f1"]).withFile("f1", "hello\n");
+  add("create pax option implies posix", ["-cf", "a.tar", "--pax-option=delete=atime,delete=ctime", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("create help code", ["--help"]).onlyCode();
+  add("create usage code", ["--usage"]).onlyCode();
+  add("create version code", ["--version"]).onlyCode();
+  add("create show-defaults code", ["--show-defaults"]).onlyCode();
+
+  // ---- list ----
+  add("list plain", ["-tf", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]);
+  add("list verbose", ["-tvf", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]);
+  add("list verbose full-time", ["-tvf", "a.tar", "--full-time"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]);
+  add("list verbose utc", ["-tvf", "a.tar", "--utc"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]);
+  add("list verbose numeric", ["-tvf", "a.tar", "--numeric-owner"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]);
+  add("list dir tree", ["-tvf", "a.tar"]).withDir("d").withFile("d/f", "hello\n").withDir("d/sub").withFile("d/sub/h", "deep\n").withLink("d/sym", "f").withArchive("a.tar", ["-cf", "a.tar", "--sort=name", "d"]);
+  add("list hard link", ["-tvf", "a.tar"]).withFile("f1", "hello\n").withHardLink("f2", "f1").withArchive("a.tar", ["-cf", "a.tar", "f1", "f2"]);
+  add("list fifo", ["-tvf", "a.tar"]).withFifo("p1").withArchive("a.tar", ["-cf", "a.tar", "p1"]);
+  add("list v7", ["-tvf", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "-H", "v7", "f1"]);
+  add("list ustar", ["-tvf", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "-H", "ustar", "f1"]);
+  add("list oldgnu", ["-tvf", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "-H", "oldgnu", "f1"]);
+  add("list posix", ["-tvf", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "-H", "posix", "f1"]);
+  add("list posix full-time", ["-tvf", "a.tar", "--full-time"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "-H", "posix", "f1"]);
+  add("list long name gnu", ["-tvf", "a.tar"]).withDir("d").withFile(LONG, "long\n").withArchive("a.tar", ["-cf", "a.tar", LONG]);
+  add("list long name posix", ["-tvf", "a.tar"]).withDir("d").withFile(LONG, "long\n").withArchive("a.tar", ["-cf", "a.tar", "-H", "posix", LONG]);
+  add("list long name ustar", ["-tvf", "a.tar"]).withDir("a".repeat(120)).withFile(SPLIT, "split\n").withArchive("a.tar", ["-cf", "a.tar", "-H", "ustar", SPLIT]);
+  add("list member match", ["-tf", "a.tar", "f1"]).withFile("f1", "hello\n").withFile("f2", "world\n").withArchive("a.tar", ["-cf", "a.tar", "f1", "f2"]);
+  add("list member dir prefix", ["-tf", "a.tar", "d"]).withDir("d").withFile("d/f", "hello\n").withDir("d/sub").withFile("d/sub/h", "deep\n").withArchive("a.tar", ["-cf", "a.tar", "--sort=name", "d"]);
+  add("list member missing", ["-tf", "a.tar", "nope"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]);
+  add("list wildcards", ["-tf", "a.tar", "--wildcards", "*.c"]).withFile("a.c", "1\n").withFile("b.c", "2\n").withFile("c.h", "3\n").withArchive("a.tar", ["-cf", "a.tar", "a.c", "b.c", "c.h"]);
+  add("list wildcards no flag", ["-tf", "a.tar", "*.c"]).withFile("a.c", "1\n").withFile("b.c", "2\n").withArchive("a.tar", ["-cf", "a.tar", "a.c", "b.c"]);
+  add("list no-wildcards", ["-tf", "a.tar", "--no-wildcards", "*.c"]).withFile("a.c", "1\n").withArchive("a.tar", ["-cf", "a.tar", "a.c"]);
+  add("list anchored", ["-tf", "a.tar", "--wildcards", "--anchored", "*.c"]).withDir("d").withFile("d/a.c", "1\n").withFile("a.c", "2\n").withArchive("a.tar", ["-cf", "a.tar", "--sort=name", "a.c", "d"]);
+  add("list no-anchored", ["-tf", "a.tar", "--wildcards", "--no-anchored", "*.c"]).withDir("d").withFile("d/a.c", "1\n").withFile("a.c", "2\n").withArchive("a.tar", ["-cf", "a.tar", "--sort=name", "a.c", "d"]);
+  add("list ignore-case", ["-tf", "a.tar", "--wildcards", "--ignore-case", "*.C"]).withFile("a.c", "1\n").withFile("b.h", "2\n").withArchive("a.tar", ["-cf", "a.tar", "a.c", "b.h"]);
+  add("list occurrence", ["-tf", "a.tar", "--occurrence=2", "f1"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1", "f1"]);
+  add("list occurrence missing", ["-tf", "a.tar", "--occurrence=3", "f1"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1", "f1"]);
+  add("list block numbers", ["-tf", "a.tar", "-R"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]);
+  add("list block numbers verbose", ["-tvf", "a.tar", "-R"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]);
+  add("list starting file", ["-tf", "a.tar", "--starting-file=f2"]).withFile("f1", "hello\n").withFile("f2", "world\n").withFile("f3", "three\n").withArchive("a.tar", ["-cf", "a.tar", "f1", "f2", "f3"]);
+  add("list gzip auto", ["-tf", "a.tgz"]).withFile("f1", "hello\n").withArchive("a.tgz", ["-czf", "a.tgz", "f1"]);
+  add("list gzip flag", ["-tzf", "a.tgz"]).withFile("f1", "hello\n").withArchive("a.tgz", ["-czf", "a.tgz", "f1"]);
+  add("list bzip2 auto", ["-tf", "a.tbz2"]).withFile("f1", "hello\n").withArchive("a.tbz2", ["-cjf", "a.tbz2", "f1"]);
+  add("list xz auto", ["-tf", "a.txz"]).withFile("f1", "hello\n").withArchive("a.txz", ["-cJf", "a.txz", "f1"]);
+  add("list stdin", ["-tf", "-"]).withFile("f1", "hello\n").withArchive("in", ["-cf", "in", "f1"]).withStdin("in");
+  add("list stdin compressed error", ["-tf", "-"]).withFile("f1", "hello\n").withArchive("in", ["-czf", "in", "f1"]).withStdin("in");
+  add("list stdin gzip flag", ["-tzf", "-"]).withFile("f1", "hello\n").withArchive("in", ["-czf", "in", "f1"]).withStdin("in");
+  add("list empty file", ["-tf", "a.tar"]).withFile("a.tar", "");
+  add("list garbage file", ["-tf", "a.tar"]).withFile("a.tar", "hello\n");
+  add("list garbage stdin", ["-tf", "-"]).withFile("in", "hello\n").withStdin("in");
+  add("list corrupt checksum", ["-tf", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).withPatch("a.tar", 150, 88);
+  add("list missing archive", ["-tf", "nosuch.tar"]);
+  add("list dir archive", ["-tf", "d"]).withDir("d");
+  add("list label match", ["-tf", "a.tar", "--label=MYLABEL"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "-V", "MYLABEL", "f1"]);
+  add("list label mismatch", ["-tf", "a.tar", "--label=OTHER"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "-V", "MYLABEL", "f1"]);
+  add("list label unlabeled", ["-tf", "a.tar", "--label=OTHER"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]);
+  add("list index file", ["-tvf", "a.tar", "--index-file=idx.txt"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree();
+  add("list quoting literal", ["-tvf", "a.tar", "--quoting-style=literal"]).withFile("a b", "hello\n").withFile("a\\b", "world\n").withArchive("a.tar", ["-cf", "a.tar", "a b", "a\\b"]);
+  add("list quoting escape", ["-tvf", "a.tar", "--quoting-style=escape"]).withFile("a b", "hello\n").withFile("a\\b", "world\n").withArchive("a.tar", ["-cf", "a.tar", "a b", "a\\b"]);
+  add("list totals", ["-tf", "a.tar", "--totals"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).totals();
+  add("list lone zero block", ["-tf", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).withWrite("a.tar", "");
+  add("list show omitted dirs", ["-tvf", "a.tar", "--show-omitted-dirs", "f1"]).withDir("d").withFile("d/f", "hello\n").withFile("f1", "x\n").withArchive("a.tar", ["-cf", "a.tar", "--sort=name", "d", "f1"]);
+
+  // ---- extract: tree compare ----
+  add("extract single", ["-xf", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract tree", ["-xf", "a.tar"]).withDir("d").withFile("d/f", "hello\n").withDir("d/sub").withFile("d/sub/h", "deep\n").withLink("d/sym", "f").withArchive("a.tar", ["-cf", "a.tar", "--sort=name", "d"]).cmpTree().skipTree("a.tar");
+  add("extract tree verbose", ["-xvf", "a.tar"]).withDir("d").withFile("d/f", "hello\n").withDir("d/sub").withFile("d/sub/h", "deep\n").withArchive("a.tar", ["-cf", "a.tar", "--sort=name", "d"]).cmpTree().skipTree("a.tar");
+  add("extract hard links", ["-xf", "a.tar"]).withFile("f1", "hello\n").withHardLink("f2", "f1").withArchive("a.tar", ["-cf", "a.tar", "f1", "f2"]).cmpTree().skipTree("a.tar");
+  add("extract fifo", ["-xf", "a.tar"]).withFifo("p1").withArchive("a.tar", ["-cf", "a.tar", "p1"]).cmpTree().skipTree("a.tar");
+  add("extract modes", ["-xf", "a.tar"]).withFile("f1", "hello\n").withMode("f1", 384).withFile("f2", "world\n").withMode("f2", 493).withArchive("a.tar", ["-cf", "a.tar", "f1", "f2"]).cmpTree().skipTree("a.tar");
+  add("extract preserve perms", ["-xpf", "a.tar"]).withFile("f1", "hello\n").withMode("f1", 384).withFile("f2", "world\n").withMode("f2", 493).withArchive("a.tar", ["-cf", "a.tar", "f1", "f2"]).cmpTree().skipTree("a.tar");
+  add("extract no-same-permissions", ["-xf", "a.tar", "--no-same-permissions"]).withFile("f1", "hello\n").withMode("f1", 493).withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract touch", ["-xf", "a.tar", "-m"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract to -C", ["-xf", "a.tar", "-C", "ex"]).withFile("f1", "hello\n").withDir("ex").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract -C after name", ["-xf", "a.tar", "f1", "-C", "ex"]).withFile("f1", "hello\n").withDir("ex").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract -C before name", ["-xf", "a.tar", "-C", "ex", "f1"]).withFile("f1", "hello\n").withDir("ex").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract -C nested", ["-xf", "a.tar", "-C", "ex2", "-C", "a"]).withFile("f1", "hello\n").withDir("ex2").withDir("ex2/a").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract strip components", ["-xf", "a.tar", "--strip-components=1"]).withDir("d").withFile("d/f", "hello\n").withDir("d/sub").withFile("d/sub/h", "deep\n").withArchive("a.tar", ["-cf", "a.tar", "--sort=name", "d"]).cmpTree().skipTree("a.tar");
+  add("extract strip all", ["-xf", "a.tar", "--strip-components=5"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract one-top-level", ["-xf", "a.tar", "--one-top-level=top"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract one-top-level auto", ["-xf", "a.tar", "--one-top-level"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract transform", ["-xf", "a.tar", "--transform=s|^|pre/|"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract to stdout", ["-xOf", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]);
+  add("extract to stdout verbose", ["-xOvf", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]);
+  add("extract to stdout dir", ["-xOf", "a.tar"]).withDir("d").withFile("d/f", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "--sort=name", "d"]);
+  add("extract keep old files", ["-xf", "a.tar", "-k"]).withFile("f1", "new\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract skip old files", ["-xf", "a.tar", "--skip-old-files"]).withFile("f1", "new\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract keep newer files", ["-xf", "a.tar", "--keep-newer-files"]).withFile("f1", "new\n").withMtime("f1", T2).withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract keep newer files older", ["-xf", "a.tar", "--keep-newer-files"]).withFile("f1", "new\n").withMtime("f1", 1600000000).withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract overwrite", ["-xf", "a.tar", "--overwrite"]).withFile("f1", "new\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract unlink first", ["-xf", "a.tar", "-U"]).withFile("f1", "new\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract no-overwrite-dir", ["-xf", "a.tar", "--no-overwrite-dir"]).withDir("d").withMode("d", 448).withFile("d/f", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "--sort=name", "d"]).cmpTree().skipTree("a.tar");
+  add("extract member subset", ["-xf", "a.tar", "f2"]).withFile("f1", "hello\n").withFile("f2", "world\n").withArchive("a.tar", ["-cf", "a.tar", "f1", "f2"]).cmpTree().skipTree("a.tar");
+  add("extract member missing", ["-xf", "a.tar", "nope"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract occurrence", ["-xf", "a.tar", "--occurrence=2", "f1"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract gzip", ["-xzf", "a.tgz"]).withFile("f1", "hello\n").withArchive("a.tgz", ["-czf", "a.tgz", "f1"]).cmpTree().skipTree("a.tgz");
+  add("extract gzip auto", ["-xf", "a.tgz"]).withFile("f1", "hello\n").withArchive("a.tgz", ["-czf", "a.tgz", "f1"]).cmpTree().skipTree("a.tgz");
+  add("extract bzip2", ["-xf", "a.tbz2"]).withFile("f1", "hello\n").withArchive("a.tbz2", ["-cjf", "a.tbz2", "f1"]).cmpTree().skipTree("a.tbz2");
+  add("extract xz", ["-xf", "a.txz"]).withFile("f1", "hello\n").withArchive("a.txz", ["-cJf", "a.txz", "f1"]).cmpTree().skipTree("a.txz");
+  add("extract stdin", ["-xf", "-"]).withFile("f1", "hello\n").withArchive("in", ["-cf", "in", "f1"]).withStdin("in").cmpTree().skipTree("in");
+  add("extract v7", ["-xf", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "-H", "v7", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract ustar", ["-xf", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "-H", "ustar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract posix", ["-xf", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "-H", "posix", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract oldgnu", ["-xf", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "-H", "oldgnu", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract long name gnu", ["-xf", "a.tar"]).withDir("d").withFile(LONG, "long\n").withArchive("a.tar", ["-cf", "a.tar", LONG]).cmpTree().skipTree("a.tar");
+  add("extract long name posix", ["-xf", "a.tar"]).withDir("d").withFile(LONG, "long\n").withArchive("a.tar", ["-cf", "a.tar", "-H", "posix", LONG]).cmpTree().skipTree("a.tar");
+  add("extract long name ustar", ["-xf", "a.tar"]).withDir("a".repeat(120)).withFile(SPLIT, "split\n").withArchive("a.tar", ["-cf", "a.tar", "-H", "ustar", SPLIT]).cmpTree().skipTree("a.tar");
+  add("extract read-only dir", ["-xf", "a.tar"]).withDir("d").withFile("d/f", "hello\n").withMode("d", 365).withArchive("a.tar", ["-cf", "a.tar", "--sort=name", "d"]).cmpTree().skipTree("a.tar").knownDiff();
+  add("extract delay dir restore", ["-xf", "a.tar", "--delay-directory-restore"]).withDir("d").withFile("d/f", "hello\n").withMode("d", 365).withArchive("a.tar", ["-cf", "a.tar", "--sort=name", "d"]).cmpTree().skipTree("a.tar").knownDiff();
+  add("extract into existing dir", ["-xf", "a.tar"]).withDir("d").withFile("d/f", "hello\n").withMode("d", 493).withArchive("a.tar", ["-cf", "a.tar", "--sort=name", "d"]).cmpTree().skipTree("a.tar");
+  add("extract symlink over file", ["-xf", "a.tar"]).withFile("f1", "hello\n").withLink("l1", "f1").withFile("l1", "old\n").withArchive("a.tar", ["-cf", "a.tar", "l1"]).cmpTree().skipTree("a.tar");
+  add("extract file over symlink", ["-xf", "a.tar"]).withFile("f1", "hello\n").withLink("f1", "target").withFile("target", "old\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract absolute warning", ["-xf", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cPf", "a.tar", "/tmp/nosuch-abs"]).cmpTree().skipTree("a.tar");
+  add("extract label match", ["-xf", "a.tar", "--label=MYLABEL"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "-V", "MYLABEL", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract label mismatch", ["-xf", "a.tar", "--label=OTHER"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "-V", "MYLABEL", "f1"]).cmpTree().skipTree("a.tar");
+  add("extract keep directory symlink", ["-xf", "a.tar", "--keep-directory-symlink"]).withDir("real").withFile("real/f", "hello\n").withLink("d", "real").withArchive("a.tar", ["-cf", "a.tar", "--sort=name", "d"]).cmpTree().skipTree("a.tar");
+  add("extract no-recursion", ["-xf", "a.tar", "--no-recursion", "d"]).withDir("d").withFile("d/f", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "--sort=name", "d"]).cmpTree().skipTree("a.tar");
+
+  // ---- append / update / delete / catenate: archive bytes ----
+  add("append file", ["-rf", "a.tar", "f2"]).withFile("f1", "hello\n").withFile("f2", "world\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpArchive("a.tar");
+  add("append verbose", ["-rvf", "a.tar", "f2"]).withFile("f1", "hello\n").withFile("f2", "world\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpArchive("a.tar");
+  add("append to new archive", ["-rf", "a.tar", "f1"]).withFile("f1", "hello\n").cmpArchive("a.tar");
+  add("append dir", ["-rf", "a.tar", "--sort=name", "d"]).withDir("d").withFile("d/f", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).withFile("f1", "x\n").cmpArchive("a.tar");
+  add("append compressed error", ["-rzf", "a.tgz", "f1"]).withFile("f1", "hello\n").withArchive("a.tgz", ["-czf", "a.tgz", "f1"]);
+  add("append stdin error", ["-rf", "-", "f1"]).withFile("f1", "hello\n");
+  add("update newer", ["-uf", "a.tar", "f1"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).withWrite("f1", "changed\n").withTouch("f1", T2).cmpArchive("a.tar");
+  add("update older", ["-uf", "a.tar", "f1"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).withWrite("f1", "changed\n").withTouch("f1", 1600000000).cmpArchive("a.tar");
+  add("update missing", ["-uf", "a.tar", "f2"]).withFile("f1", "hello\n").withFile("f2", "world\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpArchive("a.tar");
+  add("update dir", ["-uf", "a.tar", "--sort=name", "d"]).withDir("d").withFile("d/f", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "--sort=name", "d"]).withWrite("d/f", "changed\n").withTouch("d/f", T2).cmpArchive("a.tar");
+  add("delete member", ["--delete", "-f", "a.tar", "f2"]).withFile("f1", "hello\n").withFile("f2", "world\n").withArchive("a.tar", ["-cf", "a.tar", "f1", "f2"]).cmpArchive("a.tar");
+  add("delete first", ["--delete", "-f", "a.tar", "f1"]).withFile("f1", "hello\n").withFile("f2", "world\n").withArchive("a.tar", ["-cf", "a.tar", "f1", "f2"]).cmpArchive("a.tar");
+  add("delete all", ["--delete", "-f", "a.tar", "f1", "f2"]).withFile("f1", "hello\n").withFile("f2", "world\n").withArchive("a.tar", ["-cf", "a.tar", "f1", "f2"]).cmpArchive("a.tar");
+  add("delete missing", ["--delete", "-f", "a.tar", "nope"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpArchive("a.tar");
+  add("delete dir prefix", ["--delete", "-f", "a.tar", "d"]).withDir("d").withFile("d/f", "hello\n").withDir("d/sub").withFile("d/sub/h", "deep\n").withArchive("a.tar", ["-cf", "a.tar", "--sort=name", "d"]).cmpArchive("a.tar");
+  add("delete compressed error", ["--delete", "-zf", "a.tgz", "f1"]).withFile("f1", "hello\n").withArchive("a.tgz", ["-czf", "a.tgz", "f1"]);
+  add("catenate", ["-Af", "a.tar", "b.tar"]).withFile("f1", "hello\n").withFile("f2", "world\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).withArchive("b.tar", ["-cf", "b.tar", "f2"]).cmpArchive("a.tar");
+  add("catenate two", ["-Af", "a.tar", "b.tar", "c.tar"]).withFile("f1", "hello\n").withFile("f2", "world\n").withFile("f3", "three\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).withArchive("b.tar", ["-cf", "b.tar", "f2"]).withArchive("c.tar", ["-cf", "c.tar", "f3"]).cmpArchive("a.tar");
+  add("catenate missing", ["-Af", "a.tar", "nosuch.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).cmpArchive("a.tar");
+  add("catenate compressed error", ["-Azf", "a.tgz", "b.tar"]).withFile("f1", "hello\n").withArchive("a.tgz", ["-czf", "a.tgz", "f1"]).withArchive("b.tar", ["-cf", "b.tar", "f1"]);
+
+  // ---- compare ----
+  add("compare identical", ["-df", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]);
+  add("compare content", ["-df", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).withWrite("f1", "HELLO\n");
+  add("compare size", ["-df", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).withWrite("f1", "hello world\n");
+  add("compare mtime", ["-df", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).withTouch("f1", T2);
+  add("compare mode", ["-df", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).withChmod("f1", 493);
+  add("compare missing", ["-df", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).withRemove("f1");
+  add("compare symlink", ["-df", "a.tar"]).withFile("f1", "hello\n").withLink("l1", "f1").withArchive("a.tar", ["-cf", "a.tar", "l1"]).withRemove("l1").withLink("l1", "other");
+  add("compare dir", ["-df", "a.tar"]).withDir("d").withFile("d/f", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "--sort=name", "d"]).withChmod("d", 493);
+  add("compare hard link", ["-df", "a.tar"]).withFile("f1", "hello\n").withHardLink("f2", "f1").withArchive("a.tar", ["-cf", "a.tar", "f1", "f2"]).withRemove("f2").withWrite("f2", "hello\n");
+  add("compare verbose", ["-dvf", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]).withWrite("f1", "HELLO\n");
+  add("compare member", ["-df", "a.tar", "f1"]).withFile("f1", "hello\n").withFile("f2", "world\n").withArchive("a.tar", ["-cf", "a.tar", "f1", "f2"]).withWrite("f2", "WORLD\n");
+
+  // ---- test-label ----
+  add("test-label print", ["--test-label", "-f", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "-V", "MYLABEL", "f1"]);
+  add("test-label match", ["--test-label", "-f", "a.tar", "MYLABEL"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "-V", "MYLABEL", "f1"]);
+  add("test-label mismatch", ["--test-label", "-f", "a.tar", "OTHER"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "-V", "MYLABEL", "f1"]);
+  add("test-label unlabeled", ["--test-label", "-f", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]);
+  add("test-label unlabeled name", ["--test-label", "-f", "a.tar", "X"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "f1"]);
+  add("test-label posix", ["--test-label", "-f", "a.tar"]).withFile("f1", "hello\n").withArchive("a.tar", ["-cf", "a.tar", "-H", "posix", "-V", "MYLABEL", "f1"]);
+
+  // ---- misc ----
+  add("stdin -T list", ["-cf", "a.tar", "-T", "-"]).withFile("f1", "hello\n").withFile("f2", "world\n").withFile("in", "f1\nf2\n").withStdin("in").cmpArchive("a.tar");
+  add("unquote names", ["-cf", "a.tar", "-T", "list.txt"]).withFile("a b", "hello\n").withFile("list.txt", "a\\ b\n").cmpArchive("a.tar");
+  add("no-unquote names", ["-cf", "a.tar", "--no-unquote", "-T", "list.txt"]).withFile("a b", "hello\n").withFile("list.txt", "a\\ b\n").cmpArchive("a.tar");
+  add("verbatim files from", ["-cf", "a.tar", "--verbatim-files-from", "-T", "list.txt"]).withFile("-weird", "hello\n").withFile("list.txt", "-weird\n").cmpArchive("a.tar");
+  add("files from with -C", ["-cf", "a.tar", "-T", "list.txt"]).withDir("d").withFile("d/f", "hello\n").withFile("list.txt", "-C d\nf\n").cmpArchive("a.tar");
+  add("exclude from file", ["-cf", "a.tar", "--sort=name", "--exclude-from=ex.txt", "d"]).withDir("d").withFile("d/a.o", "obj\n").withFile("d/a.c", "src\n").withFile("ex.txt", "*.o\n").cmpArchive("a.tar");
+
+  return cs;
+}
+
+let failures = 0;
+let passed = 0;
+let known = 0;
+
+fn ensureParent(path: string): void {
+  const i = path.lastIndexOf("/");
+  if (i <= 0) return;
+  const dir = path.substring(0, i);
+  try {
+    fs.mkdir(dir);
+  } catch (e) {
+  }
+}
+
+fn setTimes(path: string, kind: string, mtime: number): void {
+  try {
+    if (kind === "link") fs.lutimes(path, mtime, mtime);
+    else fs.utimes(path, mtime, mtime);
+  } catch (e) {
+  }
+}
+
+fn makeFixtures(dir: string, fixtures: Fixture[], env: Record<string, string>): void {
+  // pass 1: create files, dirs, links, fifos
+  for (const f of fixtures) {
+    if (f.kind !== "file" && f.kind !== "dir" && f.kind !== "link" && f.kind !== "hardlink" && f.kind !== "fifo") continue;
+    const full = dir + "/" + f.path;
+    ensureParent(full);
+    if (f.kind === "dir") {
+      try {
+        fs.mkdir(full);
+      } catch (e) {
+      }
+    } else if (f.kind === "link") {
+      try {
+        fs.symlink(f.content, full);
+      } catch (e) {
+      }
+    } else if (f.kind === "hardlink") {
+      try {
+        fs.link(dir + "/" + f.content, full);
+      } catch (e) {
+      }
+    } else if (f.kind === "fifo") {
+      try {
+        fs.mkfifo(full, 420);
+      } catch (e) {
+      }
+    } else {
+      fs.writeFile(full, f.content);
+    }
+  }
+  // pass 2: modes and mtimes, deepest paths first so dir mtimes stick
+  const sorted: Fixture[] = [];
+  for (const f of fixtures) sorted.push(f);
+  sorted.sort((a: Fixture, b: Fixture): number => {
+    if (a.path.length !== b.path.length) return b.path.length - a.path.length;
+    if (a.path < b.path) return -1;
+    if (a.path > b.path) return 1;
+    return 0;
+  });
+  for (const f of sorted) {
+    if (f.kind !== "file" && f.kind !== "dir" && f.kind !== "link" && f.kind !== "hardlink" && f.kind !== "fifo") continue;
+    const full = dir + "/" + f.path;
+    if (f.mode >= 0 && f.kind !== "link") {
+      try {
+        fs.chmod(full, f.mode);
+      } catch (e) {
+      }
+    }
+    setTimes(full, f.kind, f.mtime);
+  }
+  // pass 3: ordered operations (archives, touches, writes, chmods, removes)
+  for (const f of fixtures) {
+    const full = dir + "/" + f.path;
+    if (f.kind === "archive") {
+      const args: string[] = [];
+      for (const a of f.archiveArgs) args.push(a);
+      os.spawnSync("/usr/bin/tar", args, { cwd: dir, env: env, maxBuffer: 0 });
+    } else if (f.kind === "touch") {
+      setTimes(full, "file", f.mtime);
+    } else if (f.kind === "write") {
+      fs.writeFile(full, f.content);
+      setTimes(full, "file", f.mtime);
+    } else if (f.kind === "chmod") {
+      try {
+        fs.chmod(full, f.mode);
+      } catch (e) {
+      }
+    } else if (f.kind === "remove") {
+      try {
+        fs.unlink(full);
+      } catch (e) {
+      }
+    } else if (f.kind === "patch") {
+      try {
+        const bytes = fs.readFileBytes(full);
+        const off = f.mtime;
+        const val = Number(f.archiveArgs[0]);
+        if (off >= 0 && off < bytes.length) bytes[off] = val;
+        fs.writeFile(full, bytes);
+      } catch (e) {
+      }
+    }
+  }
+}
+
+class RunResult {
+  out: number[] = [];
+  err: number[] = [];
+  code: number = 0;
+  constructor(out: number[], err: number[], code: number) {
+    this.out = out;
+    this.err = err;
+    this.code = code;
+  }
+}
+
+fn runOne(prog: string, args: string[], dir: string, env: Record<string, string>, stdinPath: string): RunResult {
+  const cmd = "exec -a tar \"$0\" \"$@\" < " + stdinPath + " > out 2> err";
+  const shArgs: string[] = ["-c", cmd, prog];
+  for (const a of args) shArgs.push(a);
+  const r = os.spawnSync("/bin/bash", shArgs, { cwd: dir, env: env, maxBuffer: 0 });
+  let out: number[] = [];
+  let err: number[] = [];
+  try {
+    out = fs.readFileBytes(dir + "/out");
+  } catch (e) {
+    out = [];
+  }
+  try {
+    err = fs.readFileBytes(dir + "/err");
+  } catch (e) {
+    err = [];
+  }
+  const code = r.status === null ? 99 : r.status;
+  return new RunResult(out, err, code);
+}
+
+fn bytesEqual(a: number[], b: number[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+fn bytesToStr(b: number[], maxLen: number): string {
+  let out = "";
+  let n = b.length;
+  if (n > maxLen) n = maxLen;
+  let i = 0;
+  while (i < n) {
+    const c = b[i];
+    if (c === 0) {
+      out += "\\0";
+      i += 1;
+    } else if (c === 10) {
+      out += "\\n";
+      i += 1;
+    } else if (c === 13) {
+      out += "\\r";
+      i += 1;
+    } else if (c === 9) {
+      out += "\\t";
+      i += 1;
+    } else if (c >= 32 && c < 127) {
+      out += String.fromCharCode(c);
+      i += 1;
+    } else {
+      out += "\\x" + hex2(c);
+      i += 1;
+    }
+  }
+  return out;
+}
+
+fn hex2(c: number): string {
+  const digits = "0123456789abcdef";
+  return digits.charAt(Math.floor(c / 16) % 16) + digits.charAt(c % 16);
+}
+
+fn readBytesSafe(path: string): number[] {
+  try {
+    return fs.readFileBytes(path);
+  } catch (e) {
+    return [];
+  }
+}
+
+fn firstDiff(a: number[], b: number[]): string {
+  const n = a.length < b.length ? a.length : b.length;
+  for (let i = 0; i < n; i++) {
+    if (a[i] !== b[i]) return "at byte " + String(i) + " gnu=" + hex2(a[i]) + " spoke=" + hex2(b[i]);
+  }
+  if (a.length !== b.length) return "length gnu=" + String(a.length) + " spoke=" + String(b.length);
+  return "";
+}
+
+fn hashBytes(b: number[]): string {
+  let h = 7;
+  for (const x of b) h = (h * 31 + x) % 2147483647;
+  return String(h);
+}
+
+fn walkTree(dir: string, rel: string, exclude: string[], lines: string[], inos: number[], inoNames: string[]): void {
+  const full = rel === "" ? dir : dir + "/" + rel;
+  let entries: string[] = [];
+  try {
+    entries = fs.readdir(full);
+  } catch (e) {
+    return;
+  }
+  entries.sort();
+  for (const ent of entries) {
+    const childRel = rel === "" ? ent : rel + "/" + ent;
+    if (exclude.indexOf(childRel) >= 0) continue;
+    const childFull = dir + "/" + childRel;
+    let st: any = null;
+    try {
+      st = fs.lstat(childFull);
+    } catch (e) {
+      continue;
+    }
+    let kind = "?";
+    if (st.isDirectory) kind = "d";
+    else if (st.isSymbolicLink) kind = "l";
+    else if (st.isFile) kind = "f";
+    else if (st.isFIFO) kind = "p";
+    else if (st.isCharacterDevice) kind = "c";
+    else if (st.isBlockDevice) kind = "b";
+    let line = childRel + " " + kind + " " + String(st.mode & 4095) + " " + String(Math.floor(st.mtimeMs / 1000));
+    if (st.isSymbolicLink) {
+      let target = "";
+      try {
+        target = fs.readlink(childFull);
+      } catch (e) {
+        target = "?";
+      }
+      line += " -> " + target;
+    } else if (st.isFile) {
+      const bytes = readBytesSafe(childFull);
+      line += " " + String(bytes.length) + " " + hashBytes(bytes);
+      if (st.nlink > 1) {
+        let found = -1;
+        for (let i = 0; i < inos.length; i++) {
+          if (inos[i] === st.ino) found = i;
+        }
+        if (found >= 0) line += " link=" + inoNames[found];
+        else {
+          inos.push(st.ino);
+          inoNames.push(childRel);
+        }
+      }
+    }
+    lines.push(line);
+    if (st.isDirectory) walkTree(dir, childRel, exclude, lines, inos, inoNames);
+  }
+}
+
+fn treeListing(dir: string, exclude: string[]): string {
+  const lines: string[] = [];
+  const inos: number[] = [];
+  const inoNames: string[] = [];
+  walkTree(dir, "", exclude, lines, inos, inoNames);
+  lines.sort();
+  return lines.join("\n");
+}
+
+fn normTotalsText(s: string): string {
+  // "Total bytes written: 10240 (10KiB, 1.8MiB/s)" -> rate varies run to run
+  let out = s;
+  const marker = "Total bytes ";
+  let idx = out.indexOf(marker);
+  while (idx >= 0) {
+    const comma = out.indexOf(", ", idx);
+    const close = out.indexOf(")", idx);
+    if (comma >= 0 && close > comma) {
+      out = out.substring(0, comma + 2) + "RATE/s" + out.substring(close);
+    }
+    idx = out.indexOf(marker, idx + 1);
+  }
+  return out;
+}
+
+fn main(): number {
+  os.setenv("LC_ALL", "C");
+  os.setenv("LANG", "C");
+  os.unsetenv("TERM");
+  const cwd = fs.cwd();
+  const spokeBin = cwd + "/bin/spoke";
+  let haveBin = false;
+  try {
+    fs.stat(spokeBin);
+    haveBin = true;
+  } catch (e) {
+    haveBin = false;
+  }
+  if (!haveBin) {
+    println("compat-tar: bin/spoke not found; run make first");
+    return 1;
+  }
+  const base = fs.mkdtemp("/tmp/spoke-tar-");
+  const env: Record<string, string> = { LC_ALL: "C", LANG: "C", PATH: "/usr/bin:/bin" };
+  for (const c of cases()) {
+    const gnuDir = base + "/gnu";
+    const spokeDir = base + "/spoke";
+    try { fs.rm(gnuDir, { recursive: true, force: true }); } catch (e) { }
+    try { fs.rm(spokeDir, { recursive: true, force: true }); } catch (e) { }
+    os.spawnSync("/bin/sh", ["-c", "chmod -R u+rwx " + gnuDir + " " + spokeDir + " 2>/dev/null; rm -rf " + gnuDir + " " + spokeDir], { maxBuffer: 0 });
+    fs.mkdir(gnuDir);
+    fs.mkdir(spokeDir);
+    makeFixtures(gnuDir, c.fixtures, env);
+    makeFixtures(spokeDir, c.fixtures, env);
+    if (c.stdinPath === "in") {
+      let hasIn = false;
+      try {
+        fs.stat(gnuDir + "/in");
+        hasIn = true;
+      } catch (e) {
+        hasIn = false;
+      }
+      if (!hasIn) {
+        fs.writeFile(gnuDir + "/in", "");
+        fs.writeFile(spokeDir + "/in", "");
+      }
+    }
+    const gnu = runOne("/usr/bin/tar", c.args, gnuDir, env, c.stdinPath);
+    const ours = runOne(spokeBin, c.args, spokeDir, env, c.stdinPath);
+    let gnuErr = bytesToStr(gnu.err, 100000);
+    let ourErr = bytesToStr(ours.err, 100000);
+    if (c.normTotals) {
+      gnuErr = normTotalsText(gnuErr);
+      ourErr = normTotalsText(ourErr);
+    }
+    let same = gnu.code === ours.code;
+    let detail = "";
+    if (!c.codeOnly) {
+      if (!bytesEqual(gnu.out, ours.out)) {
+        same = false;
+        detail += " stdout differs: gnu=" + bytesToStr(gnu.out, 200) + " spoke=" + bytesToStr(ours.out, 200);
+      }
+      if (gnuErr !== ourErr) {
+        same = false;
+        detail += " stderr differs: gnu=" + gnuErr.substring(0, 300) + " spoke=" + ourErr.substring(0, 300);
+      }
+      if (c.compare === "archive" || c.compare === "decomp") {
+        let gb: number[] = [];
+        let sb: number[] = [];
+        if (c.compare === "archive") {
+          gb = readBytesSafe(gnuDir + "/" + c.archivePath);
+          sb = readBytesSafe(spokeDir + "/" + c.archivePath);
+        } else {
+          const g = os.spawnSync("/bin/sh", ["-c", c.decompProg + " -dc " + c.archivePath], { cwd: gnuDir, env: env, maxBuffer: 0 });
+          const s = os.spawnSync("/bin/sh", ["-c", c.decompProg + " -dc " + c.archivePath], { cwd: spokeDir, env: env, maxBuffer: 0 });
+          gb = strToBytes(String(g.stdout));
+          sb = strToBytes(String(s.stdout));
+        }
+        if (!bytesEqual(gb, sb)) {
+          same = false;
+          detail += " archive differs " + firstDiff(gb, sb) + " gnu=" + bytesToStr(gb, 120) + " spoke=" + bytesToStr(sb, 120);
+        }
+      }
+      if (c.compare === "list") {
+        const g = os.spawnSync("/usr/bin/tar", ["-tvf", c.archivePath], { cwd: gnuDir, env: env, maxBuffer: 0 });
+        const s = os.spawnSync("/usr/bin/tar", ["-tvf", c.archivePath], { cwd: spokeDir, env: env, maxBuffer: 0 });
+        if (String(g.stdout) !== String(s.stdout)) {
+          same = false;
+          detail += " archive listing differs: gnu=" + String(g.stdout).substring(0, 300) + " spoke=" + String(s.stdout).substring(0, 300);
+        }
+      }
+      if (c.compare === "tree") {
+        const ex: string[] = [];
+        for (const e of c.exclude) ex.push(e);
+        for (const e of ["err", "out", "in"]) {
+          if (ex.indexOf(e) < 0) ex.push(e);
+        }
+        const gt = treeListing(gnuDir, ex);
+        const st = treeListing(spokeDir, ex);
+        if (gt !== st) {
+          same = false;
+          detail += " tree differs:\n  gnu:\n" + gt + "\n  spoke:\n" + st;
+        }
+      }
+    }
+    if (c.known) {
+      known += 1;
+      if (same) println("KNOWN-SAME " + c.name);
+      else println("KNOWN " + c.name + ":" + detail.substring(0, 200));
+      continue;
+    }
+    if (same) {
+      passed += 1;
+    } else {
+      failures += 1;
+      println("FAIL " + c.name);
+      println("  args: " + c.args.join(" "));
+      println("  gnu  (" + gnu.code + "): " + bytesToStr(gnu.out, 200));
+      println("  spoke(" + ours.code + "): " + bytesToStr(ours.out, 200));
+      if (gnuErr !== ourErr) {
+        println("  gnu err:   " + gnuErr.substring(0, 300));
+        println("  spoke err: " + ourErr.substring(0, 300));
+      }
+      if (detail !== "") println("  " + detail.substring(0, 1200));
+    }
+  }
+  fs.rm(base, { recursive: true, force: true });
+  println("compat-tar: " + passed + " passed, " + failures + " failed, " + known + " known differences");
+  return failures === 0 ? 0 : 1;
+}
+
+fn strToBytes(s: string): number[] {
+  const out: number[] = [];
+  for (const ch of s) {
+    const c = ch.codePointAt(0);
+    if (c < 128) out.push(c);
+    else if (c < 2048) {
+      out.push(192 | (c >> 6));
+      out.push(128 | (c & 63));
+    } else if (c < 65536) {
+      out.push(224 | (c >> 12));
+      out.push(128 | ((c >> 6) & 63));
+      out.push(128 | (c & 63));
+    } else {
+      out.push(240 | (c >> 18));
+      out.push(128 | ((c >> 12) & 63));
+      out.push(128 | ((c >> 6) & 63));
+      out.push(128 | (c & 63));
+    }
+  }
+  return out;
+}
+
+process.exit(main());
