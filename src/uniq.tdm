@@ -153,6 +153,12 @@ fn padCount(n: number): string {
   return s;
 }
 
+fn shouldEmit(o: Opts, count: number): boolean {
+  if (o.repeated && count <= 1) return false;
+  if (o.unique && count > 1) return false;
+  return true;
+}
+
 fn pathErrText(e: any): string {
   let msg = "";
   try {
@@ -191,12 +197,7 @@ fn emitGroup(o: Opts, input: string, first: string, count: number, startPos: num
     }
     return out;
   }
-  let emit = true;
-  if (o.repeated && count <= 1) emit = false;
-  if (o.unique && count > 1) emit = false;
-  if (!emit) return "";
-  if (o.count) return padCount(count) + " " + first + "\n";
-  return first + "\n";
+  return "";
 }
 
 export fn runUniq(argv: string[], read: () => string, prog: string): Result {
@@ -259,9 +260,19 @@ export fn runUniq(argv: string[], read: () => string, prog: string): Result {
       groupCount += 1;
     } else {
       if (have) {
-        const piece = emitGroup(o, input, groupFirst, groupCount, groupStart, pos, groupIndex);
-        if (piece !== "") {
-          out += piece;
+        if (o.allRepeated) {
+          const piece = emitGroup(o, input, groupFirst, groupCount, groupStart, pos, groupIndex);
+          if (piece !== "") {
+            out += piece;
+            groupIndex += 1;
+          }
+        } else if (shouldEmit(o, groupCount)) {
+          if (o.count) {
+            out += padCount(groupCount);
+            out += " ";
+          }
+          out += groupFirst;
+          out += "\n";
           groupIndex += 1;
         }
       }
@@ -275,8 +286,17 @@ export fn runUniq(argv: string[], read: () => string, prog: string): Result {
     pos = nl + 1;
   }
   if (have) {
-    const piece = emitGroup(o, input, groupFirst, groupCount, groupStart, n, groupIndex);
-    if (piece !== "") out += piece;
+    if (o.allRepeated) {
+      const piece = emitGroup(o, input, groupFirst, groupCount, groupStart, n, groupIndex);
+      if (piece !== "") out += piece;
+    } else if (shouldEmit(o, groupCount)) {
+      if (o.count) {
+        out += padCount(groupCount);
+        out += " ";
+      }
+      out += groupFirst;
+      out += "\n";
+    }
   }
   if (o.files.length === 2 && o.files[1] !== "-") {
     try {
