@@ -154,9 +154,49 @@ missing files, directories, stdin, binary files, missing newlines, tabs and
 widths, `--color=always` and `--palette`, and invalid option and regexp errors.
 2 cases are listed as known differences below.
 
-All fifteen applets are now in the tree, covered by GNU differential suites:
-the eleven tier-1 tools and the four tier-2 applets `sed`, `od`, `awk` and
-`diff`.
+`tar` has landed as the fifth tier-2 applet: a port of GNU tar 1.35's option
+surface and archive formats. The modes are `-c`, `-t`, `-x`, `-r`, `-u`,
+`-d`/`--compare`, `--delete`, `-A`/`--catenate` and `--test-label`, plus
+`--help`, `--usage`, `--version` and `--show-defaults`. Archives are written
+in v7, oldgnu, gnu, ustar and posix (pax) format, with GNU long names and long
+links (`L`/`K`), pax extended headers (`x`/`g`) for long or non-ASCII paths and
+nanosecond times, ustar prefix splitting, base-256 numbers for large values,
+block checksums and 20-block (10,240-byte) records padded with the two zero
+blocks GNU writes. Compression is GNU's: `-z`, `-j`, `-J`, `-Z`, `-a`
+(suffix autodetect) and `-I` run gzip, bzip2, xz, compress or a named program
+over the archive, and reads autodetect the format from the magic.
+
+The option surface covers `-f -v -C -T -X -b -R -O -k -U -m -p -h -P -o -V
+-H -K -N -e -i -n -s -w -l -B -W` and the long forms for the same ideas:
+`--file --verbose --directory --files-from --exclude --exclude-from
+--exclude-backups --exclude-vcs --wildcards --no-wildcards --anchored
+--no-anchored --ignore-case --wildcards-match-slash --no-wildcards-match-slash
+--null --verbatim-files-from --unquote --no-unquote --owner --group --mode
+--mtime --clamp-mtime --numeric-owner --sort --dereference --hard-dereference
+--absolute-names --remove-files --ignore-failed-read --no-recursion
+--one-file-system --to-stdout --keep-old-files --skip-old-files
+--keep-newer-files --overwrite --overwrite-dir --no-overwrite-dir
+--unlink-first --recursive-unlink --keep-directory-symlink --delay-directory-restore
+--strip-components --one-top-level --transform/--xform --show-transformed-names
+--occurrence --starting-file --label --pax-option --blocking-factor
+--record-size --format --totals --checkpoint --full-time --utc --block-number
+--index-file --quoting-style --show-omitted-dirs --warning --interactive
+--restrict --atime-preserve`. Extraction restores modes, lengths, symlinks,
+hard links, FIFOs, directory mtimes (delayed so a read-only directory's files
+land first) and ownership when running as root; `PaxHeaders` names and GNU's
+`././@LongLink` private headers are recognised on read.
+
+`tests/compat-tar.tdm` runs real GNU tar 1.35 and spoke's `tar` over the same
+fixture tree and requires identical stdout, stderr and exit status, plus
+identical archive bytes for every create, append, update, delete and catenate
+case and identical extracted trees (type, mode, mtime, size, content hash,
+symlink target, hard-link identity) for every extract case. Fixture archives
+are written by GNU and then read by spoke in every list, extract, compare,
+update and delete case, so each reader is held to GNU's own output.
+
+All sixteen applets are now in the tree, covered by GNU differential suites:
+the eleven tier-1 tools and the five tier-2 applets `sed`, `od`, `awk`, `diff`
+and `tar`.
 
 ## Layout
 
@@ -195,6 +235,8 @@ src/decimal.tdm    exact-decimal number formatting for awk's printf
 tests/compat-awk.tdm the GNU differential suite for awk
 src/diff.tdm       the line-by-line differ (GNU diffutils 3.12 port)
 tests/compat-diff.tdm the GNU differential suite for diff
+src/tar.tdm        the archiver (GNU tar 1.35 port)
+tests/compat-tar.tdm the GNU differential suite for tar
 tests/pattern.tdm  the pattern engine on its own
 bench/bench.sh     grep against GNU grep on the same bytes, load-gated, ABBA medians
 bench/mkcorpus.py  the deterministic corpus the bench reads
@@ -234,7 +276,7 @@ file, or an output-heavy search; those are called out above.
 `bench/commands.sh` times every applet on two real workloads on beasted
 (4 cores, Linux x86_64, tandem 4.13.0): `big.txt`, a 104,857,872-byte file from
 `bench/mkcorpus.py`, and `tree`, 780 files over 180 directories 60 deep
-(26,598,925 bytes) from `bench/mktree.py`. Five runs per case, medians, load
+(28,490,561 bytes) from `bench/mktree.py`. Five runs per case, medians, load
 average 0.7 to 1.1 while measuring:
 
 | case | workload | median ms |
@@ -341,6 +383,32 @@ the live line set about 1 s, and the interpreted read, run write and merge
 about 3 s. A comparison sort in the interpreter cannot close the rest; that
 needs a faster string sort in the runtime or a non-comparison sort strategy.
 
+`tar` was added after that table was measured. On the same deep tree
+(28,490,561 bytes over 780 files in 180 directories) with the archive written
+once for the four read cases, five runs per case at load average 17.0 to 17.4
+(other work on the box), medians:
+
+| case | spoke ms | GNU tar 1.35 ms |
+|------|----------|-----------------|
+| `tar -cf archive tree` | 2497 | 58 |
+| `tar -tf archive` | 1264 | 20 |
+| `tar -tvf archive` | 1282 | 26 |
+| `tar -xf archive -C dir` | 3047 | 67 |
+| `tar -df archive` | 2724 | 39 |
+
+Listing the full tree stays inside the two-second bar; create, extract and
+compare do not at that load (a single run of the same five cases on the same
+tree twenty minutes earlier gave 2.2 s, 1.4 s, 1.4 s, 2.4 s and 3.0 s). The
+archive is read and written through `number[]` byte arrays in the interpreter
+and each 512-byte block is copied out of the read buffer, so every mode is
+tens of times slower than GNU's C. The five rows are in `bench/commands.sh` so the table prints the
+"no" verdict rather than hiding it. The first version of the reader allocated
+a 512-number array for every skipped data block and built strings one
+character at a time (`bytesToStr`, `quoteEscape`): listing a 960-member, 28 MB
+tree ran out of memory and died in the allocator, and today's chunked string
+builder plus a bulk skip took that same listing from a crash to 1.3 s.
+Re-measure on a quiet box.
+
 ## Known differences
 
 - `--no-ignore` is the default flipped: spoke skips `.git`, `node_modules` and
@@ -390,6 +458,20 @@ needs a faster string sort in the runtime or a non-comparison sort strategy.
 - `diff` quoting and timestamps are C-locale: shell quoting of file names and
   the `YYYY-MM-DD HH:MM:SS.nnnnnnnnn ±HHMM` header format do not follow a
   non-C `LC_TIME` or locale quoting style.
+- `tar` restoring a `-xf` over an existing read-only directory (mode 0555)
+  succeeds where GNU refuses it: spoke delays applying directory modes until
+  the contents are written, GNU tries to open the existing file and stops with
+  `Cannot open: File exists` and exit 2. The compat suite lists both cases
+  (plain and `--delay-directory-restore`) as known differences.
+- `tar` does not implement incremental dumps (`-g`/`-G`/`--level`), sparse
+  files, multi-volume archives, `--to-command`, `--exclude-caches`,
+  `--exclude-tag`, `--exclude-ignore`, xattrs, ACLs, SELinux contexts,
+  `--backup`/`--suffix` or `--newer`; `--version` prints one `spoke` line, not
+  GNU's copyright text, and `--show-defaults` prints spoke's own defaults.
+- `tar` reads the archive through a 256 KiB window of `number[]` bytes and
+  copies each 512-byte block, so a large archive costs several times its own
+  size in memory and runs an order of magnitude behind GNU tar; the bench
+  paragraph above has the numbers.
 - `diff` reads both files whole into strings and splits the changed middle
   region into lines, so a very large pair costs memory in proportion to the
   files and time in proportion to the lines in the middle region; GNU streams
