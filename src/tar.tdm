@@ -3499,3 +3499,269 @@ fn createArchive(o: Opts): void {
   if (o.totals) printTotals(o, true, w.bytesWritten, Date.now() - cs.startMs);
 }
 
+fn readerUnreadBlock(r: ArchiveReader): void {
+  r.pos -= 512;
+  r.blockIndex -= 1;
+}
+
+fn applyPaxToHeader(h: Header, p: Header): void {
+  if (p.hasPaxPath) {
+    h.name = p.paxPath;
+    h.origName = p.paxPath;
+  }
+  if (p.hasPaxLinkpath) h.linkname = p.paxLinkpath;
+  if (p.paxSize >= 0) h.size = p.paxSize;
+  if (p.paxUid >= 0) h.uid = p.paxUid;
+  if (p.paxGid >= 0) h.gid = p.paxGid;
+  if (p.hasPaxMtime) {
+    h.mtime = p.paxMtime;
+    h.mtimeNsec = p.paxMtimeNsec;
+  }
+  if (p.hasPaxAtime) {
+    h.atime = p.paxAtime;
+    h.atimeNsec = p.paxAtimeNsec;
+    h.hasAtime = true;
+  }
+  if (p.hasPaxCtime) {
+    h.ctime = p.paxCtime;
+    h.ctimeNsec = p.paxCtimeNsec;
+  }
+  if (p.hasPaxUname) h.uname = p.paxUname;
+  if (p.hasPaxGname) h.gname = p.paxGname;
+  if (p.paxDevmajor >= 0) h.devmajor = p.paxDevmajor;
+  if (p.paxDevminor >= 0) h.devminor = p.paxDevminor;
+  h.format = "posix";
+}
+
+fn paxGlobalLabel(text: string): string {
+  let i = 0;
+  while (i < text.length) {
+    const sp = text.indexOf(" ", i);
+    if (sp < 0) break;
+    const len = Number(text.substring(i, sp));
+    if (len <= 0 || i + len > text.length) break;
+    let rec = text.substring(sp + 1, i + len);
+    if (rec.endsWith("\n")) rec = rec.substring(0, rec.length - 1);
+    const eq = rec.indexOf("=");
+    if (eq > 0 && rec.substring(0, eq) === "GNU.volume.label") return rec.substring(eq + 1);
+    i += len;
+  }
+  return "";
+}
+
+fn readNextHeader(r: ArchiveReader, o: Opts): Header | null {
+  let longName = "";
+  let longLink = "";
+  let hasLongName = false;
+  let hasLongLink = false;
+  let paxH: Header | null = null;
+  let longBlocks = 0;
+  while (true) {
+    const blk = readerReadBlock(r);
+    if (blk === null) {
+      r.prevStatus = "eof";
+      return null;
+    }
+    const ordinal = r.blockIndex - 1;
+    if (isZeroBlock(blk)) {
+      if (r.zeroOffset < 0) r.zeroOffset = ordinal * 512;
+      if (o.blockNumber) stdlisWrite(o, "block " + String(ordinal) + ": ** Block of NULs **\n");
+      if (o.ignoreZeros) continue;
+      const blk2 = readerReadBlock(r);
+      if (blk2 === null) {
+        r.prevStatus = "eof";
+        return null;
+      }
+      if (isZeroBlock(blk2)) {
+        r.prevStatus = "zero";
+        return null;
+      }
+      warnMsg(o, "A lone zero block at " + String(ordinal + 1));
+      readerUnreadBlock(r);
+      continue;
+    }
+    const sum = readNumber(blk, 148, 8);
+    const calc = blockChecksum(blk);
+    if (sum !== calc) {
+      if (r.prevStatus === "unread") {
+        errMsg(o, "This does not look like a tar archive");
+        if (o.blockNumber) stdlisWrite(o, "block " + String(ordinal) + ": ");
+        errMsg(o, "Skipping to next header");
+      } else if (r.prevStatus === "zero" || r.prevStatus === "success") {
+        if (o.blockNumber) stdlisWrite(o, "block " + String(ordinal) + ": ");
+        errMsg(o, "Skipping to next header");
+      }
+      r.prevStatus = "failure";
+      continue;
+    }
+    const h = decodeHeader(o, blk, ordinal);
+    if (h.typeflag === "L" || h.typeflag === "K") {
+      const data = readerReadDataBytes(r, h.size);
+      let s = bytesToStr(data, 0, data.length);
+      const nul = s.indexOf("\u0000");
+      if (nul >= 0) s = s.substring(0, nul);
+      if (h.typeflag === "L") {
+        longName = s;
+        hasLongName = true;
+      } else {
+        longLink = s;
+        hasLongLink = true;
+      }
+      longBlocks += 1 + Math.floor((h.size + 511) / 512);
+      continue;
+    }
+    if (h.typeflag === "x") {
+      const data = readerReadDataBytes(r, h.size);
+      const text = bytesToStr(data, 0, data.length);
+      if (paxH === null) paxH = new Header();
+      const ph = paxH;
+      parsePaxRecords(text, ph);
+      continue;
+    }
+    if (h.typeflag === "g") {
+      const data = readerReadDataBytes(r, h.size);
+      const text = bytesToStr(data, 0, data.length);
+      if (r.globalPax === null) r.globalPax = new Header();
+      const gp = r.globalPax;
+      parsePaxRecords(text, gp);
+      const gl = paxGlobalLabel(text);
+      if (gl !== "") {
+        r.label = gl;
+        r.labelSeen = true;
+      }
+      continue;
+    }
+    if (h.typeflag === "V") {
+      r.label = h.name;
+      r.labelSeen = true;
+      r.prevStatus = "success";
+      h.blockIndex = ordinal - longBlocks;
+      if (!r.labelChecked && o.hasLabel && o.mode !== "create" && o.mode !== "test-label") {
+        r.labelChecked = true;
+        if (r.label !== o.label) fail("Volume '" + r.label + "' does not match '" + o.label + "'");
+      }
+      return h;
+    }
+    if (hasLongName) {
+      h.name = longName;
+      h.origName = longName;
+    }
+    if (hasLongLink) h.linkname = longLink;
+    const gp2 = r.globalPax;
+    if (gp2 !== null) applyPaxToHeader(h, gp2);
+    if (paxH !== null) applyPaxToHeader(h, paxH);
+    if (h.typeflag === "\u0000") h.typeflag = "0";
+    h.origName = h.name;
+    h.hadTrailingSlash = h.name.endsWith("/");
+    h.name = stripTrailingSlashes(h.name);
+    h.blockIndex = ordinal - longBlocks;
+    r.prevStatus = "success";
+    if (!r.labelChecked && o.hasLabel && o.mode !== "create" && o.mode !== "test-label") {
+      r.labelChecked = true;
+      if (!r.labelSeen) fail("Archive not labeled to match '" + o.label + "'");
+      if (r.label !== o.label) fail("Volume '" + r.label + "' does not match '" + o.label + "'");
+    }
+    return h;
+  }
+  return null;
+}
+
+class NameMatch {
+  names: string[] = [];
+  foundCounts: number[] = [];
+  dirs: string[] = [];
+  warnedWild: boolean = false;
+}
+
+fn newNameMatch(o: Opts): NameMatch {
+  const nm = new NameMatch();
+  for (let i = 0; i < o.names.length; i++) {
+    nm.names.push(o.names[i]);
+    nm.foundCounts.push(0);
+    nm.dirs.push(o.nameDirs[i]);
+  }
+  if (o.hasStartingFile) {
+    nm.names.push(o.startingFile);
+    nm.foundCounts.push(0);
+    nm.dirs.push(o.extractDir);
+  }
+  return nm;
+}
+
+fn matchMemberName(o: Opts, nm: NameMatch, fileName: string): number {
+  for (let i = 0; i < nm.names.length; i++) {
+    if (nm.names[i] === "") continue;
+    if (memberMatches(o, fileName, nm.names[i])) return i;
+  }
+  return -1;
+}
+
+fn namesNotFound(o: Opts, nm: NameMatch): void {
+  for (let i = 0; i < nm.names.length; i++) {
+    if (nm.names[i] === "") continue;
+    if (nm.foundCounts[i] === 0 || (o.hasOccurrence && nm.foundCounts[i] < o.occurrence)) {
+      if (o.wildcards === -1 && patternHasWildcards(nm.names[i]) && !nm.warnedWild) {
+        nm.warnedWild = true;
+        warnMsg(o, "Pattern matching characters used in file names");
+        warnMsg(o, "Use --wildcards to enable pattern matching, or --no-wildcards to suppress this warning");
+      }
+      if (nm.foundCounts[i] === 0) errMsg(o, quoteName(o, nm.names[i]) + ": Not found in archive");
+      else errMsg(o, quoteName(o, nm.names[i]) + ": Required occurrence not found in archive");
+    }
+  }
+}
+
+fn allNamesFound(o: Opts, nm: NameMatch, h: Header): boolean {
+  if (!o.hasOccurrence || h.hadTrailingSlash) return false;
+  for (let i = 0; i < nm.names.length; i++) {
+    if (nm.names[i] !== "" && nm.foundCounts[i] < o.occurrence) return false;
+    if (h.name.length >= nm.names[i].length && h.name.charAt(nm.names[i].length) === "/") return false;
+  }
+  return true;
+}
+
+fn listArchive(o: Opts): void {
+  const r = openReader(o);
+  r.prevStatus = "unread";
+  const nm = newNameMatch(o);
+  let started = !o.hasStartingFile;
+  let readBytes = 0;
+  const startMs = Date.now();
+  while (true) {
+    const h = readNextHeader(r, o);
+    if (h === null) break;
+    if (h.typeflag === "V") {
+      if (o.verbose > 0) printHeader(o, h, h.blockIndex, h.origName, false);
+      continue;
+    }
+    if (!started) {
+      if (!memberMatches(o, h.name, o.startingFile)) {
+        readerSkipData(r, h.size);
+        continue;
+      }
+      started = true;
+    }
+    if (nm.names.length > 0) {
+      const idx = matchMemberName(o, nm, h.name);
+      if (idx < 0) {
+        if (o.showOmittedDirs && h.typeflag === "5") warnMsg(o, h.name + ": Omitting");
+        readerSkipData(r, h.size);
+        continue;
+      }
+      const isDirPrefix = h.name.length > nm.names[idx].length && h.name.charAt(nm.names[idx].length) === "/" && !o.noRecursion;
+      if (!isDirPrefix || nm.foundCounts[idx] === 0) nm.foundCounts[idx] += 1;
+      if (o.hasOccurrence && nm.foundCounts[idx] !== o.occurrence) {
+        readerSkipData(r, h.size);
+        continue;
+      }
+    }
+    if (o.verbose > 0) printHeader(o, h, h.blockIndex, h.origName, h.hadTrailingSlash);
+    readerSkipData(r, h.size);
+    if (allNamesFound(o, nm, h)) break;
+  }
+  readBytes = r.bytesRead;
+  closeReader(r);
+  if (nm.names.length > 0) namesNotFound(o, nm);
+  if (o.totals) printTotals(o, false, readBytes, Date.now() - startMs);
+}
+
