@@ -328,6 +328,19 @@ ms, `find -type f` tree 58 ms, and `sort` big was killed at a 20 s cap (19.5 s
 user, still over the bar). `sed`, `awk` and `diff` remain at the numbers
 recorded above.
 
+`sort` is streamed and spilling now, and its output on the 100 MB corpus is
+byte-identical to GNU's (`cmp` clean). Before, it split the whole file into a
+line array and compared through the interpreted key path: killed at the 20 s
+cap, 19.5 s user, at load 32. At `9896699`, `sort big.txt` takes 3 runs at load
+12.2 to 16.6: wall 8317 / 16454 / 14695 ms (median 14,695 ms), user CPU 7.03 /
+7.53 / 7.11 s (median 7.11 s), sys 0.38 s; no `/tmp/spoke-sort-*` directory is
+left behind. It is still over the two-second bar. The remaining time is the
+runtime's own comparison sort: `Array#sort()` on 2.7 million strings costs
+about 2.8 s CPU in `tandem_str_from_value` and `merge_sort`, the GC pass over
+the live line set about 1 s, and the interpreted read, run write and merge
+about 3 s. A comparison sort in the interpreter cannot close the rest; that
+needs a faster string sort in the runtime or a non-comparison sort strategy.
+
 ## Known differences
 
 - `--no-ignore` is the default flipped: spoke skips `.git`, `node_modules` and
