@@ -1,0 +1,103 @@
+// cp: copy files and directories — a port of GNU coreutils 9.12's cp: the
+// option surface, recursive copy, preserve and symlink policies, backups,
+// prompts and GNU's messages and exit status.
+
+import { Result } from "./grep.tdm";
+
+class CpErr {
+  message: string = "";
+  kind: string = "usage";
+  constructor(message: string) {
+    this.message = message;
+  }
+}
+
+fn usageFail(msg: string): void {
+  throw new CpErr(msg);
+}
+
+class CpLongOpt {
+  name: string = "";
+  arg: string = "none";
+  constructor(name: string, arg: string) {
+    this.name = name;
+    this.arg = arg;
+  }
+}
+
+fn cpLongTable(): CpLongOpt[] {
+  const t: CpLongOpt[] = [];
+  const add = (n: string, a: string): void => {
+    t.push(new CpLongOpt(n, a));
+  };
+  add("archive", "none");
+  add("attributes-only", "none");
+  add("backup", "opt");
+  add("force", "none");
+  add("interactive", "none");
+  add("link", "none");
+  add("dereference", "none");
+  add("no-clobber", "none");
+  add("no-dereference", "none");
+  add("preserve", "opt");
+  add("no-preserve", "req");
+  add("parents", "none");
+  add("recursive", "none");
+  add("reflink", "opt");
+  add("remove-destination", "none");
+  add("sparse", "req");
+  add("strip-trailing-slashes", "none");
+  add("symbolic-link", "none");
+  add("suffix", "req");
+  add("target-directory", "req");
+  add("no-target-directory", "none");
+  add("update", "opt");
+  add("verbose", "none");
+  add("one-file-system", "none");
+  add("context", "opt");
+  add("help", "none");
+  add("version", "none");
+  return t;
+}
+
+class CpOpts {
+  prog: string = "cp";
+  outParts: string[] = [];
+  errParts: string[] = [];
+  exitStatus: number = 0;
+  operands: string[] = [];
+
+  recursive: boolean = false;
+  archive: boolean = false;
+  deref: string = "default";
+  noDeref: boolean = false;
+  preserveMode: boolean = false;
+  preserveOwnership: boolean = false;
+  preserveTimestamps: boolean = false;
+  preserveLinks: boolean = false;
+  preserveContext: boolean = false;
+  interactive: boolean = false;
+  noClobber: boolean = false;
+  force: boolean = false;
+  removeDest: boolean = false;
+  update: string = "all";
+  updateSet: boolean = false;
+  backup: string = "none";
+  suffix: string = "~";
+  suffixSet: boolean = false;
+  hardLink: boolean = false;
+  symbolicLink: boolean = false;
+  verbose: boolean = false;
+  parents: boolean = false;
+  oneFileSystem: boolean = false;
+  attributesOnly: boolean = false;
+  stripTrailing: boolean = false;
+  targetDir: string = "";
+  hasTargetDir: boolean = false;
+  noTargetDir: boolean = false;
+  reflink: string = "auto";
+  sparse: string = "auto";
+  help: boolean = false;
+  version: boolean = false;
+}
+
