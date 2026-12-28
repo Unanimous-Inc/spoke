@@ -130,6 +130,9 @@ fn cases(): Case[] {
   add("spill multiple files", ["f.txt", "nums.txt"]);
   add("spill no trailing newline", ["nonl.txt"]);
   add("spill stdin", []).withStdin("b\na\nc\n");
+  add("spill unique plain", ["-u", "dups.txt"]);
+  add("spill output file", ["-o", "out.txt", "f.txt"]).writesTo("out.txt");
+  add("spill stable", ["-s", "-k2,2", "dupkeys.txt"]);
   return cs;
 }
 
