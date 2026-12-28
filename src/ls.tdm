@@ -1774,3 +1774,198 @@ fn listDirectory(o: Opts, dispPath: string, fsPath: string, header: boolean, now
   }
 }
 
+fn finalizeOpts(o: Opts): void {
+  const tty = process.stdout.isTTY === true;
+  if (!o.quotingSet) {
+    o.quoting = tty ? "shell-escape" : "literal";
+  }
+  if (!o.hideControlSet) o.hideControl = tty;
+  if (o.fullTime) {
+    o.timeStyle = "full-iso";
+    o.timeStyleSet = true;
+  }
+  if (o.cFlag && !o.timeSet) o.timeField = "ctime";
+  if (o.uFlag && !o.timeSet) o.timeField = "atime";
+  if ((o.cFlag || o.uFlag) && !o.sortSet && !o.longFmt) o.sort = "time";
+  if (o.format === "") {
+    if (o.longFmt) o.format = "long";
+    else o.format = tty ? "vertical" : "single";
+  } else if (o.format === "long") {
+    o.longFmt = true;
+  } else {
+    o.longFmt = false;
+  }
+  if (!o.widthSet) {
+    const cols = os.getenv("COLUMNS");
+    let w = 80;
+    if (cols !== undefined && cols !== null && cols !== "") {
+      const n = Number(cols);
+      if (n === Math.floor(n) && n >= 0) w = n;
+    }
+    o.width = w;
+  }
+}
+
+export fn runLs(argv: string[], read: () => string, prog: string): Result {
+  const res = new Result();
+  let o = new Opts();
+  o.prog = prog;
+  try {
+    o = parseArgs(argv);
+    o.prog = prog;
+  } catch (e) {
+    const em: any = e;
+    res.err = prog + ": " + String(em.message) + "\nTry '" + prog + " --help' for more information.\n";
+    res.code = 2;
+    return res;
+  }
+  if (o.help) {
+    res.out = lsHelpText(prog);
+    return res;
+  }
+  if (o.version) {
+    res.out = prog + " (spoke) 0.1.0\n";
+    return res;
+  }
+  finalizeOpts(o);
+  const nowMs = Date.now();
+  const ops: string[] = [];
+  if (o.operands.length === 0) ops.push(".");
+  else for (const a of o.operands) ops.push(a);
+  const fileEntries: Entry[] = [];
+  const dirOps: Entry[] = [];
+  for (const op of ops) {
+    let st: any = null;
+    try {
+      if (o.deref === "L") st = fs.stat(op);
+      else st = fs.lstat(op);
+    } catch (e) {
+      lsErr(o, "cannot access " + quotedForError(op) + ": " + errnoText(e), true);
+      continue;
+    }
+    let eff = st;
+    if (st.isSymbolicLink && o.deref !== "L") {
+      const follow = o.deref === "H" || (o.deref === "default" && !o.longFmt);
+      if (follow) {
+        try {
+          eff = fs.stat(op);
+        } catch (e2) {
+          eff = st;
+        }
+      }
+    }
+    const e = new Entry();
+    e.name = op;
+    e.path = op;
+    e.st = eff;
+    e.isDir = eff.isDirectory;
+    e.isLink = eff.isSymbolicLink;
+    e.dirLike = eff.isDirectory;
+    if (eff.isSymbolicLink) {
+      try {
+        const tst = fs.stat(op);
+        if (tst.isDirectory) e.dirLike = true;
+      } catch (terr) {
+        e.dirLike = false;
+      }
+    }
+    e.ext = extOf(op);
+    if (eff.isSymbolicLink) {
+      try {
+        e.link = fs.readlink(op);
+      } catch (e3) {
+        e.link = "";
+      }
+    }
+    if (e.isDir && !o.dirOnly) dirOps.push(e);
+    else fileEntries.push(e);
+  }
+  sortEntries(o, fileEntries);
+  sortEntries(o, dirOps);
+  if (fileEntries.length > 0) {
+    prepareNames(o, fileEntries);
+    o.printedAny = true;
+    printEntries(o, fileEntries, nowMs);
+  }
+  const multi = ops.length > 1 || o.recursive;
+  for (let i = 0; i < dirOps.length; i++) {
+    const d = dirOps[i];
+    listDirectory(o, d.path, d.path, multi, nowMs, true);
+  }
+  res.out = o.outParts.join("");
+  res.err = o.errParts.join("");
+  res.code = o.exitStatus;
+  return res;
+}
+
+fn lsHelpText(prog: string): string {
+  const lines: string[] = [];
+  lines.push("Usage: " + prog + " [OPTION]... [FILE]...");
+  lines.push("List information about the FILEs (the current directory by default).");
+  lines.push("Sort entries alphabetically if none of -cftuvSUX nor --sort is specified.");
+  lines.push("");
+  lines.push("  -a, --all                  do not ignore entries starting with .");
+  lines.push("  -A, --almost-all           do not list implied . and ..");
+  lines.push("      --author               with -l, print the author of each file");
+  lines.push("  -b, --escape               print C-style escapes for nongraphic characters");
+  lines.push("      --block-size=SIZE      with -l, scale sizes by SIZE when printing them");
+  lines.push("  -B, --ignore-backups       do not list implied entries ending with ~");
+  lines.push("  -c                         with -lt: sort by, and show, ctime");
+  lines.push("  -C                         list entries by columns");
+  lines.push("      --color[=WHEN]         color the output WHEN; WHEN is always, auto or never");
+  lines.push("  -d, --directory            list directories themselves, not their contents");
+  lines.push("  -f                         same as -a -U");
+  lines.push("  -F, --classify[=WHEN]      append indicator (one of */=>@|) to entries");
+  lines.push("      --file-type            like -F, except do not append '*'");
+  lines.push("      --format=WORD          across, commas, long, single-column, vertical");
+  lines.push("      --full-time            like -l --time-style=full-iso");
+  lines.push("  -g                         like -l, but do not list owner");
+  lines.push("      --group-directories-first  group directories before files");
+  lines.push("  -G, --no-group             in a long listing, don't print group names");
+  lines.push("  -h, --human-readable       with -l and -s, print sizes like 1K 234M 2G etc.");
+  lines.push("      --si                   likewise, but use powers of 1000 not 1024");
+  lines.push("  -H, --dereference-command-line  follow symbolic links listed on the command line");
+  lines.push("      --hide=PATTERN         do not list implied entries matching shell PATTERN");
+  lines.push("      --indicator-style=WORD append indicator with style WORD to entry names");
+  lines.push("  -i, --inode                print the index number of each file");
+  lines.push("  -I, --ignore=PATTERN       do not list implied entries matching shell PATTERN");
+  lines.push("  -k, --kibibytes            default to 1024-byte blocks for file system usage");
+  lines.push("  -l                         use a long listing format");
+  lines.push("  -L, --dereference          when showing file information for a symbolic link,");
+  lines.push("                               show information for the file the link references");
+  lines.push("  -m                         fill width with a comma separated list of entries");
+  lines.push("  -n, --numeric-uid-gid      like -l, but list numeric user and group IDs");
+  lines.push("  -N, --literal              print entry names without quoting");
+  lines.push("  -o                         like -l, but do not list group information");
+  lines.push("  -p, --indicator-style=slash  append / indicator to directories");
+  lines.push("  -q, --hide-control-chars   print ? instead of nongraphic characters");
+  lines.push("      --show-control-chars   show nongraphic characters as-is");
+  lines.push("  -Q, --quote-name           enclose entry names in double quotes");
+  lines.push("      --quoting-style=WORD   use quoting style WORD for entry names");
+  lines.push("  -r, --reverse              reverse order while sorting");
+  lines.push("  -R, --recursive            list subdirectories recursively");
+  lines.push("  -s, --size                 print the allocated size of each file, in blocks");
+  lines.push("  -S                         sort by file size, largest first");
+  lines.push("      --sort=WORD            sort by WORD: none, size, time, version, extension");
+  lines.push("      --time=WORD            select which timestamp used to display or sort");
+  lines.push("      --time-style=STYLE     time/date format with -l");
+  lines.push("  -t                         sort by time, newest first; see --time");
+  lines.push("  -T, --tabsize=COLS         assume tab stops at each COLS instead of 8");
+  lines.push("  -u                         with -lt: sort by, and show, access time");
+  lines.push("  -U                         do not sort directory entries");
+  lines.push("  -v                         natural sort of (version) numbers within text");
+  lines.push("  -w, --width=COLS           set output width to COLS.  0 means no limit");
+  lines.push("  -x                         list entries by lines instead of by columns");
+  lines.push("  -X                         sort alphabetically by entry extension");
+  lines.push("  -Z, --context              print any security context of each file");
+  lines.push("      --zero                 end each output line with NUL, not newline");
+  lines.push("  -1                         list one file per line");
+  lines.push("      --help                 display this help and exit");
+  lines.push("      --version              output version information and exit");
+  lines.push("");
+  lines.push("Exit status:");
+  lines.push(" 0  if OK,");
+  lines.push(" 1  if minor problems (e.g., cannot access subdirectory),");
+  lines.push(" 2  if serious trouble (e.g., cannot access command-line argument).");
+  return lines.join("\n") + "\n";
+}
