@@ -1,0 +1,1971 @@
+// ls: list directory contents — a port of GNU coreutils 9.12's ls: the
+// option surface, the long listing's columns, size and time formatting,
+// column layout, sorting, quoting and exit status.
+
+import { Result } from "./grep.tdm";
+
+class LsErr {
+  message: string = "";
+  constructor(message: string) {
+    this.message = message;
+  }
+}
+
+fn usageFail(msg: string): void {
+  throw new LsErr(msg);
+}
+
+class LongOpt2 {
+  name: string = "";
+  arg: string = "none";
+  constructor(name: string, arg: string) {
+    this.name = name;
+    this.arg = arg;
+  }
+}
+
+fn longTable(): LongOpt2[] {
+  const t: LongOpt2[] = [];
+  const add = (n: string, a: string): void => {
+    t.push(new LongOpt2(n, a));
+  };
+  add("all", "none");
+  add("almost-all", "none");
+  add("author", "none");
+  add("escape", "none");
+  add("block-size", "req");
+  add("ignore-backups", "none");
+  add("directory", "none");
+  add("dired", "none");
+  add("color", "opt");
+  add("classify", "opt");
+  add("file-type", "none");
+  add("format", "req");
+  add("full-time", "none");
+  add("group-directories-first", "none");
+  add("no-group", "none");
+  add("human-readable", "none");
+  add("dereference-command-line", "none");
+  add("dereference-command-line-symlink-to-dir", "none");
+  add("si", "none");
+  add("hide", "req");
+  add("hyperlink", "opt");
+  add("indicator-style", "req");
+  add("inode", "none");
+  add("ignore", "req");
+  add("kibibytes", "none");
+  add("dereference", "none");
+  add("literal", "none");
+  add("quote-name", "none");
+  add("hide-control-chars", "none");
+  add("show-control-chars", "none");
+  add("quoting-style", "req");
+  add("reverse", "none");
+  add("recursive", "none");
+  add("size", "none");
+  add("sort", "req");
+  add("time", "req");
+  add("time-style", "req");
+  add("tabsize", "req");
+  add("width", "req");
+  add("context", "none");
+  add("zero", "none");
+  add("help", "none");
+  add("version", "none");
+  return t;
+}
+
+class Opts {
+  prog: string = "ls";
+  outParts: string[] = [];
+  errParts: string[] = [];
+  exitStatus: number = 0;
+  operands: string[] = [];
+
+  all: boolean = false;
+  almost: boolean = false;
+  ignoreBackups: boolean = false;
+  ignorePats: string[] = [];
+  hidePats: string[] = [];
+  dirOnly: boolean = false;
+  recursive: boolean = false;
+  deref: string = "default";
+
+  format: string = "";
+  longFmt: boolean = false;
+
+  inode: boolean = false;
+  blocks: boolean = false;
+  human: number = 0;
+  blockSize: number = 0;
+  blockSizeSet: boolean = false;
+  blockLabel: string = "";
+  kibibytes: boolean = false;
+  classify: string = "none";
+  quoting: string = "literal";
+  quotingSet: boolean = false;
+  hideControl: boolean = false;
+  hideControlSet: boolean = false;
+  showControl: boolean = false;
+
+  sort: string = "name";
+  sortSet: boolean = false;
+  reverse: boolean = false;
+  timeField: string = "mtime";
+  timeSet: boolean = false;
+  cFlag: boolean = false;
+  uFlag: boolean = false;
+  groupDirsFirst: boolean = false;
+
+  numeric: boolean = false;
+  noOwner: boolean = false;
+  noGroup: boolean = false;
+  author: boolean = false;
+  selinux: boolean = false;
+
+  width: number = 0;
+  widthSet: boolean = false;
+  tabsize: number = 8;
+
+  timeStyle: string = "";
+  timeStyleSet: boolean = false;
+  fullTime: boolean = false;
+
+  colorWhen: string = "never";
+  zero: boolean = false;
+  dired: boolean = false;
+  help: boolean = false;
+  version: boolean = false;
+  printedAny: boolean = false;
+}
+
+fn parseCountArg(s: string, what: string): number {
+  if (s === "") usageFail(what + ": ''");
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charAt(i);
+    if (c < "0" || c > "9") usageFail(what + ": '" + s + "'");
+    n = n * 10 + (c.charCodeAt(0) - 48);
+  }
+  return n;
+}
+
+fn setSort(o: Opts, val: string): void {
+  if (val === "none") o.sort = "none";
+  else if (val === "size") o.sort = "size";
+  else if (val === "time") o.sort = "time";
+  else if (val === "version") o.sort = "version";
+  else if (val === "extension") o.sort = "extension";
+  else if (val === "name") o.sort = "name";
+  else if (val === "width") o.sort = "width";
+  else usageFail("invalid argument '" + val + "' for '--sort'");
+  o.sortSet = true;
+}
+
+fn setTimeField(o: Opts, val: string): void {
+  if (val === "atime" || val === "access" || val === "use") o.timeField = "atime";
+  else if (val === "ctime" || val === "status") o.timeField = "ctime";
+  else if (val === "mtime" || val === "modification") o.timeField = "mtime";
+  else if (val === "birth" || val === "creation") o.timeField = "birth";
+  else usageFail("invalid argument '" + val + "' for '--time'");
+  o.timeSet = true;
+}
+
+fn setFormat(o: Opts, val: string): void {
+  if (val === "verbose" || val === "long") o.format = "long";
+  else if (val === "commas") o.format = "commas";
+  else if (val === "horizontal" || val === "across") o.format = "across";
+  else if (val === "vertical") o.format = "vertical";
+  else if (val === "single-column") o.format = "single";
+  else usageFail("invalid argument '" + val + "' for '--format'");
+}
+
+fn setQuoting(o: Opts, val: string): void {
+  const ok = ["literal", "locale", "shell", "shell-always", "shell-escape", "shell-escape-always", "c", "escape"];
+  let found = false;
+  for (const k of ok) if (k === val) found = true;
+  if (!found) usageFail("invalid argument '" + val + "' for '--quoting-style'");
+  o.quoting = val;
+  o.quotingSet = true;
+}
+
+fn setIndicator(o: Opts, val: string): void {
+  if (val === "none" || val === "slash" || val === "file-type" || val === "classify") o.classify = val;
+  else usageFail("invalid argument '" + val + "' for '--indicator-style'");
+}
+
+fn setWhen(o: Opts, val: string, which: string): void {
+  let v = "always";
+  if (val === "always" || val === "yes" || val === "force") v = "always";
+  else if (val === "never" || val === "no" || val === "none") v = "never";
+  else if (val === "auto" || val === "tty" || val === "if-tty") v = "auto";
+  else usageFail("invalid argument '" + val + "' for '--" + which + "'");
+  if (which === "color") o.colorWhen = v;
+}
+
+class LsBlockSpec {
+  factor: number = 1;
+  label: string = "";
+}
+
+fn parseBlockSize(s: string): LsBlockSpec {
+  const spec = new LsBlockSpec();
+  if (s === "") usageFail("invalid --block-size argument ''");
+  let i = 0;
+  let numStr = "";
+  while (i < s.length) {
+    const c = s.charAt(i);
+    if (c >= "0" && c <= "9") {
+      numStr += c;
+      i += 1;
+    } else break;
+  }
+  const suffix = s.substring(i);
+  let digits = 1;
+  if (numStr !== "") digits = Number(numStr);
+  if (digits === 0) usageFail("invalid --block-size argument '" + s + "'");
+  if (suffix === "" || suffix === "B") {
+    spec.factor = digits;
+    spec.label = "";
+    return spec;
+  }
+  const up = suffix.toUpperCase();
+  let base = 1024;
+  let letters = up;
+  let labelTail = "";
+  if (up.endsWith("IB")) {
+    letters = up.substring(0, up.length - 2);
+    labelTail = "iB";
+  } else if (up.endsWith("B")) {
+    base = 1000;
+    letters = up.substring(0, up.length - 1);
+    labelTail = "B";
+  }
+  const units1024 = ["K", "M", "G", "T", "P", "E", "Z", "Y", "R", "Q"];
+  let idx = -1;
+  for (let k = 0; k < units1024.length; k++) if (units1024[k] === letters) idx = k;
+  if (letters === "" || letters === "K") idx = 0;
+  if (idx < 0) usageFail("invalid --block-size argument '" + s + "'");
+  let mult = 1;
+  for (let k = 0; k <= idx; k++) mult = mult * base;
+  spec.factor = digits * mult;
+  if (numStr !== "") {
+    spec.label = "";
+  } else {
+    let letter = units1024[idx];
+    if (base === 1000 && idx === 0) letter = "k";
+    spec.label = letter + labelTail;
+  }
+  return spec;
+}
+
+fn applyLong(o: Opts, name: string, val: string, hasVal: boolean): void {
+  if (name === "all") { o.all = true; return; }
+  if (name === "almost-all") { o.almost = true; return; }
+  if (name === "author") { o.author = true; o.longFmt = true; return; }
+  if (name === "escape") { o.quoting = "escape"; o.quotingSet = true; return; }
+  if (name === "block-size") { const spec = parseBlockSize(val); o.blockSize = spec.factor; o.blockLabel = spec.label; o.blockSizeSet = true; return; }
+  if (name === "ignore-backups") { o.ignoreBackups = true; return; }
+  if (name === "directory") { o.dirOnly = true; return; }
+  if (name === "dired") { o.dired = true; return; }
+  if (name === "color") { setWhen(o, hasVal ? val : "always", "color"); return; }
+  if (name === "classify") {
+    if (hasVal) setWhen(o, val, "classify");
+    o.classify = "classify";
+    return;
+  }
+  if (name === "file-type") { o.classify = "file-type"; return; }
+  if (name === "format") { setFormat(o, val); return; }
+  if (name === "full-time") { o.fullTime = true; o.longFmt = true; return; }
+  if (name === "group-directories-first") { o.groupDirsFirst = true; return; }
+  if (name === "no-group") { o.noGroup = true; o.longFmt = true; return; }
+  if (name === "human-readable") { o.human = 1024; return; }
+  if (name === "dereference-command-line") { o.deref = "H"; return; }
+  if (name === "dereference-command-line-symlink-to-dir") { o.deref = "default"; return; }
+  if (name === "si") { o.human = 1000; return; }
+  if (name === "hide") { o.hidePats.push(val); return; }
+  if (name === "hyperlink") { return; }
+  if (name === "indicator-style") { setIndicator(o, val); return; }
+  if (name === "inode") { o.inode = true; return; }
+  if (name === "ignore") { o.ignorePats.push(val); return; }
+  if (name === "kibibytes") { o.kibibytes = true; return; }
+  if (name === "dereference") { o.deref = "L"; return; }
+  if (name === "literal") { o.quoting = "literal"; o.quotingSet = true; return; }
+  if (name === "quote-name") { o.quoting = "c"; o.quotingSet = true; return; }
+  if (name === "hide-control-chars") { o.hideControl = true; o.hideControlSet = true; return; }
+  if (name === "show-control-chars") { o.hideControl = false; o.hideControlSet = true; o.showControl = true; return; }
+  if (name === "quoting-style") { setQuoting(o, val); return; }
+  if (name === "reverse") { o.reverse = true; return; }
+  if (name === "recursive") { o.recursive = true; return; }
+  if (name === "size") { o.blocks = true; return; }
+  if (name === "sort") { setSort(o, val); return; }
+  if (name === "time") { setTimeField(o, val); return; }
+  if (name === "time-style") { o.timeStyle = val; o.timeStyleSet = true; o.longFmt = true; return; }
+  if (name === "tabsize") { o.tabsize = parseCountArg(val, "invalid tab size"); return; }
+  if (name === "width") { o.width = parseCountArg(val, "invalid line width"); o.widthSet = true; return; }
+  if (name === "context") { o.selinux = true; return; }
+  if (name === "zero") { o.zero = true; return; }
+  if (name === "help") { o.help = true; return; }
+  if (name === "version") { o.version = true; return; }
+  usageFail("unrecognized option '--" + name + "'");
+}
+
+fn applyShort(o: Opts, c: string, val: string, hasVal: boolean): void {
+  if (c === "a") { o.all = true; return; }
+  if (c === "A") { o.almost = true; return; }
+  if (c === "b") { o.quoting = "escape"; o.quotingSet = true; return; }
+  if (c === "B") { o.ignoreBackups = true; return; }
+  if (c === "c") { o.cFlag = true; return; }
+  if (c === "C") { o.format = "vertical"; return; }
+  if (c === "d") { o.dirOnly = true; return; }
+  if (c === "D") { o.dired = true; return; }
+  if (c === "f") { o.all = true; o.sort = "none"; o.sortSet = true; return; }
+  if (c === "F") { o.classify = "classify"; return; }
+  if (c === "g") { o.noOwner = true; o.longFmt = true; return; }
+  if (c === "G") { o.noGroup = true; o.longFmt = true; return; }
+  if (c === "h") { o.human = 1024; return; }
+  if (c === "H") { o.deref = "H"; return; }
+  if (c === "i") { o.inode = true; return; }
+  if (c === "I") { o.ignorePats.push(val); return; }
+  if (c === "k") { o.kibibytes = true; return; }
+  if (c === "l") { o.longFmt = true; return; }
+  if (c === "L") { o.deref = "L"; return; }
+  if (c === "m") { o.format = "commas"; return; }
+  if (c === "n") { o.numeric = true; o.longFmt = true; return; }
+  if (c === "N") { o.quoting = "literal"; o.quotingSet = true; return; }
+  if (c === "o") { o.noGroup = true; o.longFmt = true; return; }
+  if (c === "p") { o.classify = "slash"; return; }
+  if (c === "q") { o.hideControl = true; o.hideControlSet = true; return; }
+  if (c === "Q") { o.quoting = "c"; o.quotingSet = true; return; }
+  if (c === "r") { o.reverse = true; return; }
+  if (c === "R") { o.recursive = true; return; }
+  if (c === "s") { o.blocks = true; return; }
+  if (c === "S") { o.sort = "size"; o.sortSet = true; return; }
+  if (c === "t") { o.sort = "time"; o.sortSet = true; return; }
+  if (c === "T") { o.tabsize = parseCountArg(val, "invalid tab size"); return; }
+  if (c === "u") { o.uFlag = true; return; }
+  if (c === "U") { o.sort = "none"; o.sortSet = true; return; }
+  if (c === "v") { o.sort = "version"; o.sortSet = true; return; }
+  if (c === "w") { o.width = parseCountArg(val, "invalid line width"); o.widthSet = true; return; }
+  if (c === "x") { o.format = "across"; return; }
+  if (c === "X") { o.sort = "extension"; o.sortSet = true; return; }
+  if (c === "Z") { o.selinux = true; return; }
+  if (c === "1") { o.format = "single"; return; }
+  usageFail("invalid option -- '" + c + "'");
+}
+
+fn shortTakesArg(c: string): boolean {
+  return c === "I" || c === "T" || c === "w";
+}
+
+fn parseArgs(argv: string[]): Opts {
+  const o = new Opts();
+  let i = 0;
+  let noMoreOpts = false;
+  while (i < argv.length) {
+    const a = argv[i];
+    i += 1;
+    if (noMoreOpts) {
+      o.operands.push(a);
+      continue;
+    }
+    if (a === "--") {
+      noMoreOpts = true;
+      continue;
+    }
+    if (a.length > 2 && a.substring(0, 2) === "--") {
+      let body = a.substring(2);
+      let val = "";
+      let hasVal = false;
+      const eq = body.indexOf("=");
+      if (eq >= 0) {
+        val = body.substring(eq + 1);
+        body = body.substring(0, eq);
+        hasVal = true;
+      }
+      const table = longTable();
+      let match = "";
+      let matchArg = "none";
+      let exact = false;
+      let ambig = false;
+      for (const lo of table) {
+        if (lo.name === body) {
+          match = lo.name;
+          matchArg = lo.arg;
+          exact = true;
+          break;
+        }
+        if (lo.name.startsWith(body)) {
+          if (match === "") {
+            match = lo.name;
+            matchArg = lo.arg;
+          } else ambig = true;
+        }
+      }
+      if (match === "" || (ambig && !exact)) {
+        usageFail("unrecognized option '--" + body + "'");
+      }
+      if (matchArg === "req" && !hasVal) {
+        if (i >= argv.length) usageFail("option '--" + match + "' requires an argument");
+        val = argv[i];
+        i += 1;
+      }
+      applyLong(o, match, val, hasVal);
+      continue;
+    }
+    if (a.length > 1 && a.charAt(0) === "-") {
+      let k = 1;
+      while (k < a.length) {
+        const c = a.charAt(k);
+        k += 1;
+        if (shortTakesArg(c)) {
+          let val = "";
+          if (k < a.length) {
+            val = a.substring(k);
+            k = a.length;
+          } else {
+            if (i >= argv.length) usageFail("option requires an argument -- '" + c + "'");
+            val = argv[i];
+            i += 1;
+          }
+          applyShort(o, c, val, true);
+        } else {
+          applyShort(o, c, "", false);
+        }
+      }
+      continue;
+    }
+    o.operands.push(a);
+  }
+  return o;
+}
+
+let lsPasswdIds: number[] = [];
+let lsPasswdNames: string[] = [];
+let lsGroupIds: number[] = [];
+let lsGroupNames: string[] = [];
+let lsPasswdLoaded: boolean = false;
+let lsGroupLoaded: boolean = false;
+
+fn lsLoadIds(path: string, ids: number[], names: string[]): void {
+  let text = "";
+  try {
+    text = fs.readFile(path);
+  } catch (e) {
+    text = "";
+  }
+  for (const line of text.split("\n")) {
+    const parts = line.split(":");
+    if (parts.length >= 3) {
+      ids.push(Number(parts[2]));
+      names.push(parts[0]);
+    }
+  }
+}
+
+fn lsLookupId(ids: number[], names: string[], id: number): string {
+  for (let i = 0; i < ids.length; i++) {
+    if (ids[i] === id) return names[i];
+  }
+  return "";
+}
+
+fn lsUserName(uid: number): string {
+  if (!lsPasswdLoaded) {
+    lsPasswdLoaded = true;
+    lsLoadIds("/etc/passwd", lsPasswdIds, lsPasswdNames);
+  }
+  return lsLookupId(lsPasswdIds, lsPasswdNames, uid);
+}
+
+fn lsGroupName(gid: number): string {
+  if (!lsGroupLoaded) {
+    lsGroupLoaded = true;
+    lsLoadIds("/etc/group", lsGroupIds, lsGroupNames);
+  }
+  return lsLookupId(lsGroupIds, lsGroupNames, gid);
+}
+
+fn errnoText(e: any): string {
+  let msg = "";
+  try {
+    msg = String(e);
+  } catch (e2) {
+    msg = "I/O error";
+  }
+  if (msg.indexOf("ENOENT") >= 0) return "No such file or directory";
+  if (msg.indexOf("EACCES") >= 0) return "Permission denied";
+  if (msg.indexOf("ENOTDIR") >= 0) return "Not a directory";
+  if (msg.indexOf("ELOOP") >= 0) return "Too many levels of symbolic links";
+  if (msg.indexOf("ENAMETOOLONG") >= 0) return "File name too long";
+  if (msg.indexOf("EIO") >= 0) return "Input/output error";
+  return msg;
+}
+
+fn pad2ls(n: number): string {
+  return n < 10 ? "0" + String(n) : String(n);
+}
+
+fn padLeftLs(s: string, width: number): string {
+  let out = s;
+  while (out.length < width) out = " " + out;
+  return out;
+}
+
+fn padRightLs(s: string, width: number): string {
+  let out = s;
+  while (out.length < width) out = out + " ";
+  return out;
+}
+
+fn lsModeString(st: any): string {
+  let t = "-";
+  if (st.isDirectory) t = "d";
+  else if (st.isSymbolicLink) t = "l";
+  else if (st.isFIFO) t = "p";
+  else if (st.isSocket) t = "s";
+  else if (st.isBlockDevice) t = "b";
+  else if (st.isCharacterDevice) t = "c";
+  const m = st.mode;
+  let s = t;
+  s += (m & 256) !== 0 ? "r" : "-";
+  s += (m & 128) !== 0 ? "w" : "-";
+  if ((m & 2048) !== 0) s += (m & 64) !== 0 ? "s" : "S";
+  else s += (m & 64) !== 0 ? "x" : "-";
+  s += (m & 32) !== 0 ? "r" : "-";
+  s += (m & 16) !== 0 ? "w" : "-";
+  if ((m & 1024) !== 0) s += (m & 8) !== 0 ? "s" : "S";
+  else s += (m & 8) !== 0 ? "x" : "-";
+  s += (m & 4) !== 0 ? "r" : "-";
+  s += (m & 2) !== 0 ? "w" : "-";
+  if ((m & 512) !== 0) s += (m & 1) !== 0 ? "t" : "T";
+  else s += (m & 1) !== 0 ? "x" : "-";
+  return s;
+}
+
+fn indicatorFor(o: Opts, st: any): string {
+  if (o.classify === "slash") return st.isDirectory ? "/" : "";
+  if (o.classify === "file-type") {
+    if (st.isDirectory) return "/";
+    if (st.isSymbolicLink) return "@";
+    if (st.isFIFO) return "|";
+    if (st.isSocket) return "=";
+    return "";
+  }
+  if (o.classify === "classify") {
+    if (st.isDirectory) return "/";
+    if (st.isSymbolicLink) return "@";
+    if (st.isFIFO) return "|";
+    if (st.isSocket) return "=";
+    if (st.isFile && (st.mode & 73) !== 0) return "*";
+    return "";
+  }
+  return "";
+}
+
+fn utf8OfCode(code: number): number[] {
+  const out: number[] = [];
+  if (code < 128) {
+    out.push(code);
+  } else if (code < 2048) {
+    out.push(192 | (code >> 6));
+    out.push(128 | (code & 63));
+  } else if (code < 65536) {
+    out.push(224 | (code >> 12));
+    out.push(128 | ((code >> 6) & 63));
+    out.push(128 | (code & 63));
+  } else {
+    out.push(240 | (code >> 18));
+    out.push(128 | ((code >> 12) & 63));
+    out.push(128 | ((code >> 6) & 63));
+    out.push(128 | (code & 63));
+  }
+  return out;
+}
+
+fn octal3ls(b: number): string {
+  const o1 = Math.floor(b / 64);
+  const o2 = Math.floor((b % 64) / 8);
+  const o3 = b % 8;
+  return "\\" + String(o1) + String(o2) + String(o3);
+}
+
+fn cEscapeChar(code: number, quote: string): string {
+  if (code === 7) return "\\a";
+  if (code === 8) return "\\b";
+  if (code === 12) return "\\f";
+  if (code === 10) return "\\n";
+  if (code === 13) return "\\r";
+  if (code === 9) return "\\t";
+  if (code === 11) return "\\v";
+  if (code === 92) return "\\\\";
+  if (code === 34 && quote === "c") return "\\\"";
+  return "";
+}
+
+fn shellQuoteUnsuitable(ch: string, atStart: boolean): boolean {
+  if (ch === " " || ch === "\t" || ch === "\n") return true;
+  const specials = "!\"$&'()*;<>?[\\]^`{|}=" ;
+  let i = 0;
+  while (i < specials.length) {
+    if (specials.charAt(i) === ch) return true;
+    i += 1;
+  }
+  if (atStart && (ch === "#" || ch === "~")) return true;
+  const code = ch.charCodeAt(0);
+  if (code < 32 || code === 127) return true;
+  return false;
+}
+
+fn shellNeedsQuote(s: string): boolean {
+  if (s === "") return true;
+  const ch = s.charAt(0);
+  if (ch === "~" || ch === "#") return true;
+  for (let i = 0; i < s.length; i++) {
+    if (shellQuoteUnsuitable(s.charAt(i), i === 0)) return true;
+  }
+  return false;
+}
+
+fn sanitizeNewlines(s: string, zero: boolean): string {
+  if (zero) return s;
+  if (s.indexOf("\n") < 0) return s;
+  const parts: string[] = [];
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charAt(i);
+    if (c === "\n") parts.push("?");
+    else parts.push(c);
+  }
+  return parts.join("");
+}
+
+fn utf8LenOfCode(code: number): number {
+  if (code < 128) return 1;
+  if (code < 2048) return 2;
+  if (code < 65536) return 3;
+  return 4;
+}
+
+fn quoteLiteralName(o: Opts, s: string): string {
+  if (o.showControl) return s;
+  if (o.hideControl) {
+    const parts: string[] = [];
+    let i = 0;
+    while (i < s.length) {
+      let code = s.charCodeAt(i);
+      let step = 1;
+      if (code >= 55296 && code <= 56319 && i + 1 < s.length) {
+        code = s.codePointAt(i);
+        step = 2;
+      }
+      if (code < 32 || code === 127 || code >= 128) {
+        let k = 0;
+        const n = code >= 128 ? utf8LenOfCode(code) : 1;
+        while (k < n) {
+          parts.push("?");
+          k += 1;
+        }
+      } else parts.push(s.substring(i, i + step));
+      i += step;
+    }
+    return parts.join("");
+  }
+  return sanitizeNewlines(s, o.zero);
+}
+
+fn quoteCName(s: string, alwaysQuote: boolean): string {
+  const parts: string[] = [];
+  let needed = alwaysQuote;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 32 || code === 127 || code === 34 || code === 92) needed = true;
+  }
+  if (!needed) return s;
+  parts.push("\"");
+  let i = 0;
+  while (i < s.length) {
+    let code = s.charCodeAt(i);
+    let step = 1;
+    if (code >= 55296 && code <= 56319 && i + 1 < s.length) {
+      code = s.codePointAt(i);
+      step = 2;
+    }
+    const esc = cEscapeChar(code, "c");
+    if (esc !== "") {
+      parts.push(esc);
+    } else if (code >= 32 && code < 127) {
+      parts.push(s.substring(i, i + step));
+    } else {
+      for (const b of utf8OfCode(code)) parts.push(octal3ls(b));
+    }
+    i += step;
+  }
+  parts.push("\"");
+  return parts.join("");
+}
+
+fn quoteEscapeName(s: string, escapeSpace: boolean): string {
+  const parts: string[] = [];
+  let i = 0;
+  while (i < s.length) {
+    let code = s.charCodeAt(i);
+    let step = 1;
+    if (code >= 55296 && code <= 56319 && i + 1 < s.length) {
+      code = s.codePointAt(i);
+      step = 2;
+    }
+    const esc = cEscapeChar(code, "escape");
+    if (esc !== "") {
+      parts.push(esc);
+    } else if (code === 32 && escapeSpace) {
+      parts.push("\\ ");
+    } else if (code >= 32 && code < 127) {
+      parts.push(s.substring(i, i + step));
+    } else {
+      for (const b of utf8OfCode(code)) parts.push(octal3ls(b));
+    }
+    i += step;
+  }
+  return parts.join("");
+}
+
+fn shellSingleQuote(s: string): string {
+  return "'" + s + "'";
+}
+
+fn shellQuoteName(s: string, always: boolean, escapeControls: boolean): string {
+  if (!always && !shellNeedsQuote(s)) {
+    if (!escapeControls) return s;
+    let hasCtrl = false;
+    for (let i = 0; i < s.length; i++) {
+      const code = s.charCodeAt(i);
+      if (code < 32 || code === 127 || code >= 128) hasCtrl = true;
+    }
+    if (!hasCtrl) return s;
+  }
+  let hasSingle = false;
+  let hasDoubleSpecial = false;
+  let hasCtrl = false;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code === 39) hasSingle = true;
+    if (code === 34 || code === 36 || code === 92 || code === 96) hasDoubleSpecial = true;
+    if (code < 32 || code === 127 || code >= 128) hasCtrl = true;
+  }
+  if (!escapeControls) hasCtrl = false;
+  const parts: string[] = [];
+  if (!hasCtrl) {
+    if (!hasSingle) return shellSingleQuote(s);
+    if (!hasDoubleSpecial) return "\"" + s + "\"";
+  }
+  if (hasSingle && !hasDoubleSpecial) {
+    return "\"" + s + "\"";
+  }
+  if (!hasSingle) {
+    let i = 0;
+    let run = 0;
+    let open = true;
+    let acc = "'";
+    while (i < s.length) {
+      const code = s.charCodeAt(i);
+      if (code >= 32 && code < 127) {
+        i += 1;
+        continue;
+      }
+      acc += s.substring(run, i);
+      acc += "'";
+      const esc = cEscapeChar(code, "escape");
+      if (esc !== "") acc += "$'" + esc + "'";
+      else {
+        let escb = "";
+        for (const b of utf8OfCode(code)) escb += octal3ls(b);
+        acc += "$'" + escb + "'";
+      }
+      acc += "'";
+      i += 1;
+      run = i;
+    }
+    acc += s.substring(run);
+    acc += "'";
+    return acc;
+  }
+  if (!hasDoubleSpecial && !hasCtrl) return "\"" + s + "\"";
+  if (!hasDoubleSpecial) {
+    return "\"" + s + "\"";
+  }
+  if (!hasCtrl) {
+    let body = "";
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charAt(i);
+      if (c === "\"" || c === "\\" || c === "$" || c === "`") body += "\\" + c;
+      else body += c;
+    }
+    return "\"" + body + "\"";
+  }
+  return "'" + s.replace("'", "") + "'";
+}
+
+fn quoteLocaleName(s: string): string {
+  return "'" + quoteEscapeLocale(s) + "'";
+}
+
+fn quoteEscapeLocale(s: string): string {
+  const parts: string[] = [];
+  let i = 0;
+  while (i < s.length) {
+    let code = s.charCodeAt(i);
+    let step = 1;
+    if (code >= 55296 && code <= 56319 && i + 1 < s.length) {
+      code = s.codePointAt(i);
+      step = 2;
+    }
+    if (code === 39) parts.push("\\'");
+    else {
+      const esc = cEscapeChar(code, "escape");
+      if (esc !== "") parts.push(esc);
+      else if (code >= 32 && code < 127) parts.push(s.substring(i, i + step));
+      else for (const b of utf8OfCode(code)) parts.push(octal3ls(b));
+    }
+    i += step;
+  }
+  return parts.join("");
+}
+
+fn quoteName(o: Opts, s: string): string {
+  const q = o.quoting;
+  if (q === "literal") return quoteLiteralName(o, s);
+  if (q === "shell") return sanitizeNewlines(shellQuoteName(s, false, false), o.zero);
+  if (q === "shell-always") return sanitizeNewlines(shellQuoteName(s, true, false), o.zero);
+  if (q === "shell-escape") return shellQuoteName(s, false, true);
+  if (q === "shell-escape-always") return shellQuoteName(s, true, true);
+  if (q === "c") return quoteCName(s, true);
+  if (q === "escape") return quoteEscapeName(s, true);
+  if (q === "locale") return quoteLocaleName(s);
+  return quoteLiteralName(o, s);
+}
+
+fn humanAmount(n: number, base: number, suffixLetters: string): string {
+  if (n < base) return String(n) + suffixLetters;
+  const units = base === 1024 ? ["K", "M", "G", "T", "P", "E", "Z", "Y", "R", "Q"] : ["k", "M", "G", "T", "P", "E", "Z", "Y", "R", "Q"];
+  let idx = 0;
+  let scale = base;
+  while (n >= scale * base && idx + 1 < units.length) {
+    scale = scale * base;
+    idx += 1;
+  }
+  const letter = units[idx];
+  const scaled = n / scale;
+  let out = "";
+  if (scaled < 10) {
+    const tenths = Math.ceil(n * 10 / scale);
+    const whole = Math.floor(tenths / 10);
+    const frac = tenths - whole * 10;
+    if (frac === 0) out = String(whole) + ".0";
+    else out = String(whole) + "." + String(frac);
+  } else {
+    out = String(Math.ceil(scaled));
+  }
+  return out + letter + suffixLetters;
+}
+
+fn blockSpecLabel(o: Opts): string {
+  if (o.blockSizeSet) return o.blockLabel;
+  if (o.human !== 0) return "";
+  return "";
+}
+
+fn blockDivisor(o: Opts): number {
+  if (o.blockSizeSet) return o.blockSize;
+  if (o.human === 1000) return 1000;
+  if (o.human === 1024) return 1024;
+  return 1024;
+}
+
+fn formatBlocks(o: Opts, n: number): string {
+  if (o.blockSizeSet) {
+    const d = o.blockSize;
+    const q = Math.ceil((n * 512) / d);
+    return String(q) + blockSpecLabel(o);
+  }
+  if (o.human === 1024) return humanAmount(n * 512, 1024, "");
+  if (o.human === 1000) return humanAmount(n * 512, 1000, "");
+  return String(Math.floor((n * 512) / 1024));
+}
+
+fn formatTotal(o: Opts, n: number): string {
+  if (o.blockSizeSet) {
+    const d = o.blockSize;
+    const q = Math.ceil((n * 512) / d);
+    return String(q) + blockSpecLabel(o);
+  }
+  if (o.human === 1024) return humanAmount(n * 512, 1024, "");
+  if (o.human === 1000) return humanAmount(n * 512, 1000, "");
+  return String(Math.floor((n * 512) / 1024));
+}
+
+fn formatSize(o: Opts, n: number): string {
+  if (o.blockSizeSet) {
+    const d = o.blockSize;
+    const q = Math.ceil(n / d);
+    return String(q) + blockSpecLabel(o);
+  }
+  if (o.human === 1024) return humanAmount(n, 1024, "");
+  if (o.human === 1000) return humanAmount(n, 1000, "");
+  return String(n);
+}
+
+class LsTime {
+  year: number = 1970;
+  mon: number = 0;
+  day: number = 1;
+  hour: number = 0;
+  min: number = 0;
+  sec: number = 0;
+  wday: number = 0;
+  yday: number = 0;
+  tzoff: number = 0;
+  epoch: number = 0;
+}
+
+fn timeParts(ms: number): LsTime {
+  const d = new Date(ms);
+  const t = new LsTime();
+  t.year = d.getFullYear();
+  t.mon = d.getMonth();
+  t.day = d.getDate();
+  t.hour = d.getHours();
+  t.min = d.getMinutes();
+  t.sec = d.getSeconds();
+  t.wday = d.getDay();
+  t.tzoff = -d.getTimezoneOffset() * 60;
+  t.epoch = Math.floor(ms / 1000);
+  const start = new Date(t.year, 0, 1, 0, 0, 0, 0);
+  t.yday = Math.floor((d.getTime() - start.getTime()) / 86400000);
+  return t;
+}
+
+fn monthAbbr(m: number): string {
+  const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return names[m];
+}
+
+fn monthFull(m: number): string {
+  const names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  return names[m];
+}
+
+fn dayAbbr(w: number): string {
+  const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  return names[w];
+}
+
+fn dayFull(w: number): string {
+  const names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  return names[w];
+}
+
+fn tzOffsetText(offSec: number): string {
+  let s = "+";
+  let v = offSec;
+  if (v < 0) {
+    s = "-";
+    v = -v;
+  }
+  const h = Math.floor(v / 3600);
+  const m = Math.floor((v % 3600) / 60);
+  return s + pad2ls(h) + pad2ls(m);
+}
+
+fn formatTimeFormat(fmt: string, t: LsTime, nsec: number): string {
+  const parts: string[] = [];
+  let i = 0;
+  while (i < fmt.length) {
+    const c = fmt.charAt(i);
+    if (c !== "%") {
+      parts.push(c);
+      i += 1;
+      continue;
+    }
+    i += 1;
+    if (i >= fmt.length) break;
+    const d = fmt.charAt(i);
+    i += 1;
+    if (d === "%") parts.push("%");
+    else if (d === "Y") parts.push(String(t.year));
+    else if (d === "y") parts.push(pad2ls(t.year % 100));
+    else if (d === "m") parts.push(pad2ls(t.mon + 1));
+    else if (d === "d") parts.push(pad2ls(t.day));
+    else if (d === "e") parts.push(padLeftLs(String(t.day), 2));
+    else if (d === "H") parts.push(pad2ls(t.hour));
+    else if (d === "I") {
+      let h12 = t.hour % 12;
+      if (h12 === 0) h12 = 12;
+      parts.push(pad2ls(h12));
+    }
+    else if (d === "M") parts.push(pad2ls(t.min));
+    else if (d === "S") parts.push(pad2ls(t.sec));
+    else if (d === "b" || d === "h") parts.push(monthAbbr(t.mon));
+    else if (d === "B") parts.push(monthFull(t.mon));
+    else if (d === "a") parts.push(dayAbbr(t.wday));
+    else if (d === "A") parts.push(dayFull(t.wday));
+    else if (d === "j") parts.push(padLeftLs(String(t.yday + 1), 3));
+    else if (d === "F") parts.push(String(t.year) + "-" + pad2ls(t.mon + 1) + "-" + pad2ls(t.day));
+    else if (d === "T") parts.push(pad2ls(t.hour) + ":" + pad2ls(t.min) + ":" + pad2ls(t.sec));
+    else if (d === "R") parts.push(pad2ls(t.hour) + ":" + pad2ls(t.min));
+    else if (d === "N") {
+      let ns = String(nsec);
+      while (ns.length < 9) ns = "0" + ns;
+      parts.push(ns);
+    }
+    else if (d === "z") parts.push(tzOffsetText(t.tzoff));
+    else if (d === "p") parts.push(t.hour < 12 ? "AM" : "PM");
+    else if (d === "s") parts.push(String(t.epoch));
+    else if (d === "n") parts.push("\n");
+    else if (d === "t") parts.push("\t");
+    else if (d === "C") parts.push(pad2ls(Math.floor(t.year / 100)));
+    else if (d === "k") parts.push(padLeftLs(String(t.hour), 2));
+    else if (d === "l") {
+      let h12 = t.hour % 12;
+      if (h12 === 0) h12 = 12;
+      parts.push(padLeftLs(String(h12), 2));
+    }
+    else parts.push("%" + d);
+  }
+  return parts.join("");
+}
+
+fn formatLsDate(o: Opts, ms: number, nowMs: number): string {
+  const t = timeParts(ms);
+  const nsec = Math.floor((ms - Math.floor(ms / 1000) * 1000) * 1000000);
+  let style = o.timeStyle;
+  if (o.fullTime) style = "full-iso";
+  if (style === "") style = "locale";
+  if (style === "full-iso") return formatTimeFormat("%Y-%m-%d %H:%M:%S.%N %z", t, nsec);
+  if (style === "long-iso") return formatTimeFormat("%Y-%m-%d %H:%M", t, nsec);
+  if (style === "iso") {
+    const recent = (nowMs - ms) < 15778476000 && (ms - nowMs) < 3600000;
+    if (recent) return formatTimeFormat("%m-%d %H:%M", t, nsec);
+    return formatTimeFormat("%Y-%m-%d ", t, nsec);
+  }
+  if (style === "locale") {
+    const recent = (nowMs - ms) < 15778476000 && (ms - nowMs) < 3600000;
+    if (recent) return formatTimeFormat("%b %e %H:%M", t, nsec);
+    return formatTimeFormat("%b %e  %Y", t, nsec);
+  }
+  let fmt = style;
+  if (fmt.substring(0, 1) === "+") fmt = fmt.substring(1);
+  const nl = fmt.indexOf("\n");
+  if (nl >= 0) {
+    const f1 = fmt.substring(0, nl);
+    const f2 = fmt.substring(nl + 1);
+    const recent = (nowMs - ms) < 15778476000 && (ms - nowMs) < 3600000;
+    return formatTimeFormat(recent ? f2 : f1, t, nsec);
+  }
+  return formatTimeFormat(fmt, t, nsec);
+}
+
+class Entry {
+  name: string = "";
+  path: string = "";
+  st: any = null;
+  link: string = "";
+  isDir: boolean = false;
+  isLink: boolean = false;
+  dirLike: boolean = false;
+  ext: string = "";
+  outName: string = "";
+  wid: number = 0;
+}
+
+fn cmpStrC(a: string, b: string): number {
+  const n = a.length < b.length ? a.length : b.length;
+  for (let i = 0; i < n; i++) {
+    const x = a.charCodeAt(i);
+    const y = b.charCodeAt(i);
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  if (a.length === b.length) return 0;
+  return a.length < b.length ? -1 : 1;
+}
+
+fn verOrderChar(c: number): number {
+  if (c === 126) return -2;
+  if (c >= 48 && c <= 57) return 0;
+  if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) return c;
+  return c + 256;
+}
+
+fn verOrderAt(s: string, pos: number, len: number): number {
+  if (pos === len) return -1;
+  return verOrderChar(s.charCodeAt(pos));
+}
+
+fn verRevCmp(a: string, alen: number, b: string, blen: number): number {
+  let i = 0;
+  let j = 0;
+  while (i < alen || j < blen) {
+    let firstDiff = 0;
+    while ((i < alen && !(a.charCodeAt(i) >= 48 && a.charCodeAt(i) <= 57)) || (j < blen && !(b.charCodeAt(j) >= 48 && b.charCodeAt(j) <= 57))) {
+      const c1 = verOrderAt(a, i, alen);
+      const c2 = verOrderAt(b, j, blen);
+      if (c1 !== c2) return c1 < c2 ? -1 : 1;
+      i += 1;
+      j += 1;
+    }
+    while (i < alen && a.charAt(i) === "0") i += 1;
+    while (j < blen && b.charAt(j) === "0") j += 1;
+    while (i < alen && j < blen && a.charCodeAt(i) >= 48 && a.charCodeAt(i) <= 57 && b.charCodeAt(j) >= 48 && b.charCodeAt(j) <= 57) {
+      if (firstDiff === 0) firstDiff = a.charCodeAt(i) - b.charCodeAt(j);
+      i += 1;
+      j += 1;
+    }
+    if (i < alen && a.charCodeAt(i) >= 48 && a.charCodeAt(i) <= 57) return 1;
+    if (j < blen && b.charCodeAt(j) >= 48 && b.charCodeAt(j) <= 57) return -1;
+    if (firstDiff !== 0) return firstDiff < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+fn isAlphaC(c: number): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+fn isAlnumC(c: number): boolean {
+  return isAlphaC(c) || (c >= 48 && c <= 57);
+}
+
+fn filePrefixLen(s: string): number {
+  const n = s.length;
+  let prefixlen = 0;
+  let i = 0;
+  while (true) {
+    if (i >= n) return prefixlen;
+    i += 1;
+    prefixlen = i;
+    while (i + 1 < n && s.charAt(i) === "." && (isAlphaC(s.charCodeAt(i + 1)) || s.charAt(i + 1) === "~")) {
+      i += 2;
+      while (i < n && (isAlnumC(s.charCodeAt(i)) || s.charAt(i) === "~")) i += 1;
+    }
+  }
+  return prefixlen;
+}
+
+fn fileVerCmp(a: string, b: string): number {
+  if (a === "" && b === "") return 0;
+  if (a === "") return -1;
+  if (b === "") return 1;
+  if (a.charAt(0) === ".") {
+    if (b.charAt(0) !== ".") return -1;
+    const adot = a.length === 1;
+    const bdot = b.length === 1;
+    if (adot) return bdot ? 0 : -1;
+    if (bdot) return 1;
+    const adotdot = a.length === 2 && a.charAt(1) === ".";
+    const bdotdot = b.length === 2 && b.charAt(1) === ".";
+    if (adotdot) return bdotdot ? 0 : -1;
+    if (bdotdot) return 1;
+  } else if (b.charAt(0) === ".") return 1;
+  const aprefix = filePrefixLen(a);
+  const bprefix = filePrefixLen(b);
+  const onePass = aprefix === a.length && bprefix === b.length;
+  const result = verRevCmp(a, aprefix, b, bprefix);
+  if (result !== 0 || onePass) return result;
+  return verRevCmp(a, a.length, b, b.length);
+}
+
+fn extOf(name: string): string {
+  const i = name.lastIndexOf(".");
+  if (i <= 0) return "";
+  return name.substring(i);
+}
+
+fn timeOf(o: Opts, e: Entry): number {
+  if (o.timeField === "atime") return e.st.atimeMs;
+  if (o.timeField === "ctime") return e.st.ctimeMs;
+  if (o.timeField === "birth") return e.st.ctimeMs;
+  return e.st.mtimeMs;
+}
+
+fn cmpBase(o: Opts, a: Entry, b: Entry): number {
+  if (o.sort === "none") return 0;
+  if (o.sort === "size") {
+    if (a.st.size !== b.st.size) return a.st.size > b.st.size ? -1 : 1;
+    return cmpStrC(a.name, b.name);
+  }
+  if (o.sort === "time") {
+    const ta = timeOf(o, a);
+    const tb = timeOf(o, b);
+    if (ta !== tb) return ta > tb ? -1 : 1;
+    return cmpStrC(a.name, b.name);
+  }
+  if (o.sort === "version") {
+    const v = fileVerCmp(a.name, b.name);
+    if (v !== 0) return v;
+    return cmpStrC(a.name, b.name);
+  }
+  if (o.sort === "extension") {
+    const x = extOf(a.name);
+    const y = extOf(b.name);
+    const c = cmpStrC(x, y);
+    if (c !== 0) return c;
+    return cmpStrC(a.name, b.name);
+  }
+  if (o.sort === "width") {
+    if (a.wid !== b.wid) return a.wid > b.wid ? -1 : 1;
+    return cmpStrC(a.name, b.name);
+  }
+  return cmpStrC(a.name, b.name);
+}
+
+fn cmpEntries(o: Opts, a: Entry, b: Entry): number {
+  if (o.groupDirsFirst) {
+    if (a.dirLike !== b.dirLike) return a.dirLike ? -1 : 1;
+  }
+  return cmpBase(o, a, b);
+}
+
+fn sortEntries(o: Opts, arr: Entry[]): void {
+  const n = arr.length;
+  if (n < 2 || o.sort === "none") return;
+  // bottom-up merge sort, stable
+  const scratch: Entry[] = [];
+  for (let i = 0; i < n; i++) scratch.push(arr[i]);
+  let width = 1;
+  while (width < n) {
+    let left = 0;
+    while (left < n) {
+      const mid = left + width < n ? left + width : n;
+      const right = left + 2 * width < n ? left + 2 * width : n;
+      let i = left;
+      let j = mid;
+      let k = left;
+      while (i < mid && j < right) {
+        let c = cmpEntries(o, arr[j], arr[i]);
+        if (c < 0) {
+          scratch[k] = arr[j];
+          j += 1;
+        } else {
+          scratch[k] = arr[i];
+          i += 1;
+        }
+        k += 1;
+      }
+      while (i < mid) {
+        scratch[k] = arr[i];
+        i += 1;
+        k += 1;
+      }
+      while (j < right) {
+        scratch[k] = arr[j];
+        j += 1;
+        k += 1;
+      }
+      left += 2 * width;
+    }
+    for (let i = 0; i < n; i++) arr[i] = scratch[i];
+    width = width * 2;
+  }
+  if (o.reverse) {
+    if (o.groupDirsFirst) {
+      let s = 0;
+      while (s < n) {
+        let t = s;
+        while (t < n && arr[t].dirLike === arr[s].dirLike) t += 1;
+        let x = s;
+        let y = t - 1;
+        while (x < y) {
+          const tmp = arr[x];
+          arr[x] = arr[y];
+          arr[y] = tmp;
+          x += 1;
+          y -= 1;
+        }
+        s = t;
+      }
+    } else {
+      let x = 0;
+      let y = n - 1;
+      while (x < y) {
+        const tmp = arr[x];
+        arr[x] = arr[y];
+        arr[y] = tmp;
+        x += 1;
+        y -= 1;
+      }
+    }
+  }
+}
+
+fn lsErr(o: Opts, msg: string, serious: boolean): void {
+  o.errParts.push(o.prog + ": " + msg + "\n");
+  if (serious) o.exitStatus = 2;
+  else if (o.exitStatus === 0) o.exitStatus = 1;
+}
+
+fn quotedForError(s: string): string {
+  return "'" + s + "'";
+}
+
+fn entryNameOut(o: Opts, e: Entry): string {
+  let out = quoteName(o, e.name);
+  if (e.st !== null) {
+    if (o.format === "long" && e.st.isSymbolicLink && o.deref !== "L") return out;
+    out += indicatorFor(o, e.st);
+  }
+  return out;
+}
+
+fn prepareNames(o: Opts, entries: Entry[]): void {
+  const n = entries.length;
+  let wInode = 0;
+  let wBlocks = 0;
+  const inodeStr: string[] = [];
+  const blocksStr: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const e = entries[i];
+    const ins = String(e.st.ino);
+    inodeStr.push(ins);
+    if (ins.length > wInode) wInode = ins.length;
+    const bs = formatBlocks(o, e.st.blocks);
+    blocksStr.push(bs);
+    if (bs.length > wBlocks) wBlocks = bs.length;
+  }
+  for (let i = 0; i < n; i++) {
+    const e = entries[i];
+    let out = entryNameOut(o, e);
+    if (o.format !== "long") {
+      if (o.selinux) out = "? " + out;
+      if (o.format === "commas") {
+        if (o.blocks) out = blocksStr[i] + " " + out;
+        if (o.inode) out = inodeStr[i] + " " + out;
+      } else {
+        if (o.blocks) out = padLeftLs(blocksStr[i], wBlocks) + " " + out;
+        if (o.inode) out = padLeftLs(inodeStr[i], wInode) + " " + out;
+      }
+    }
+    e.outName = out;
+    e.wid = dispWidth(out);
+  }
+}
+
+fn dispWidth(s: string): number {
+  let w = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 32 && c < 127) w += 1;
+  }
+  return w;
+}
+
+fn indentOut(from: number, to: number, tabsize: number): string {
+  if (to <= from) return "";
+  const parts: string[] = [];
+  let pos = from;
+  while (pos < to) {
+    if (tabsize !== 0 && Math.floor(to / tabsize) > Math.floor((pos + 1) / tabsize)) {
+      parts.push("\t");
+      pos += tabsize - (pos % tabsize);
+    } else {
+      parts.push(" ");
+      pos += 1;
+    }
+  }
+  return parts.join("");
+}
+
+fn outputWidth(o: Opts): number {
+  if (o.widthSet) return o.width;
+  return 80;
+}
+
+fn printSingle(o: Opts, entries: Entry[]): void {
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    o.outParts.push(e.outName + (o.zero ? "\u0000" : "\n"));
+  }
+}
+
+fn columnWidthsFor(o: Opts, entries: Entry[], cols: number, byColumns: boolean): number[] {
+  const widths: number[] = [];
+  for (let i = 0; i < cols; i++) widths.push(i < cols - 1 ? 3 : 1);
+  const n = entries.length;
+  const rows = Math.floor((n + cols - 1) / cols);
+  for (let f = 0; f < n; f++) {
+    const e = entries[f];
+    const nameLen = e.wid;
+    const idx = byColumns ? Math.floor(f / rows) : (f % cols);
+    const realLen = nameLen + (idx === cols - 1 ? 0 : 2);
+    if (realLen > widths[idx]) widths[idx] = realLen;
+  }
+  return widths;
+}
+
+fn colsFit(o: Opts, entries: Entry[], cols: number, byColumns: boolean, limit: number): boolean {
+  if (limit === 0) return true;
+  const widths = columnWidthsFor(o, entries, cols, byColumns);
+  let sum = 0;
+  for (const w of widths) sum += w;
+  return sum <= limit;
+}
+
+fn chooseCols(o: Opts, entries: Entry[], byColumns: boolean): number {
+  const n = entries.length;
+  const limit = outputWidth(o);
+  if (n === 0) return 1;
+  let maxCols = n;
+  if (limit !== 0) {
+    const mc = Math.ceil(limit / 3);
+    if (mc < n) maxCols = mc;
+  }
+  let cols = maxCols;
+  while (cols > 1 && !colsFit(o, entries, cols, byColumns, limit)) cols -= 1;
+  return cols;
+}
+
+fn printColumns(o: Opts, entries: Entry[], across: boolean): void {
+  const n = entries.length;
+  if (n === 0) return;
+  const limit = outputWidth(o);
+  const cols = chooseCols(o, entries, !across);
+  const widths = columnWidthsFor(o, entries, cols, !across);
+  if (!across) {
+    const rows = Math.floor((n + cols - 1) / cols);
+    for (let r = 0; r < rows; r++) {
+      let line = "";
+      let pos = 0;
+      let c = 0;
+      while (c < cols) {
+        const idx = c * rows + r;
+        if (idx >= n) break;
+        const e = entries[idx];
+        line += e.outName;
+        if (idx + rows >= n) break;
+        const maxLen = widths[c];
+        line += indentOut(pos + e.wid, pos + maxLen, o.tabsize);
+        pos += maxLen;
+        c += 1;
+      }
+      o.outParts.push(line + (o.zero ? "\u0000" : "\n"));
+    }
+    return;
+  }
+  let pos = 0;
+  let line = "";
+  let prevLen = 0;
+  let prevCol = 0;
+  for (let f = 0; f < n; f++) {
+    const col = f % cols;
+    if (col === 0 && f > 0) {
+      o.outParts.push(line + (o.zero ? "\u0000" : "\n"));
+      line = "";
+      pos = 0;
+    } else if (col > 0) {
+      line += indentOut(pos + prevLen, pos + widths[prevCol], o.tabsize);
+      pos += widths[prevCol];
+    }
+    const e = entries[f];
+    line += e.outName;
+    prevLen = e.wid;
+    prevCol = col;
+  }
+  o.outParts.push(line + (o.zero ? "\u0000" : "\n"));
+}
+
+fn printCommas(o: Opts, entries: Entry[]): void {
+  const n = entries.length;
+  const limit = outputWidth(o);
+  let line = "";
+  let pos = 0;
+  for (let i = 0; i < n; i++) {
+    const e = entries[i];
+    const len = limit !== 0 ? e.wid : 0;
+    if (i !== 0) {
+      const nextPos = 2 + (i < n - 1 ? 1 : 0) + pos + len;
+      if (limit === 0 || nextPos <= limit) {
+        pos += 2;
+        line += ", ";
+      } else {
+        pos = 0;
+        o.outParts.push(line + "," + (o.zero ? "\u0000" : "\n"));
+        line = "";
+      }
+    }
+    line += e.outName;
+    pos += len;
+  }
+  if (n > 0) o.outParts.push(line + (o.zero ? "\u0000" : "\n"));
+}
+
+fn longNameFor(o: Opts, e: Entry): string {
+  let s = e.outName;
+  if (e.st !== null && e.st.isSymbolicLink && o.deref !== "L") {
+    let target = e.link;
+    let ind = "";
+    try {
+      const tst = fs.stat(e.path);
+      ind = indicatorFor(o, tst);
+    } catch (err) {
+      ind = "";
+    }
+    s += " -> " + quoteName(o, target) + ind;
+  }
+  return s;
+}
+
+fn printLong(o: Opts, entries: Entry[], nowMs: number): void {
+  const n = entries.length;
+  const blocksStr: string[] = [];
+  const inodeStr: string[] = [];
+  const nlinkStr: string[] = [];
+  const ownerStr: string[] = [];
+  const groupStr: string[] = [];
+  const sizeStr: string[] = [];
+  const dateStr: string[] = [];
+  const modeStr: string[] = [];
+  const nameStr: string[] = [];
+  let wBlocks = 0;
+  let wInode = 0;
+  let wNlink = 0;
+  let wOwner = 0;
+  let wGroup = 0;
+  let wSize = 0;
+  let wDate = 0;
+  for (let i = 0; i < n; i++) {
+    const e = entries[i];
+    const st = e.st;
+    const bs = formatBlocks(o, st.blocks);
+    blocksStr.push(bs);
+    if (bs.length > wBlocks) wBlocks = bs.length;
+    const ins = String(st.ino);
+    inodeStr.push(ins);
+    if (ins.length > wInode) wInode = ins.length;
+    const nls = String(st.nlink);
+    nlinkStr.push(nls);
+    if (nls.length > wNlink) wNlink = nls.length;
+    let ow = String(st.uid);
+    if (!o.numeric) {
+      const un = lsUserName(st.uid);
+      if (un !== "") ow = un;
+    }
+    ownerStr.push(ow);
+    if (ow.length > wOwner) wOwner = ow.length;
+    let gw = String(st.gid);
+    if (!o.numeric) {
+      const gn = lsGroupName(st.gid);
+      if (gn !== "") gw = gn;
+    }
+    groupStr.push(gw);
+    if (gw.length > wGroup) wGroup = gw.length;
+    let sz = "";
+    if (st.isBlockDevice || st.isCharacterDevice) sz = String(st.rdev >> 8) + ", " + String(st.rdev & 255);
+    else sz = formatSize(o, st.size);
+    sizeStr.push(sz);
+    if (sz.length > wSize) wSize = sz.length;
+    const ds = formatLsDate(o, timeOf(o, e), nowMs);
+    dateStr.push(ds);
+    if (ds.length > wDate) wDate = ds.length;
+    modeStr.push(lsModeString(st));
+    nameStr.push(longNameFor(o, e));
+  }
+  for (let i = 0; i < n; i++) {
+    let line = "";
+    if (o.inode) line += padLeftLs(inodeStr[i], wInode) + " ";
+    if (o.blocks) line += padLeftLs(blocksStr[i], wBlocks) + " ";
+    line += modeStr[i] + " " + padLeftLs(nlinkStr[i], wNlink);
+    if (!o.noOwner) line += " " + (o.numeric ? padLeftLs(ownerStr[i], wOwner) : padRightLs(ownerStr[i], wOwner));
+    if (o.author) line += " " + (o.numeric ? padLeftLs(ownerStr[i], wOwner) : padRightLs(ownerStr[i], wOwner));
+    if (!o.noGroup) line += " " + (o.numeric ? padLeftLs(groupStr[i], wGroup) : padRightLs(groupStr[i], wGroup));
+    if (o.selinux) line += " ?";
+    line += " " + padLeftLs(sizeStr[i], wSize) + " " + dateStr[i] + " " + nameStr[i];
+    o.outParts.push(line + (o.zero ? "\u0000" : "\n"));
+  }
+}
+
+fn matchGlobStar(pat: string, s: string): boolean {
+  // glob match with * ? and [..] classes
+  let pi = 0;
+  let si = 0;
+  let star = -1;
+  let mark = 0;
+  while (si < s.length) {
+    if (pi < pat.length) {
+      const pc = pat.charAt(pi);
+      if (pc === "*") {
+        star = pi;
+        mark = si;
+        pi += 1;
+        continue;
+      }
+      if (pc === "?" || pc === s.charAt(si)) {
+        pi += 1;
+        si += 1;
+        continue;
+      }
+      if (pc === "[") {
+        const close = pat.indexOf("]", pi + 1);
+        if (close > 0) {
+          let neg = false;
+          let k = pi + 1;
+          if (k < close && (pat.charAt(k) === "!" || pat.charAt(k) === "^")) {
+            neg = true;
+            k += 1;
+          }
+          let matched = false;
+          const c = s.charAt(si);
+          while (k < close) {
+            if (k + 2 < close && pat.charAt(k + 1) === "-") {
+              if (c >= pat.charAt(k) && c <= pat.charAt(k + 2)) matched = true;
+              k += 3;
+            } else {
+              if (c === pat.charAt(k)) matched = true;
+              k += 1;
+            }
+          }
+          if (neg) matched = !matched;
+          if (matched) {
+            pi = close + 1;
+            si += 1;
+            continue;
+          }
+        }
+      }
+    }
+    if (star >= 0) {
+      pi = star + 1;
+      mark += 1;
+      si = mark;
+      continue;
+    }
+    return false;
+  }
+  while (pi < pat.length && pat.charAt(pi) === "*") pi += 1;
+  return pi === pat.length;
+}
+
+fn ignoredName(o: Opts, name: string): boolean {
+  for (const pat of o.ignorePats) {
+    if (matchGlobStar(pat, name)) return true;
+  }
+  if (!o.all && !o.almost) {
+    for (const pat of o.hidePats) {
+      if (matchGlobStar(pat, name)) return true;
+    }
+  }
+  return false;
+}
+
+fn makeEntry(o: Opts, fsPath: string, name: string): Entry | null {
+  const e = new Entry();
+  e.name = name;
+  e.path = fsPath;
+  let st: any = null;
+  try {
+    if (o.deref === "L") st = fs.stat(fsPath);
+    else st = fs.lstat(fsPath);
+  } catch (err) {
+    lsErr(o, "cannot access " + quotedForError(fsPath) + ": " + errnoText(err), false);
+    return null;
+  }
+  e.st = st;
+  e.isDir = st.isDirectory;
+  e.isLink = st.isSymbolicLink;
+  e.dirLike = st.isDirectory;
+  if (st.isSymbolicLink) {
+    try {
+      const tst = fs.stat(fsPath);
+      if (tst.isDirectory) e.dirLike = true;
+    } catch (terr) {
+      e.dirLike = false;
+    }
+  }
+  e.ext = extOf(name);
+  if (st.isSymbolicLink) {
+    try {
+      e.link = fs.readlink(fsPath);
+    } catch (err) {
+      e.link = "";
+    }
+  }
+  return e;
+}
+
+fn joinPathLs(dir: string, name: string): string {
+  if (dir === "") return name;
+  if (dir.charAt(dir.length - 1) === "/") return dir + name;
+  return dir + "/" + name;
+}
+
+fn buildDirEntries(o: Opts, fsPath: string, names: string[]): Entry[] {
+  const list: Entry[] = [];
+  const all: string[] = [];
+  if (o.all) {
+    all.push(".");
+    all.push("..");
+  }
+  for (const n of names) all.push(n);
+  for (const n of all) {
+    if (n !== "." && n !== "..") {
+      if (n.charAt(0) === "." && !o.all && !o.almost) continue;
+      if (o.ignoreBackups && n.charAt(n.length - 1) === "~") continue;
+      if (ignoredName(o, n)) continue;
+    }
+    const e = makeEntry(o, joinPathLs(fsPath, n), n);
+    if (e !== null) list.push(e);
+  }
+  sortEntries(o, list);
+  return list;
+}
+
+fn printEntries(o: Opts, entries: Entry[], nowMs: number): void {
+  if (o.format === "long") {
+    printLong(o, entries, nowMs);
+    return;
+  }
+  if (o.format === "vertical") {
+    printColumns(o, entries, false);
+    return;
+  }
+  if (o.format === "across") {
+    printColumns(o, entries, true);
+    return;
+  }
+  if (o.format === "commas") {
+    printCommas(o, entries);
+    return;
+  }
+  printSingle(o, entries);
+}
+
+fn headerName(path: string): string {
+  let p = path;
+  while (p.length > 1 && p.charAt(p.length - 1) === "/") p = p.substring(0, p.length - 1);
+  if (p === "") p = "/";
+  return p;
+}
+
+fn listDirectory(o: Opts, dispPath: string, fsPath: string, header: boolean, nowMs: number, serious: boolean): void {
+  let names: string[] = [];
+  try {
+    names = fs.readdir(fsPath);
+  } catch (err) {
+    lsErr(o, "cannot open directory " + quotedForError(fsPath) + ": " + errnoText(err), serious);
+    return;
+  }
+  if (header) {
+    if (o.printedAny) o.outParts.push("\n");
+    o.outParts.push(quoteName(o, headerName(dispPath)) + ":\n");
+  }
+  o.printedAny = true;
+  const entries = buildDirEntries(o, fsPath, names);
+  prepareNames(o, entries);
+  if (o.format === "long" || o.blocks) {
+    let total = 0;
+    for (let i = 0; i < entries.length; i++) total += entries[i].st.blocks;
+    o.outParts.push("total " + formatTotal(o, total) + "\n");
+  }
+  printEntries(o, entries, nowMs);
+  if (o.recursive) {
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (e.name === "." || e.name === "..") continue;
+      if (!e.st.isDirectory) continue;
+      listDirectory(o, joinPathLs(dispPath, e.name), e.path, true, nowMs, false);
+    }
+  }
+}
+
+fn finalizeOpts(o: Opts): void {
+  const tty = process.stdout.isTTY === true;
+  if (!o.quotingSet) {
+    o.quoting = tty ? "shell-escape" : "literal";
+  }
+  if (!o.hideControlSet) o.hideControl = tty;
+  if (o.fullTime) {
+    o.timeStyle = "full-iso";
+    o.timeStyleSet = true;
+  }
+  if (o.cFlag && !o.timeSet) o.timeField = "ctime";
+  if (o.uFlag && !o.timeSet) o.timeField = "atime";
+  if ((o.cFlag || o.uFlag) && !o.sortSet && !o.longFmt) o.sort = "time";
+  if (o.format === "") {
+    if (o.longFmt) o.format = "long";
+    else o.format = tty ? "vertical" : "single";
+  } else if (o.format === "long") {
+    o.longFmt = true;
+  } else {
+    o.longFmt = false;
+  }
+  if (!o.widthSet) {
+    const cols = os.getenv("COLUMNS");
+    let w = 80;
+    if (cols !== undefined && cols !== null && cols !== "") {
+      const n = Number(cols);
+      if (n === Math.floor(n) && n >= 0) w = n;
+    }
+    o.width = w;
+  }
+}
+
+export fn runLs(argv: string[], read: () => string, prog: string): Result {
+  const res = new Result();
+  let o = new Opts();
+  o.prog = prog;
+  try {
+    o = parseArgs(argv);
+    o.prog = prog;
+  } catch (e) {
+    const em: any = e;
+    res.err = prog + ": " + String(em.message) + "\nTry '" + prog + " --help' for more information.\n";
+    res.code = 2;
+    return res;
+  }
+  if (o.help) {
+    res.out = lsHelpText(prog);
+    return res;
+  }
+  if (o.version) {
+    res.out = prog + " (spoke) 0.1.0\n";
+    return res;
+  }
+  finalizeOpts(o);
+  const nowMs = Date.now();
+  const ops: string[] = [];
+  if (o.operands.length === 0) ops.push(".");
+  else for (const a of o.operands) ops.push(a);
+  const fileEntries: Entry[] = [];
+  const dirOps: Entry[] = [];
+  for (const op of ops) {
+    let st: any = null;
+    try {
+      if (o.deref === "L") st = fs.stat(op);
+      else st = fs.lstat(op);
+    } catch (e) {
+      lsErr(o, "cannot access " + quotedForError(op) + ": " + errnoText(e), true);
+      continue;
+    }
+    let eff = st;
+    if (st.isSymbolicLink && o.deref !== "L") {
+      const follow = o.deref === "H" || (o.deref === "default" && !o.longFmt);
+      if (follow) {
+        try {
+          eff = fs.stat(op);
+        } catch (e2) {
+          eff = st;
+        }
+      }
+    }
+    const e = new Entry();
+    e.name = op;
+    e.path = op;
+    e.st = eff;
+    e.isDir = eff.isDirectory;
+    e.isLink = eff.isSymbolicLink;
+    e.dirLike = eff.isDirectory;
+    if (eff.isSymbolicLink) {
+      try {
+        const tst = fs.stat(op);
+        if (tst.isDirectory) e.dirLike = true;
+      } catch (terr) {
+        e.dirLike = false;
+      }
+    }
+    e.ext = extOf(op);
+    if (eff.isSymbolicLink) {
+      try {
+        e.link = fs.readlink(op);
+      } catch (e3) {
+        e.link = "";
+      }
+    }
+    if (e.isDir && !o.dirOnly) dirOps.push(e);
+    else fileEntries.push(e);
+  }
+  sortEntries(o, fileEntries);
+  sortEntries(o, dirOps);
+  if (fileEntries.length > 0) {
+    prepareNames(o, fileEntries);
+    o.printedAny = true;
+    printEntries(o, fileEntries, nowMs);
+  }
+  const multi = ops.length > 1 || o.recursive;
+  for (let i = 0; i < dirOps.length; i++) {
+    const d = dirOps[i];
+    listDirectory(o, d.path, d.path, multi, nowMs, true);
+  }
+  res.out = o.outParts.join("");
+  res.err = o.errParts.join("");
+  res.code = o.exitStatus;
+  return res;
+}
+
+fn lsHelpText(prog: string): string {
+  const lines: string[] = [];
+  lines.push("Usage: " + prog + " [OPTION]... [FILE]...");
+  lines.push("List information about the FILEs (the current directory by default).");
+  lines.push("Sort entries alphabetically if none of -cftuvSUX nor --sort is specified.");
+  lines.push("");
+  lines.push("  -a, --all                  do not ignore entries starting with .");
+  lines.push("  -A, --almost-all           do not list implied . and ..");
+  lines.push("      --author               with -l, print the author of each file");
+  lines.push("  -b, --escape               print C-style escapes for nongraphic characters");
+  lines.push("      --block-size=SIZE      with -l, scale sizes by SIZE when printing them");
+  lines.push("  -B, --ignore-backups       do not list implied entries ending with ~");
+  lines.push("  -c                         with -lt: sort by, and show, ctime");
+  lines.push("  -C                         list entries by columns");
+  lines.push("      --color[=WHEN]         color the output WHEN; WHEN is always, auto or never");
+  lines.push("  -d, --directory            list directories themselves, not their contents");
+  lines.push("  -f                         same as -a -U");
+  lines.push("  -F, --classify[=WHEN]      append indicator (one of */=>@|) to entries");
+  lines.push("      --file-type            like -F, except do not append '*'");
+  lines.push("      --format=WORD          across, commas, long, single-column, vertical");
+  lines.push("      --full-time            like -l --time-style=full-iso");
+  lines.push("  -g                         like -l, but do not list owner");
+  lines.push("      --group-directories-first  group directories before files");
+  lines.push("  -G, --no-group             in a long listing, don't print group names");
+  lines.push("  -h, --human-readable       with -l and -s, print sizes like 1K 234M 2G etc.");
+  lines.push("      --si                   likewise, but use powers of 1000 not 1024");
+  lines.push("  -H, --dereference-command-line  follow symbolic links listed on the command line");
+  lines.push("      --hide=PATTERN         do not list implied entries matching shell PATTERN");
+  lines.push("      --indicator-style=WORD append indicator with style WORD to entry names");
+  lines.push("  -i, --inode                print the index number of each file");
+  lines.push("  -I, --ignore=PATTERN       do not list implied entries matching shell PATTERN");
+  lines.push("  -k, --kibibytes            default to 1024-byte blocks for file system usage");
+  lines.push("  -l                         use a long listing format");
+  lines.push("  -L, --dereference          when showing file information for a symbolic link,");
+  lines.push("                               show information for the file the link references");
+  lines.push("  -m                         fill width with a comma separated list of entries");
+  lines.push("  -n, --numeric-uid-gid      like -l, but list numeric user and group IDs");
+  lines.push("  -N, --literal              print entry names without quoting");
+  lines.push("  -o                         like -l, but do not list group information");
+  lines.push("  -p, --indicator-style=slash  append / indicator to directories");
+  lines.push("  -q, --hide-control-chars   print ? instead of nongraphic characters");
+  lines.push("      --show-control-chars   show nongraphic characters as-is");
+  lines.push("  -Q, --quote-name           enclose entry names in double quotes");
+  lines.push("      --quoting-style=WORD   use quoting style WORD for entry names");
+  lines.push("  -r, --reverse              reverse order while sorting");
+  lines.push("  -R, --recursive            list subdirectories recursively");
+  lines.push("  -s, --size                 print the allocated size of each file, in blocks");
+  lines.push("  -S                         sort by file size, largest first");
+  lines.push("      --sort=WORD            sort by WORD: none, size, time, version, extension");
+  lines.push("      --time=WORD            select which timestamp used to display or sort");
+  lines.push("      --time-style=STYLE     time/date format with -l");
+  lines.push("  -t                         sort by time, newest first; see --time");
+  lines.push("  -T, --tabsize=COLS         assume tab stops at each COLS instead of 8");
+  lines.push("  -u                         with -lt: sort by, and show, access time");
+  lines.push("  -U                         do not sort directory entries");
+  lines.push("  -v                         natural sort of (version) numbers within text");
+  lines.push("  -w, --width=COLS           set output width to COLS.  0 means no limit");
+  lines.push("  -x                         list entries by lines instead of by columns");
+  lines.push("  -X                         sort alphabetically by entry extension");
+  lines.push("  -Z, --context              print any security context of each file");
+  lines.push("      --zero                 end each output line with NUL, not newline");
+  lines.push("  -1                         list one file per line");
+  lines.push("      --help                 display this help and exit");
+  lines.push("      --version              output version information and exit");
+  lines.push("");
+  lines.push("Exit status:");
+  lines.push(" 0  if OK,");
+  lines.push(" 1  if minor problems (e.g., cannot access subdirectory),");
+  lines.push(" 2  if serious trouble (e.g., cannot access command-line argument).");
+  return lines.join("\n") + "\n";
+}

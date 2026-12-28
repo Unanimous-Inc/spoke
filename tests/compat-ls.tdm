@@ -1,0 +1,315 @@
+// The differential suite for ls: every case runs the real GNU ls 9.12 and
+// spoke's ls on the same fixture tree and requires identical stdout, stderr
+// and exit status.
+//
+//   tandem run tests/compat-ls.tdm
+
+import { runLs } from "../src/ls.tdm";
+
+class Case {
+  name: string;
+  args: string[];
+  constructor(name: string, args: string[]) {
+    this.name = name;
+    this.args = args;
+  }
+}
+
+fn cases(): Case[] {
+  const cs: Case[] = [];
+  const add = (name: string, args: string[]): void => {
+    cs.push(new Case(name, args));
+  };
+  add("default", []);
+  add("single column", ["-1"]);
+  add("almost all", ["-A"]);
+  add("all", ["-a"]);
+  add("long", ["-l"]);
+  add("long all", ["-la"]);
+  add("long dir", ["-l", "dir"]);
+  add("dir operand", ["dir"]);
+  add("two dirs", ["dir", "empty"]);
+  add("directory", ["-d", "dir"]);
+  add("long directory", ["-l", "-d", "dir"]);
+  add("classify", ["-F"]);
+  add("long classify", ["-lF"]);
+  add("slash indicator", ["-p"]);
+  add("file type", ["--file-type"]);
+  add("inode", ["-i"]);
+  add("blocks", ["-s"]);
+  add("long blocks human", ["-l", "-h", "-s"]);
+  add("long human", ["-lh"]);
+  add("long numeric", ["-ln"]);
+  add("long no owner", ["-lg"]);
+  add("long no group", ["-lo"]);
+  add("long no group -G", ["-lG"]);
+  add("reverse", ["-r"]);
+  add("time sort", ["-t"]);
+  add("size sort", ["-S"]);
+  add("extension sort", ["-X"]);
+  add("recursive", ["-R"]);
+  add("columns", ["-C"]);
+  add("columns width 20", ["-C", "-w", "20"]);
+  add("across width 30", ["-x", "-w", "30"]);
+  add("commas width 30", ["-m", "-w", "30"]);
+  add("quote name", ["-Q"]);
+  add("escape", ["-b"]);
+  add("quoting shell", ["--quoting-style=shell"]);
+  add("quoting c", ["--quoting-style=c"]);
+  add("full time", ["-l", "--full-time"]);
+  add("long iso", ["-l", "--time-style=long-iso"]);
+  add("custom time format", ["-l", "--time-style=+%Y"]);
+  add("ctime", ["-l", "-c"]);
+  add("atime", ["-l", "-u"]);
+  add("version sort", ["-v"]);
+  add("group directories first", ["--group-directories-first", "-l"]);
+  add("ignore backups", ["-B"]);
+  add("ignore pattern", ["-I", "*.txt"]);
+  add("hide pattern", ["--hide=*.txt"]);
+  add("missing", ["missing"]);
+  add("missing and dir", ["-l", "missing", "dir"]);
+  add("link to dir", ["linkdir"]);
+  add("long link to dir", ["-l", "linkdir"]);
+  add("directory link", ["-d", "linkdir"]);
+  add("dereference link", ["-L", "-l", "linkdir"]);
+  add("color always", ["--color=always"]);
+  add("tabsize", ["-C", "-w", "40", "-T", "4"]);
+  add("human si", ["-lh", "--si"]);
+  add("block size", ["-l", "--block-size=1K"]);
+  add("block size M", ["-lh", "--block-size=M"]);
+  add("all with dots", ["-a", "-l", "dir"]);
+  add("numeric long all", ["-lan"]);
+  add("zero", ["--zero"]);
+  add("sort time atime", ["--sort=time", "--time=atime", "-l"]);
+  add("all and ignore backups", ["-a", "-B"]);
+  add("almost all ignore backups", ["-A", "-B"]);
+  add("hide overridden by all", ["-a", "--hide=*.txt"]);
+  add("ignore dir pattern", ["-I", "dir*", "-l"]);
+  add("ignore class pattern", ["-I", "[ad]*"]);
+  add("two ignore patterns", ["-I", "*.txt", "-I", "*.bin"]);
+  add("trailing slash", ["dir/"]);
+  add("long trailing slash", ["-l", "dir/"]);
+  add("current directory", ["."]);
+  add("long current directory", ["-l", "."]);
+  add("directory operands", ["-d", "dir", "empty"]);
+  add("file by path", ["dir/f1"]);
+  add("long file by path", ["-l", "dir/f1"]);
+  add("nested file by path", ["dir/sub/deep"]);
+  add("recursive dir", ["-R", "dir"]);
+  add("recursive long dir", ["-R", "-l", "dir"]);
+  add("recursive and directory", ["-d", "-R", "dir"]);
+  add("long link operand", ["-l", "-d", "link"]);
+  add("link operand", ["link"]);
+  add("deref link file", ["-L", "link"]);
+  add("deref cl dir", ["-H", "linkdir"]);
+  add("long deref cl dir", ["-H", "-l", "linkdir"]);
+  add("deref link long", ["-L", "-l", "link"]);
+  add("single all", ["-1", "-a"]);
+  add("columns all", ["-C", "-a"]);
+  add("columns width 1", ["-C", "-w", "1"]);
+  add("columns width 10", ["-C", "-w", "10"]);
+  add("across width 60", ["-x", "-w", "60"]);
+  add("commas default", ["-m"]);
+  add("commas width 10", ["-m", "-w", "10"]);
+  add("format single", ["--format=single-column"]);
+  add("format long", ["--format=long"]);
+  add("format commas", ["--format=commas"]);
+  add("format vertical", ["--format=vertical", "-w", "50"]);
+  add("format across", ["--format=across", "-w", "50"]);
+  add("columns no tabs", ["-C", "-T", "0", "-w", "60"]);
+  add("columns tabsize 2", ["-C", "-T", "2", "-w", "30"]);
+  add("long inode", ["-l", "-i"]);
+  add("long blocks", ["-l", "-s"]);
+  add("long inode blocks human", ["-l", "-i", "-s", "-h"]);
+  add("block size 1", ["-l", "--block-size=1"]);
+  add("block size K", ["-l", "--block-size=K"]);
+  add("block size KB", ["-l", "--block-size=KB"]);
+  add("block size KiB", ["-l", "--block-size=KiB"]);
+  add("author", ["-l", "--author"]);
+  add("no owner no group", ["-l", "-g", "-o"]);
+  add("numeric no owner", ["-l", "-n", "-g"]);
+  add("long time option", ["-l", "--time"]);
+  add("long time atime", ["-l", "--time=atime"]);
+  add("long time ctime", ["-l", "--time=ctime"]);
+  add("long time ctime reverse", ["-lt", "-c"]);
+  add("long time atime sort", ["-lt", "-u"]);
+  add("long size sort", ["-lS"]);
+  add("long extension sort", ["-lX"]);
+  add("long version sort", ["-lv"]);
+  add("long iso time style", ["-l", "--time-style=iso"]);
+  add("long locale time style", ["-l", "--time-style=locale"]);
+  add("long custom time", ["-l", "--time-style=+%Y-%m-%d %H:%M"]);
+  add("long custom full", ["-l", "--time-style=+%F %T"]);
+  add("long custom two formats", ["-l", "--time-style=+%Y\n+%b"]);
+  add("long custom epoch", ["-l", "--time-style=+%s"]);
+  add("quoting literal", ["--quoting-style=literal"]);
+  add("quoting shell always", ["--quoting-style=shell-always"]);
+  add("quoting shell escape", ["--quoting-style=shell-escape"]);
+  add("quoting shell escape always", ["--quoting-style=shell-escape-always"]);
+  add("quoting escape", ["--quoting-style=escape"]);
+  add("quoting locale", ["--quoting-style=locale"]);
+  add("literal over quote name", ["-N", "-Q"]);
+  add("hide control chars", ["-q"]);
+  add("show control chars", ["--show-control-chars"]);
+  add("escape and quote", ["-b", "-Q"]);
+  add("color never", ["--color=never"]);
+  add("color auto", ["--color=auto"]);
+  add("version sort dir", ["-v", "dir"]);
+  add("sort size", ["--sort=size"]);
+  add("sort time", ["--sort=time"]);
+  add("sort time ctime", ["--sort=time", "--time=ctime"]);
+  add("sort extension", ["--sort=extension"]);
+  add("sort version", ["--sort=version"]);
+  add("sort name", ["--sort=name"]);
+  add("missing dir", ["nope"]);
+  add("long missing", ["-l", "nope"]);
+  add("missing then file", ["nope", "a.txt"]);
+  add("directory missing", ["-d", "nope"]);
+  add("absolute missing", ["/nonexistent/place"]);
+  add("no permission dir", ["noperm"]);
+  add("long no permission dir", ["-l", "noperm"]);
+  add("recursive no permission", ["-R", "noperm"]);
+  add("clustered", ["-al"]);
+  add("clustered reverse", ["-la", "-r"]);
+  add("end of options", ["-l", "--", "a.txt"]);
+  add("recursive tree unwind", ["-R", "-l", "dir", "empty"]);
+  add("files then dir", ["a.txt", "dir"]);
+  add("dot slash", ["./dir"]);
+  add("double dir operand", ["dir", "dir"]);
+  add("long double dir operand", ["-l", "dir", "dir"]);
+  add("empty dir", ["empty"]);
+  add("all empty dir", ["-a", "empty"]);
+  add("long all empty dir", ["-la", "empty"]);
+  add("recursive empty dir", ["-R", "empty"]);
+  add("long empty dir", ["-l", "empty"]);
+  add("long human empty dir", ["-l", "-h", "empty"]);
+  add("dir and file", ["dir", "dir/f1"]);
+  add("time sort all", ["-t", "-a"]);
+  add("size sort reverse", ["-S", "-r"]);
+  add("extension sort reverse", ["-X", "-r"]);
+  add("version sort reverse", ["-v", "-r"]);
+  add("long time empty", ["-lt", "empty"]);
+  add("context", ["-Z"]);
+  add("long context", ["-lZ"]);
+  add("context all", ["-Z", "-a"]);
+  add("many columns", ["-C", "-w", "100"]);
+  add("many across", ["-x", "-w", "100"]);
+  add("files only", ["a.txt", "b.txt", "z.bin"]);
+  add("long files only", ["-l", "a.txt", "ab", "a~b"]);
+  add("reverse long", ["-lr"]);
+  add("missing in cluster", ["-l", "-F", "nope", "a.txt"]);
+  add("dir then missing", ["dir", "nope"]);
+  return cs;
+}
+
+fn w(path: string, content: string): void {
+  fs.writeFile(path, content);
+}
+
+fn buildFixture(base: string): void {
+  fs.mkdir(base + "/dir/sub", { recursive: true });
+  fs.mkdir(base + "/empty", { recursive: true });
+  w(base + "/a.txt", "aaa\n");
+  w(base + "/b.txt", "bb\n");
+  w(base + "/z.bin", "0123456789");
+  w(base + "/sp ace.txt", "space\n");
+  w(base + "/exec.sh", "#!/bin/sh\n");
+  fs.chmod(base + "/exec.sh", 493);
+  w(base + "/.hidden", "h\n");
+  w(base + "/back~", "b\n");
+  w(base + "/q\"uote", "q\n");
+  w(base + "/dir/f1", "f1\n");
+  w(base + "/dir/f2", "f2\n");
+  w(base + "/dir/sub/deep", "deep\n");
+  w(base + "/empty/.keep", "");
+  w(base + "/new\nline", "n\n");
+  w(base + "/tab\there", "t\n");
+  w(base + "/\u00fcn\u00efcode", "u\n");
+  w(base + "/back\\slash", "b\n");
+  w(base + "/star*", "s\n");
+  w(base + "/dollar$", "d\n");
+  w(base + "/hash#", "h\n");
+  w(base + "/~tilde", "t\n");
+  w(base + "/semi;c", "s\n");
+  w(base + "/v1", "1\n");
+  w(base + "/v2", "2\n");
+  w(base + "/v10", "10\n");
+  w(base + "/v1.2", "12\n");
+  w(base + "/v1.10", "110\n");
+  w(base + "/a~b", "ab\n");
+  w(base + "/ab", "ab\n");
+  fs.mkdir(base + "/noperm", { recursive: true });
+  w(base + "/noperm/inside", "i\n");
+  fs.symlink("a.txt", base + "/link");
+  fs.symlink("dir", base + "/linkdir");
+  fs.symlink("nowhere", base + "/dangling");
+  const old = 1583298367;
+  const older = 1500000000;
+  const oldFiles = ["a.txt", "z.bin", "exec.sh", "sp ace.txt", "q\"uote", ".hidden", "back~", "dir/f1", "dir/sub/deep", "new\nline", "tab\there", "\u00fcn\u00efcode", "back\\slash", "star*", "dollar$", "hash#", "~tilde", "semi;c", "v1", "v2", "v10", "v1.2", "v1.10", "a~b", "ab", "noperm/inside"];
+  for (const f of oldFiles) fs.utimes(base + "/" + f, old, old);
+  const olderFiles = ["b.txt", "dir/f2", "empty/.keep"];
+  for (const f of olderFiles) fs.utimes(base + "/" + f, older, older);
+  fs.utimes(base + "/dir/sub", old, old);
+  fs.utimes(base + "/dir", old, old);
+  fs.utimes(base + "/empty", older, older);
+  fs.utimes(base + "/noperm", old, old);
+  for (const l of ["link", "linkdir", "dangling"]) fs.lutimes(base + "/" + l, old, old);
+  fs.chmod(base + "/noperm", 0);
+  fs.utimes(base, old, old);
+}
+
+fn tzEnvString(): string {
+  const off = -new Date().getTimezoneOffset();
+  let sign = "-";
+  let v = off;
+  if (v < 0) {
+    sign = "+";
+    v = -v;
+  }
+  const h = Math.floor(v / 60);
+  const m = v % 60;
+  let s = "UTC" + sign + String(h);
+  if (m !== 0) s = s + ":" + (m < 10 ? "0" + String(m) : String(m));
+  return s;
+}
+
+fn main(): number {
+  const base = fs.mkdtemp("/tmp/spoke-ls-");
+  buildFixture(base);
+  const env: any = { LC_ALL: "C", LANG: "C", PATH: "/usr/bin:/bin", TZ: tzEnvString() };
+  let passed = 0;
+  let failed = 0;
+  for (const c of cases()) {
+    const shArgs: string[] = ["-c", "exec -a ls /usr/bin/ls \"$@\"", "ls-wrap"];
+    for (const a of c.args) shArgs.push(a);
+    const gnu = os.spawnSync("/bin/bash", shArgs, { cwd: base, env: env, maxBuffer: 0 });
+    const gnuOut: string = gnu.stdout;
+    const gnuErr: string = gnu.stderr;
+    const gnuCode: number = gnu.status === null ? 99 : gnu.status;
+    os.chdir(base);
+    const ours = runLs(c.args, () => "", "ls");
+    os.chdir("/");
+    if (gnuOut === ours.out && gnuErr === ours.err && gnuCode === ours.code) {
+      passed += 1;
+    } else {
+      failed += 1;
+      println("FAIL " + c.name + "  args: " + c.args.join(" "));
+      if (gnuOut !== ours.out) {
+        println("  out gnu  : " + JSON.stringify(gnuOut.substring(0, 500)));
+        println("  out spoke: " + JSON.stringify(ours.out.substring(0, 500)));
+      }
+      if (gnuErr !== ours.err) {
+        println("  err gnu  : " + JSON.stringify(gnuErr.substring(0, 300)));
+        println("  err spoke: " + JSON.stringify(ours.err.substring(0, 300)));
+      }
+      if (gnuCode !== ours.code) {
+        println("  code gnu " + String(gnuCode) + " spoke " + String(ours.code));
+      }
+    }
+  }
+  fs.chmod(base + "/noperm", 493);
+  fs.rm(base, { recursive: true, force: true });
+  println("compat-ls: " + String(passed) + " passed, " + String(failed) + " failed");
+  return failed === 0 ? 0 : 1;
+}
+process.exit(main());

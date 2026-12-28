@@ -194,9 +194,41 @@ symlink target, hard-link identity) for every extract case. Fixture archives
 are written by GNU and then read by spoke in every list, extract, compare,
 update and delete case, so each reader is held to GNU's own output.
 
-All sixteen applets are now in the tree, covered by GNU differential suites:
-the eleven tier-1 tools and the five tier-2 applets `sed`, `od`, `awk`, `diff`
-and `tar`.
+All seventeen applets are now in the tree, covered by GNU differential suites:
+the eleven tier-1 tools, the five tier-2 applets `sed`, `od`, `awk`, `diff` and
+`tar`, and `ls`.
+
+`ls` has landed as the first coreutils directory listing: a port of GNU
+coreutils 9.12's `ls` option surface, column layouts and messages. It covers
+the formats single-column (`-1`, the default when the output is not a
+terminal), long (`-l`, `-g`, `-o`, `-n`, `-G`, `--author`), vertical columns
+(`-C`, the default on a terminal), across (`-x`) and commas (`-m`), with GNU's
+column algorithm (three-column minimum widths, tab-stop padding, `-T`/`--tabsize`
+and `-w`/`--width`, `COLUMNS`), the sort orders name, `--sort=size` (`-S`),
+`--sort=time` (`-t`) with `--time=atime|ctime|mtime`, `--sort=version` (`-v`,
+porting gnulib's `filevercmp`), `--sort=extension` (`-X`), `--sort=none` (`-U`),
+`--sort=width`, `-r` and `--group-directories-first`, and the filters `-a`,
+`-A`, `-B`, `-I PATTERN`, `--hide=PATTERN`.
+
+The long listing prints inode (`-i`), blocks (`-s`), mode, links, owner, group
+and size columns with GNU's widths, `total` lines, human sizes (`-h`, `--si`),
+`--block-size=SIZE` (`K`, `KB`, `KiB`, numeric multipliers), device numbers,
+`-> target` for symlinks, the timestamp styles `--full-time`, `--time-style=
+full-iso|long-iso|iso|locale|+FORMAT` (with `FORMAT1\nFORMAT2` recent/old
+split and the six-month rule) and `-c`/`-u`/`--time`. Names are quoted by
+`--quoting-style=literal|shell|shell-always|shell-escape|shell-escape-always|
+c|escape|locale`, `-N`, `-Q`, `-b`, with GNU's newline protection and
+`-q`/`--show-control-chars`. `-F`, `--file-type`, `-p` and `--indicator-style`,
+`-d`, `-R`, `-H`, `-L`, `-f`, `--zero` and `-Z` (the `?` context field) are
+supported, with GNU's exit statuses (0, 1 minor, 2 serious) and its
+`cannot access 'x'` / `cannot open directory 'd'` messages.
+
+`tests/compat-ls.tdm` runs real GNU ls 9.12 and spoke's `ls` on the same
+fixture tree and requires identical stdout, stderr and exit status: 179 cases
+covering every format, sort, quoting style, time style, size unit, error path
+and option cluster, over a tree with symlinks, a dangling link, a directory
+with mode 000, control characters and non-ASCII names, and fixed whole-second
+mtimes.
 
 ## Layout
 
@@ -237,6 +269,8 @@ src/diff.tdm       the line-by-line differ (GNU diffutils 3.12 port)
 tests/compat-diff.tdm the GNU differential suite for diff
 src/tar.tdm        the archiver (GNU tar 1.35 port)
 tests/compat-tar.tdm the GNU differential suite for tar
+src/ls.tdm         the directory lister (GNU coreutils 9.12 ls)
+tests/compat-ls.tdm the GNU differential suite for ls
 tests/pattern.tdm  the pattern engine on its own
 bench/bench.sh     grep against GNU grep on the same bytes, load-gated, ABBA medians
 bench/mkcorpus.py  the deterministic corpus the bench reads
@@ -409,6 +443,24 @@ tree ran out of memory and died in the allocator, and today's chunked string
 builder plus a bulk skip took that same listing from a crash to 1.3 s.
 Re-measure on a quiet box.
 
+`ls` was added after that table was measured. On the same deep tree
+(28,490,561 bytes over 780 files in 180 directories, 960 entries with the
+directories), five runs per case at load average 5.3 to 6.0, medians:
+
+| case | spoke ms | GNU ls 9.12 ms |
+|------|----------|----------------|
+| `ls tree` | 13 | 10 |
+| `ls -l tree` | 21 | 15 |
+| `ls -R tree` | 36 | 27 |
+| `ls -lR tree` | 523 | 32 |
+
+The plain, long and recursive listings are within a few milliseconds of GNU's.
+The recursive long listing is the one that costs: each of the 960 entries
+builds a `Date`, formats its timestamp through a `%`-directive loop and joins
+its columns in the interpreter, about half a millisecond an entry; it is still
+inside the two-second bar. The four rows are in `bench/commands.sh`.
+Re-measure on a quiet box.
+
 ## Known differences
 
 - `--no-ignore` is the default flipped: spoke skips `.git`, `node_modules` and
@@ -458,6 +510,17 @@ Re-measure on a quiet box.
 - `diff` quoting and timestamps are C-locale: shell quoting of file names and
   the `YYYY-MM-DD HH:MM:SS.nnnnnnnnn ±HHMM` header format do not follow a
   non-C `LC_TIME` or locale quoting style.
+- `ls` accepts `--color[=WHEN]` but never emits colour: `LS_COLORS` is not
+  parsed and no escape sequences are written. `-D`/`--dired` and
+  `--hyperlink` are accepted and ignored, and `--time=birth` falls back to
+  ctime because the runtime's `stat` exposes no birth time.
+- `ls` column layout follows GNU's C-locale width rule (printable ASCII counts
+  one column, other bytes zero) and does not measure East Asian wide
+  characters; `-U`/`--sort=none` lists in `fs.readdir` order.
+- `ls` decides terminal output from `process.stdout.isTTY`: with a terminal it
+  defaults to vertical columns and shell-escape quoting, otherwise to one
+  entry per line and literal quoting. Its default width is 80 or `COLUMNS`,
+  not the terminal's own ioctl width.
 - `tar` restoring a `-xf` over an existing read-only directory (mode 0555)
   succeeds where GNU refuses it: spoke delays applying directory modes until
   the contents are written, GNU tries to open the existing file and stops with

@@ -135,5 +135,10 @@ run_case "tar extract tree"    "tree" tar -xf "$tar_arc" -C "$tar_dir/ex"
 run_case "tar diff tree"       "tree" tar -df "$tar_arc" -C "$tar_parent"
 rm -rf "$tar_dir"
 
+run_case "ls tree"             "tree" ls "$tree"
+run_case "ls -l tree"          "tree" ls -l "$tree"
+run_case "ls -R tree"          "tree" ls -R "$tree"
+run_case "ls -lR tree"         "tree" ls -lR "$tree"
+
 echo
 echo "load after: $(awk '{print $1}' /proc/loadavg)"
