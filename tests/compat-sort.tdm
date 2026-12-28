@@ -121,6 +121,15 @@ fn cases(): Case[] {
   add("output file", ["f.txt", "-o", "out.txt"]).writesTo("out.txt");
   add("output file long", ["--output=out.txt", "nums.txt"]).writesTo("out.txt");
   add("output file key", ["-k2,2n", "-o", "out.txt", "f.txt"]).writesTo("out.txt");
+  add("spill basic", ["f.txt"]);
+  add("spill reverse", ["-r", "f.txt"]);
+  add("spill unique keys", ["-u", "-k2,2", "dupkeys.txt"]);
+  add("spill unique reverse", ["-ur", "dups.txt"]);
+  add("spill numeric key reverse", ["-k2,2nr", "f.txt"]);
+  add("spill colon key", ["-t:", "-k2,2n", "colon.txt"]);
+  add("spill multiple files", ["f.txt", "nums.txt"]);
+  add("spill no trailing newline", ["nonl.txt"]);
+  add("spill stdin", []).withStdin("b\na\nc\n");
   return cs;
 }
 
@@ -143,6 +152,8 @@ fn main(): number {
         gnuOut = "";
       }
     }
+    if (c.name.substring(0, 5) === "spill") os.setenv("SPOKE_SORT_BUFFER", "16");
+    else os.unsetenv("SPOKE_SORT_BUFFER");
     const ours = runSort(c.args, () => c.stdin, "sort");
     let spokeOut = ours.out;
     if (c.outFile !== "") {
