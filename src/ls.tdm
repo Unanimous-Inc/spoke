@@ -844,3 +844,223 @@ fn quoteName(o: Opts, s: string): string {
   return quoteLiteralName(o, s);
 }
 
+fn humanAmount(n: number, base: number, suffixLetters: string): string {
+  if (n < base) return String(n) + suffixLetters;
+  const units = base === 1024 ? ["K", "M", "G", "T", "P", "E", "Z", "Y", "R", "Q"] : ["k", "M", "G", "T", "P", "E", "Z", "Y", "R", "Q"];
+  let idx = 0;
+  let scale = base;
+  while (n >= scale * base && idx + 1 < units.length) {
+    scale = scale * base;
+    idx += 1;
+  }
+  const letter = units[idx];
+  const scaled = n / scale;
+  let out = "";
+  if (scaled < 10) {
+    const tenths = Math.ceil(n * 10 / scale);
+    const whole = Math.floor(tenths / 10);
+    const frac = tenths - whole * 10;
+    if (frac === 0) out = String(whole) + ".0";
+    else out = String(whole) + "." + String(frac);
+  } else {
+    out = String(Math.ceil(scaled));
+  }
+  return out + letter + suffixLetters;
+}
+
+fn blockSpecLabel(o: Opts): string {
+  if (o.blockSizeSet) return o.blockLabel;
+  if (o.human !== 0) return "";
+  return "";
+}
+
+fn blockDivisor(o: Opts): number {
+  if (o.blockSizeSet) return o.blockSize;
+  if (o.human === 1000) return 1000;
+  if (o.human === 1024) return 1024;
+  return 1024;
+}
+
+fn formatBlocks(o: Opts, n: number): string {
+  if (o.blockSizeSet) {
+    const d = o.blockSize;
+    const q = Math.ceil((n * 512) / d);
+    return String(q) + blockSpecLabel(o);
+  }
+  if (o.human === 1024) return humanAmount(n * 512, 1024, "");
+  if (o.human === 1000) return humanAmount(n * 512, 1000, "");
+  return String(Math.floor((n * 512) / 1024));
+}
+
+fn formatTotal(o: Opts, n: number): string {
+  if (o.blockSizeSet) {
+    const d = o.blockSize;
+    const q = Math.ceil((n * 512) / d);
+    return String(q) + blockSpecLabel(o);
+  }
+  if (o.human === 1024) return humanAmount(n * 512, 1024, "");
+  if (o.human === 1000) return humanAmount(n * 512, 1000, "");
+  return String(Math.floor((n * 512) / 1024));
+}
+
+fn formatSize(o: Opts, n: number): string {
+  if (o.blockSizeSet) {
+    const d = o.blockSize;
+    const q = Math.ceil(n / d);
+    return String(q) + blockSpecLabel(o);
+  }
+  if (o.human === 1024) return humanAmount(n, 1024, "");
+  if (o.human === 1000) return humanAmount(n, 1000, "");
+  return String(n);
+}
+
+class LsTime {
+  year: number = 1970;
+  mon: number = 0;
+  day: number = 1;
+  hour: number = 0;
+  min: number = 0;
+  sec: number = 0;
+  wday: number = 0;
+  yday: number = 0;
+  tzoff: number = 0;
+  epoch: number = 0;
+}
+
+fn timeParts(ms: number): LsTime {
+  const d = new Date(ms);
+  const t = new LsTime();
+  t.year = d.getFullYear();
+  t.mon = d.getMonth();
+  t.day = d.getDate();
+  t.hour = d.getHours();
+  t.min = d.getMinutes();
+  t.sec = d.getSeconds();
+  t.wday = d.getDay();
+  t.tzoff = -d.getTimezoneOffset() * 60;
+  t.epoch = Math.floor(ms / 1000);
+  const start = new Date(t.year, 0, 1, 0, 0, 0, 0);
+  t.yday = Math.floor((d.getTime() - start.getTime()) / 86400000);
+  return t;
+}
+
+fn monthAbbr(m: number): string {
+  const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return names[m];
+}
+
+fn monthFull(m: number): string {
+  const names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  return names[m];
+}
+
+fn dayAbbr(w: number): string {
+  const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  return names[w];
+}
+
+fn dayFull(w: number): string {
+  const names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  return names[w];
+}
+
+fn tzOffsetText(offSec: number): string {
+  let s = "+";
+  let v = offSec;
+  if (v < 0) {
+    s = "-";
+    v = -v;
+  }
+  const h = Math.floor(v / 3600);
+  const m = Math.floor((v % 3600) / 60);
+  return s + pad2ls(h) + pad2ls(m);
+}
+
+fn formatTimeFormat(fmt: string, t: LsTime, nsec: number): string {
+  const parts: string[] = [];
+  let i = 0;
+  while (i < fmt.length) {
+    const c = fmt.charAt(i);
+    if (c !== "%") {
+      parts.push(c);
+      i += 1;
+      continue;
+    }
+    i += 1;
+    if (i >= fmt.length) break;
+    const d = fmt.charAt(i);
+    i += 1;
+    if (d === "%") parts.push("%");
+    else if (d === "Y") parts.push(String(t.year));
+    else if (d === "y") parts.push(pad2ls(t.year % 100));
+    else if (d === "m") parts.push(pad2ls(t.mon + 1));
+    else if (d === "d") parts.push(pad2ls(t.day));
+    else if (d === "e") parts.push(padLeftLs(String(t.day), 2));
+    else if (d === "H") parts.push(pad2ls(t.hour));
+    else if (d === "I") {
+      let h12 = t.hour % 12;
+      if (h12 === 0) h12 = 12;
+      parts.push(pad2ls(h12));
+    }
+    else if (d === "M") parts.push(pad2ls(t.min));
+    else if (d === "S") parts.push(pad2ls(t.sec));
+    else if (d === "b" || d === "h") parts.push(monthAbbr(t.mon));
+    else if (d === "B") parts.push(monthFull(t.mon));
+    else if (d === "a") parts.push(dayAbbr(t.wday));
+    else if (d === "A") parts.push(dayFull(t.wday));
+    else if (d === "j") parts.push(padLeftLs(String(t.yday + 1), 3));
+    else if (d === "F") parts.push(String(t.year) + "-" + pad2ls(t.mon + 1) + "-" + pad2ls(t.day));
+    else if (d === "T") parts.push(pad2ls(t.hour) + ":" + pad2ls(t.min) + ":" + pad2ls(t.sec));
+    else if (d === "R") parts.push(pad2ls(t.hour) + ":" + pad2ls(t.min));
+    else if (d === "N") {
+      let ns = String(nsec);
+      while (ns.length < 9) ns = "0" + ns;
+      parts.push(ns);
+    }
+    else if (d === "z") parts.push(tzOffsetText(t.tzoff));
+    else if (d === "p") parts.push(t.hour < 12 ? "AM" : "PM");
+    else if (d === "s") parts.push(String(t.epoch));
+    else if (d === "n") parts.push("\n");
+    else if (d === "t") parts.push("\t");
+    else if (d === "C") parts.push(pad2ls(Math.floor(t.year / 100)));
+    else if (d === "k") parts.push(padLeftLs(String(t.hour), 2));
+    else if (d === "l") {
+      let h12 = t.hour % 12;
+      if (h12 === 0) h12 = 12;
+      parts.push(padLeftLs(String(h12), 2));
+    }
+    else parts.push("%" + d);
+  }
+  return parts.join("");
+}
+
+fn formatLsDate(o: Opts, ms: number, nowMs: number): string {
+  const t = timeParts(ms);
+  const nsec = Math.floor((ms - Math.floor(ms / 1000) * 1000) * 1000000);
+  let style = o.timeStyle;
+  if (o.fullTime) style = "full-iso";
+  if (style === "") style = "locale";
+  if (style === "full-iso") return formatTimeFormat("%Y-%m-%d %H:%M:%S.%N %z", t, nsec);
+  if (style === "long-iso") return formatTimeFormat("%Y-%m-%d %H:%M", t, nsec);
+  if (style === "iso") {
+    const recent = (nowMs - ms) < 15778476000 && (ms - nowMs) < 3600000;
+    if (recent) return formatTimeFormat("%m-%d %H:%M", t, nsec);
+    return formatTimeFormat("%Y-%m-%d ", t, nsec);
+  }
+  if (style === "locale") {
+    const recent = (nowMs - ms) < 15778476000 && (ms - nowMs) < 3600000;
+    if (recent) return formatTimeFormat("%b %e %H:%M", t, nsec);
+    return formatTimeFormat("%b %e  %Y", t, nsec);
+  }
+  let fmt = style;
+  if (fmt.substring(0, 1) === "+") fmt = fmt.substring(1);
+  const nl = fmt.indexOf("\n");
+  if (nl >= 0) {
+    const f1 = fmt.substring(0, nl);
+    const f2 = fmt.substring(nl + 1);
+    const recent = (nowMs - ms) < 15778476000 && (ms - nowMs) < 3600000;
+    return formatTimeFormat(recent ? f2 : f1, t, nsec);
+  }
+  return formatTimeFormat(fmt, t, nsec);
+}
+
