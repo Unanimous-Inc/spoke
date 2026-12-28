@@ -759,3 +759,174 @@ fn cpCopyFile(ctx: CpCtx, srcPath: string, dstPath: string, st: any): void {
   cpApplyMeta(ctx, dstPath, st, false);
 }
 
+fn cpIsInside(parent: string, child: string): boolean {
+  let p = parent;
+  let c = child;
+  try {
+    p = fs.realpath(parent);
+  } catch (e) {
+    p = parent;
+  }
+  try {
+    const par = cpParentPath(child);
+    c = fs.realpath(par === "" ? "." : par);
+    c = cpJoinPath(c, cpBaseName(child));
+  } catch (e) {
+    c = child;
+  }
+  if (c === p) return true;
+  return c.startsWith(p + "/");
+}
+
+fn cpCopyDir(ctx: CpCtx, srcPath: string, dstPath: string, st: any): void {
+  const o = ctx.o;
+  const dstSt = cpLstat(dstPath);
+  if (dstSt !== null) {
+    if (!dstSt.isDirectory) {
+      cpFail(o, "cannot overwrite non-directory " + cpQ(dstPath) + " with directory " + cpQ(srcPath));
+      return;
+    }
+  } else {
+    if (cpIsInside(srcPath, dstPath)) {
+      cpFail(o, "cannot copy a directory, " + cpQ(srcPath) + ", into itself, " + cpQ(dstPath));
+      return;
+    }
+    try {
+      fs.mkdir(dstPath, st.mode & 511);
+    } catch (e) {
+      cpFail(o, "cannot create directory " + cpQ(dstPath) + ": " + cpErrnoText(e));
+      return;
+    }
+  }
+  let names: string[] = [];
+  try {
+    names = fs.readdir(srcPath);
+  } catch (e) {
+    cpFail(o, "cannot open " + cpQ(srcPath) + " for reading: " + cpErrnoText(e));
+    return;
+  }
+  if (dstSt === null) cpVerbose(o, srcPath, dstPath);
+  // keep the directory writable while filling it
+  let cur = dstSt !== null ? dstSt : cpLstat(dstPath);
+  if (cur !== null && (cur.mode & 448) !== 448) {
+    try {
+      fs.chmod(dstPath, (cur.mode & 4095) | 448);
+    } catch (e) {
+      // ignore
+    }
+  }
+  const dirsFirst: string[] = [];
+  const rest: string[] = [];
+  for (const name of names) {
+    const s = cpJoinPath(srcPath, name);
+    const slst = cpLstat(s);
+    if (slst !== null && slst.isDirectory && !slst.isSymbolicLink) dirsFirst.push(name);
+    else rest.push(name);
+  }
+  const ordered: string[] = [];
+  for (const n of dirsFirst) ordered.push(n);
+  for (const n of rest) ordered.push(n);
+  for (const name of ordered) {
+    const s = cpJoinPath(srcPath, name);
+    const d = cpJoinPath(dstPath, name);
+    const slst = cpLstat(s);
+    if (slst === null) {
+      cpFail(o, "cannot stat " + cpQ(s) + ": No such file or directory");
+      continue;
+    }
+    cpCopySource(ctx, s, d, slst, false);
+  }
+  if (o.preserveMode) {
+    try {
+      fs.chmod(dstPath, st.mode & 4095);
+    } catch (e) {
+      cpWarn(o, "failed to preserve permissions for " + cpQ(dstPath));
+    }
+  } else if (dstSt === null) {
+    try {
+      fs.chmod(dstPath, (st.mode & 511) & ~cpUmask);
+    } catch (e) {
+      // ignore
+    }
+  }
+  if (o.preserveOwnership) {
+    try {
+      fs.chown(dstPath, st.uid, st.gid);
+    } catch (e) {
+      // ignore
+    }
+  }
+  if (o.preserveTimestamps) {
+    try {
+      fs.utimes(dstPath, st.atimeMs / 1000, st.mtimeMs / 1000);
+    } catch (e) {
+      cpWarn(o, "failed to preserve times for " + cpQ(dstPath));
+    }
+  }
+}
+
+fn cpCopySource(ctx: CpCtx, srcPath: string, dstPath: string, srcLst: any, topLevel: boolean): void {
+  const o = ctx.o;
+  cpLastBackup = "";
+  let st = srcLst;
+  let copyAsLink = false;
+  if (srcLst.isSymbolicLink) {
+    if (o.deref === "L") {
+      const t = cpStatPath(srcPath);
+      if (t === null) {
+        cpFail(o, "cannot stat " + cpQ(srcPath) + ": No such file or directory");
+        return;
+      }
+      st = t;
+    } else if (o.deref === "H") {
+      if (topLevel) {
+        const t = cpStatPath(srcPath);
+        if (t === null) {
+          cpFail(o, "cannot stat " + cpQ(srcPath) + ": No such file or directory");
+          return;
+        }
+        st = t;
+      } else copyAsLink = true;
+    } else if (o.deref === "P") {
+      copyAsLink = true;
+    } else {
+      if (o.recursive) copyAsLink = true;
+      else {
+        const t = cpStatPath(srcPath);
+        if (t === null) {
+          cpFail(o, "cannot stat " + cpQ(srcPath) + ": No such file or directory");
+          return;
+        }
+        st = t;
+      }
+    }
+  }
+  if (copyAsLink) {
+    if (o.hardLink) {
+      if (cpLstat(dstPath) !== null) {
+        cpFail(o, "cannot create hard link " + cpQ(dstPath) + " to " + cpQ(srcPath) + ": File exists");
+        return;
+      }
+      try {
+        fs.link(srcPath, dstPath);
+      } catch (e) {
+        cpFail(o, "cannot create hard link " + cpQ(dstPath) + " to " + cpQ(srcPath) + ": " + cpErrnoText(e));
+        return;
+      }
+      cpVerbose(o, srcPath, dstPath);
+      return;
+    }
+    cpCopySymlink(ctx, srcPath, dstPath, srcLst);
+    return;
+  }
+  if (st.isDirectory) {
+    if (!o.recursive) {
+      cpFail(o, "-r not specified; omitting directory " + cpQ(srcPath));
+      return;
+    }
+    cpCopyDir(ctx, srcPath, dstPath, st);
+    return;
+  }
+  cpCopyFile(ctx, srcPath, dstPath, st);
+}
+
