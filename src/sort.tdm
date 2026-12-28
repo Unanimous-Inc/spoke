@@ -300,17 +300,13 @@ fn numericValue(s: string): number {
   return Number(s.substring(start, i));
 }
 
+// byteCompare leans on the runtime's C string compare: `<` and `===` on two
+// strings are memcmp, so a comparator costs one or two C calls instead of a
+// per-character loop in the interpreter.
 fn byteCompare(a: string, b: string): number {
-  const n = a.length < b.length ? a.length : b.length;
-  for (let i = 0; i < n; i++) {
-    const ca = a.charCodeAt(i);
-    const cb = b.charCodeAt(i);
-    if (ca < cb) return -1;
-    if (ca > cb) return 1;
-  }
-  if (a.length < b.length) return -1;
-  if (a.length > b.length) return 1;
-  return 0;
+  if (a === b) return 0;
+  if (a < b) return -1;
+  return 1;
 }
 
 fn compareOneKey(a: string, b: string, k: KeySpec, sep: string, hasSep: boolean): number {
@@ -357,43 +353,89 @@ fn effectiveKeys(o: Opts): KeySpec[] {
 }
 
 fn compareCore(a: string, b: string, keys: KeySpec[], o: Opts, withLastResort: boolean): number {
+  return compareLines(a, b, keys, o, withLastResort);
+}
+
+// compareLines compares two lines across the effective keys. The common case
+// (one key over the whole line, no numeric or character options) reduces to
+// the runtime string compare, with no key extraction or transform at all.
+fn compareLines(a: string, b: string, keys: KeySpec[], o: Opts, withLastResort: boolean): number {
   for (const k of keys) {
-    const c = compareOneKey(a, b, k, o.sep, o.sepSet);
+    let c = 0;
+    if (k.startField === 0 && !k.numeric && !k.fold && !k.blanks && !k.dict && !k.ignore) {
+      if (a !== b) c = a < b ? -1 : 1;
+      if (k.reverse) c = -c;
+    } else {
+      c = compareOneKey(a, b, k, o.sep, o.sepSet);
+    }
     if (c !== 0) return c;
   }
   if (withLastResort) {
-    let c = byteCompare(a, b);
+    let c = 0;
+    if (a !== b) c = a < b ? -1 : 1;
     if (o.reverse) c = -c;
     return c;
   }
   return 0;
 }
 
-fn comparator(a: string, b: string, keys: KeySpec[], o: Opts): number {
-  const useLast = !(o.unique || o.stable);
-  return compareCore(a, b, keys, o, useLast);
-}
-
-fn mergeSort(arr: string[], keys: KeySpec[], o: Opts): string[] {
-  if (arr.length <= 1) return arr;
-  const left: string[] = [];
-  const right: string[] = [];
-  let cut = arr.length / 2;
-  for (let i = 0; i < arr.length; i++) {
-    if (i < cut) left.push(arr[i]);
-    else right.push(arr[i]);
+// sortLines is an iterative bottom-up merge sort over two reusable arrays, so
+// a run of up to the buffer limit is sorted without recursion or per-level
+// array allocation. It is stable: equal lines keep their input order.
+fn sortLines(arr: string[], keys: KeySpec[], o: Opts, useLast: boolean): string[] {
+  const n = arr.length;
+  if (n <= 1) return arr;
+  let src = arr;
+  let dst: string[] = [];
+  for (let i = 0; i < n; i++) dst.push("");
+  let width = 1;
+  while (width < n) {
+    let i = 0;
+    while (i < n) {
+      let mid = i + width;
+      if (mid > n) mid = n;
+      let end = mid + width;
+      if (end > n) end = n;
+      let l = i;
+      let r = mid;
+      let k = i;
+      while (l < mid && r < end) {
+        if (compareLines(src[l], src[r], keys, o, useLast) <= 0) {
+          dst[k] = src[l];
+          l += 1;
+        } else {
+          dst[k] = src[r];
+          r += 1;
+        }
+        k += 1;
+      }
+      while (l < mid) {
+        dst[k] = src[l];
+        l += 1;
+        k += 1;
+      }
+      while (r < end) {
+        dst[k] = src[r];
+        r += 1;
+        k += 1;
+      }
+      i += width * 2;
+    }
+    const tmp = src;
+    src = dst;
+    dst = tmp;
+    width *= 2;
   }
-  const l = mergeSort(left, keys, o);
-  const r = mergeSort(right, keys, o);
-  return mergeTwo(l, r, keys, o);
+  return src;
 }
 
 fn mergeTwo(l: string[], r: string[], keys: KeySpec[], o: Opts): string[] {
+  const useLast = !(o.unique || o.stable);
   const out: string[] = [];
   let i = 0;
   let j = 0;
   while (i < l.length && j < r.length) {
-    if (comparator(l[i], r[j], keys, o) <= 0) {
+    if (compareLines(l[i], r[j], keys, o, useLast) <= 0) {
       out.push(l[i]);
       i += 1;
     } else {
@@ -442,6 +484,265 @@ fn pathErrText(e: any): string {
   return msg;
 }
 
+const RUN_BYTES = 64 * 1024 * 1024;
+
+fn bufferLimit(): number {
+  const env = process.env["SPOKE_SORT_BUFFER"];
+  if (env !== undefined && env !== "") {
+    const v = Number(env);
+    if (v > 0) return v;
+  }
+  return RUN_BYTES;
+}
+
+// LineReader turns a file descriptor into lines with a fixed read window, so a
+// run file (or one too large to fit the sort buffer) is never held whole.
+class LineReader {
+  fd: number = -1;
+  buf: string = "";
+  pos: number = 0;
+  eof: boolean = false;
+  closeFd: boolean = true;
+  chunk: number = 262144;
+
+  constructor(fd: number, closeFd: boolean) {
+    this.fd = fd;
+    this.closeFd = closeFd;
+  }
+
+  next(): string | null {
+    while (true) {
+      const len = this.buf.length;
+      if (this.pos < len) {
+        const nl = this.buf.indexOf("\n", this.pos);
+        if (nl >= 0) {
+          const line = this.buf.substring(this.pos, nl);
+          this.pos = nl + 1;
+          if (this.pos >= len) {
+            this.buf = "";
+            this.pos = 0;
+          }
+          return line;
+        }
+      }
+      if (this.eof) {
+        if (this.pos < len) {
+          const line = this.buf.substring(this.pos);
+          this.buf = "";
+          this.pos = 0;
+          return line;
+        }
+        return null;
+      }
+      const chunk = fs.read(this.fd, this.chunk);
+      if (chunk.length === 0) {
+        this.eof = true;
+        continue;
+      }
+      if (this.pos < len) this.buf = this.buf.substring(this.pos) + chunk;
+      else this.buf = chunk;
+      this.pos = 0;
+    }
+    return null;
+  }
+
+  close(): void {
+    if (this.closeFd && this.fd >= 0) {
+      try {
+        fs.close(this.fd);
+      } catch (e) {
+      }
+    }
+    this.fd = -1;
+    this.buf = "";
+    this.eof = true;
+  }
+}
+
+fn joinLines(lines: string[]): string {
+  if (lines.length === 0) return "";
+  return lines.join("\n") + "\n";
+}
+
+fn renderSorted(sorted: string[], keys: KeySpec[], o: Opts): string {
+  let out = "";
+  let prev = "";
+  let havePrev = false;
+  if (!o.unique && isPlainSort(keys)) return joinLines(sorted);
+  if (o.unique && isPlainSort(keys)) {
+    for (const line of sorted) {
+      if (havePrev && line === prev) continue;
+      out += line;
+      out += "\n";
+      prev = line;
+      havePrev = true;
+    }
+    return out;
+  }
+  for (const line of sorted) {
+    if (o.unique && havePrev && compareLines(prev, line, keys, o, false) === 0) continue;
+    out += line;
+    out += "\n";
+    prev = line;
+    havePrev = true;
+  }
+  return out;
+}
+
+fn mergeRuns(paths: string[], keys: KeySpec[], o: Opts, useLast: boolean): string {
+  const plain = isPlainSort(keys);
+  const reverse = keys.length === 1 && keys[0].reverse;
+  const readers: LineReader[] = [];
+  const heads: string[] = [];
+  const alive: boolean[] = [];
+  let count = 0;
+  for (const path of paths) {
+    const r = new LineReader(fs.open(path, "r"), true);
+    const h = r.next();
+    readers.push(r);
+    if (h === null) {
+      heads.push("");
+      alive.push(false);
+    } else {
+      heads.push(h);
+      alive.push(true);
+      count += 1;
+    }
+  }
+  let out = "";
+  let prev = "";
+  let havePrev = false;
+  while (count > 0) {
+    let best = -1;
+    for (let i = 0; i < readers.length; i++) {
+      if (!alive[i]) continue;
+      if (best < 0) {
+        best = i;
+        continue;
+      }
+      if (plain) {
+        if (reverse ? heads[i] > heads[best] : heads[i] < heads[best]) best = i;
+      } else if (compareLines(heads[i], heads[best], keys, o, useLast) < 0) best = i;
+    }
+    const line = heads[best];
+    const next = readers[best].next();
+    if (next === null) {
+      alive[best] = false;
+      count -= 1;
+    } else {
+      heads[best] = next;
+    }
+    if (o.unique && havePrev) {
+      if (plain ? line === prev : compareLines(prev, line, keys, o, false) === 0) continue;
+    }
+    out += line;
+    out += "\n";
+    prev = line;
+    havePrev = true;
+  }
+  for (const r of readers) r.close();
+  return out;
+}
+
+fn isPlainSort(keys: KeySpec[]): boolean {
+  if (keys.length !== 1) return false;
+  const k = keys[0];
+  return k.startField === 0 && !k.numeric && !k.fold && !k.blanks && !k.dict && !k.ignore;
+}
+
+// Sorter is the bounded buffer: lines accumulate until the byte limit, then
+// the buffer is sorted, written to a run file and cleared. finish() merges the
+// runs k-way (or renders the single in-memory run when nothing spilled). A
+// plain whole-line sort hands the run to Array#sort with no comparator, which
+// is the runtime's C merge sort over tandem_str_cmp instead of an interpreted
+// comparison per element pair.
+class Sorter {
+  keys: KeySpec[];
+  o: Opts;
+  useLast: boolean;
+  plain: boolean;
+  reverse: boolean;
+  limit: number;
+  buf: string[] = [];
+  bytes: number = 0;
+  paths: string[] = [];
+  tmpDir: string = "";
+  seq: number = 0;
+
+  constructor(keys: KeySpec[], o: Opts, limit: number) {
+    this.keys = keys;
+    this.o = o;
+    this.useLast = !(o.unique || o.stable);
+    this.plain = isPlainSort(keys);
+    this.reverse = keys.length === 1 && keys[0].reverse;
+    this.limit = limit;
+  }
+
+  add(line: string): void {
+    this.buf.push(line);
+    this.bytes += line.length + 1;
+    if (this.bytes >= this.limit) this.spill();
+  }
+
+  sortRun(lines: string[]): string[] {
+    if (this.plain) {
+      lines.sort();
+      if (this.reverse) lines.reverse();
+      return lines;
+    }
+    return sortLines(lines, this.keys, this.o, this.useLast);
+  }
+
+  spill(): void {
+    if (this.buf.length === 0) return;
+    const sorted = this.sortRun(this.buf);
+    if (this.tmpDir === "") this.tmpDir = fs.mkdtemp("/tmp/spoke-sort-");
+    const path = this.tmpDir + "/run-" + String(this.seq);
+    this.seq += 1;
+    try {
+      fs.writeFile(path, joinLines(sorted));
+    } catch (e) {
+      this.cleanup();
+      throw e;
+    }
+    this.paths.push(path);
+    this.buf = [];
+    this.bytes = 0;
+  }
+
+  finish(): string {
+    if (this.paths.length === 0) {
+      const sorted = this.sortRun(this.buf);
+      return renderSorted(sorted, this.keys, this.o);
+    }
+    this.spill();
+    const merged = mergeRuns(this.paths, this.keys, this.o, this.useLast);
+    this.cleanup();
+    return merged;
+  }
+
+  cleanup(): void {
+    if (this.tmpDir !== "") {
+      try {
+        fs.rm(this.tmpDir, { recursive: true, force: true });
+      } catch (e) {
+      }
+      this.tmpDir = "";
+    }
+  }
+}
+
+fn checkLine(prev: string, line: string, keys: KeySpec[], o: Opts): boolean {
+  if (isPlainSort(keys)) {
+    let c = 0;
+    if (prev !== line) c = prev < line ? -1 : 1;
+    if (keys[0].reverse) c = -c;
+    return c > 0 || (o.unique && c === 0);
+  }
+  const c = compareLines(prev, line, keys, o, !o.unique);
+  return c > 0 || (o.unique && c === 0);
+}
+
 export fn runSort(argv: string[], read: () => string, prog: string): Result {
   const res = new Result();
   let o = new Opts();
@@ -468,43 +769,42 @@ export fn runSort(argv: string[], read: () => string, prog: string): Result {
   const names: string[] = [];
   if (o.files.length === 0) names.push("-");
   else for (const f of o.files) names.push(f);
-  const inputs: string[][] = [];
-  let anyErr = false;
-  let stdinUsed = false;
-  for (const f of names) {
-    let text = "";
-    try {
-      if (f === "-") {
-        text = stdinUsed ? "" : read();
-        stdinUsed = true;
-      } else {
-        text = fs.readFile(f);
-      }
-    } catch (e) {
-      anyErr = true;
-      res.err += prog + ": cannot read: " + f + ": " + pathErrText(e) + "\n";
-      continue;
-    }
-    const one: string[] = [];
-    for (const l of splitLines(text)) one.push(l);
-    inputs.push(one);
-  }
-  if (anyErr) {
-    res.code = 2;
-    return res;
-  }
   const keys = effectiveKeys(o);
+
   if (o.merge) {
+    const inputs: string[][] = [];
+    let anyErr = false;
+    let stdinUsed = false;
+    for (const f of names) {
+      let text = "";
+      try {
+        if (f === "-") {
+          text = stdinUsed ? "" : read();
+          stdinUsed = true;
+        } else {
+          text = fs.readFile(f);
+        }
+      } catch (e) {
+        anyErr = true;
+        res.err += prog + ": cannot read: " + f + ": " + pathErrText(e) + "\n";
+        continue;
+      }
+      inputs.push(splitLines(text));
+    }
+    if (anyErr) {
+      res.code = 2;
+      return res;
+    }
     let merged: string[] = [];
     if (inputs.length > 0) merged = inputs[0];
     for (let k = 1; k < inputs.length; k++) {
       merged = mergeTwo(merged, inputs[k], keys, o);
     }
-    if (o.check > 0) {
-      // fall through to check logic below with merged lines
-    }
     let out = "";
-    for (const l of merged) out += l + "\n";
+    for (const l of merged) {
+      out += l;
+      out += "\n";
+    }
     if (o.outFile !== "") {
       try {
         fs.writeFile(o.outFile, out);
@@ -518,33 +818,127 @@ export fn runSort(argv: string[], read: () => string, prog: string): Result {
     }
     return res;
   }
-  let lines: string[] = [];
-  for (const one of inputs) {
-    for (const l of one) lines.push(l);
-  }
+
   if (o.check > 0) {
-    for (let i = 1; i < lines.length; i++) {
-      const c = compareCore(lines[i - 1], lines[i], keys, o, !(o.unique));
-      if (c > 0 || (o.unique && c === 0)) {
-        if (o.check === 1) {
-          res.err = prog + ": " + (names.length === 1 && names[0] !== "-" ? names[0] : "-") + ":" + String(i + 1) + ": disorder: " + lines[i] + "\n";
+    let prev = "";
+    let havePrev = false;
+    let idx = 0;
+    let anyErr = false;
+    let stdinUsed = false;
+    for (const f of names) {
+      if (f === "-") {
+        let text = "";
+        try {
+          if (stdinUsed) text = "";
+          else {
+            text = read();
+            stdinUsed = true;
+          }
+        } catch (e) {
+          anyErr = true;
+          res.err += prog + ": cannot read: -: " + pathErrText(e) + "\n";
+          continue;
         }
-        res.code = 1;
-        return res;
+        let pos = 0;
+        while (pos < text.length) {
+          const nl = text.indexOf("\n", pos);
+          let end = text.length;
+          if (nl >= 0) end = nl;
+          const line = text.substring(pos, end);
+          idx += 1;
+          if (havePrev && checkLine(prev, line, keys, o)) {
+            if (o.check === 1) {
+              res.err = prog + ": " + (names.length === 1 && names[0] !== "-" ? names[0] : "-") + ":" + String(idx) + ": disorder: " + line + "\n";
+            }
+            res.code = 1;
+            return res;
+          }
+          prev = line;
+          havePrev = true;
+          if (nl < 0) break;
+          pos = nl + 1;
+        }
+        continue;
       }
+      let reader: LineReader;
+      try {
+        reader = new LineReader(fs.open(f, "r"), true);
+      } catch (e) {
+        anyErr = true;
+        res.err += prog + ": cannot read: " + f + ": " + pathErrText(e) + "\n";
+        continue;
+      }
+      while (true) {
+        const line = reader.next();
+        if (line === null) break;
+        idx += 1;
+        if (havePrev && checkLine(prev, line, keys, o)) {
+          if (o.check === 1) {
+            const label = names.length === 1 && names[0] !== "-" ? names[0] : "-";
+            res.err = prog + ": " + label + ":" + String(idx) + ": disorder: " + line + "\n";
+          }
+          reader.close();
+          res.code = 1;
+          return res;
+        }
+        prev = line;
+        havePrev = true;
+      }
+      reader.close();
     }
+    if (anyErr) res.code = 2;
     return res;
   }
-  const sorted = mergeSort(lines, keys, o);
-  let out = "";
-  if (o.unique) {
-    for (let i = 0; i < sorted.length; i++) {
-      if (i > 0 && compareCore(sorted[i - 1], sorted[i], keys, o, false) === 0) continue;
-      out += sorted[i] + "\n";
+
+  const sorter = new Sorter(keys, o, bufferLimit());
+  let anyErr = false;
+  let stdinUsed = false;
+  for (const f of names) {
+    if (f === "-") {
+      let text = "";
+      try {
+        if (stdinUsed) text = "";
+        else {
+          text = read();
+          stdinUsed = true;
+        }
+      } catch (e) {
+        anyErr = true;
+        res.err += prog + ": cannot read: -: " + pathErrText(e) + "\n";
+        continue;
+      }
+      let pos = 0;
+      while (pos < text.length) {
+        const nl = text.indexOf("\n", pos);
+        let end = text.length;
+        if (nl >= 0) end = nl;
+        sorter.add(text.substring(pos, end));
+        if (nl < 0) break;
+        pos = nl + 1;
+      }
+      continue;
     }
-  } else {
-    for (const l of sorted) out += l + "\n";
+    let reader: LineReader;
+    try {
+      reader = new LineReader(fs.open(f, "r"), true);
+    } catch (e) {
+      anyErr = true;
+      res.err += prog + ": cannot read: " + f + ": " + pathErrText(e) + "\n";
+      continue;
+    }
+    while (true) {
+      const line = reader.next();
+      if (line === null) break;
+      sorter.add(line);
+    }
+    reader.close();
   }
+  if (anyErr) {
+    sorter.cleanup();
+    res.code = 2;
+    return res;
+  }
+  const out = sorter.finish();
   if (o.outFile !== "") {
     try {
       fs.writeFile(o.outFile, out);

@@ -44,8 +44,15 @@ status. `tests/compat-tr.tdm` holds 44 differential cases.
 
 `sort` has landed: `-n`, `-r`, `-u`, `-f`, `-b`, `-d`, `-i`, `-s`, `-c`, `-C`,
 `-k` key specs with field/character ranges and per-key flags, `-t`, `-m`, `-o`
-and GNU's last-resort comparison rules. `tests/compat-sort.tdm` holds 63
-differential cases.
+and GNU's last-resort comparison rules. `tests/compat-sort.tdm` holds 75
+differential cases, ten of them with the run bound forced to 16 bytes so the
+spill and merge path is the one under test. Input streams through a fixed read
+window into a bounded line buffer (64 MB by default, `SPOKE_SORT_BUFFER`
+overrides it); a full buffer is sorted, written to a `run-N` file under a
+`fs.mkdtemp` directory and cleared, and `finish` k-way merges the runs through
+streaming readers before removing the directory. A plain whole-line sort hands
+each run to the runtime's C sort with no comparator, and reverses it in place
+for `-r`, instead of comparing through the interpreted key path.
 
 `find` has landed: pathless default `.`, `-name`, `-iname`, `-path`, `-ipath`,
 glob wildcards with classes, `-type`, `-maxdepth`, `-mindepth`, `-empty`,
@@ -320,6 +327,19 @@ still over the bar), `tee /dev/null` big 107 ms, `xargs echo` 20k lines 167
 ms, `find -type f` tree 58 ms, and `sort` big was killed at a 20 s cap (19.5 s
 user, still over the bar). `sed`, `awk` and `diff` remain at the numbers
 recorded above.
+
+`sort` is streamed and spilling now, and its output on the 100 MB corpus is
+byte-identical to GNU's (`cmp` clean). Before, it split the whole file into a
+line array and compared through the interpreted key path: killed at the 20 s
+cap, 19.5 s user, at load 32. At `9896699`, `sort big.txt` takes 3 runs at load
+12.2 to 16.6: wall 8317 / 16454 / 14695 ms (median 14,695 ms), user CPU 7.03 /
+7.53 / 7.11 s (median 7.11 s), sys 0.38 s; no `/tmp/spoke-sort-*` directory is
+left behind. It is still over the two-second bar. The remaining time is the
+runtime's own comparison sort: `Array#sort()` on 2.7 million strings costs
+about 2.8 s CPU in `tandem_str_from_value` and `merge_sort`, the GC pass over
+the live line set about 1 s, and the interpreted read, run write and merge
+about 3 s. A comparison sort in the interpreter cannot close the rest; that
+needs a faster string sort in the runtime or a non-comparison sort strategy.
 
 ## Known differences
 
