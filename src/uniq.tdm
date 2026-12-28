@@ -143,8 +143,13 @@ fn keyOf(line: string, o: Opts): string {
 }
 
 fn padCount(n: number): string {
-  let s = String(n);
-  while (s.length < 7) s = " " + s;
+  const s = String(n);
+  if (s.length === 1) return "      " + s;
+  if (s.length === 2) return "     " + s;
+  if (s.length === 3) return "    " + s;
+  if (s.length === 4) return "   " + s;
+  if (s.length === 5) return "  " + s;
+  if (s.length === 6) return " " + s;
   return s;
 }
 
