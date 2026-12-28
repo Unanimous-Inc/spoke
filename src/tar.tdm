@@ -3053,3 +3053,449 @@ fn writeLabelBlock(w: ArchiveWriter, o: Opts, label: string): void {
 }
 
 fn headerFromStat(o: Opts, name: string, st: any, linkTarget: string, typeflag: string): Header {
+  const h = new Header();
+  h.name = name;
+  h.origName = name;
+  h.mode = st.mode & 4095;
+  h.rawMode = st.mode;
+  h.uid = st.uid;
+  h.gid = st.gid;
+  h.uname = userNameFor(st.uid);
+  h.gname = groupNameFor(st.gid);
+  h.mtime = Math.floor(st.mtimeMs / 1000);
+  h.mtimeNsec = Math.floor((st.mtimeMs - h.mtime * 1000) * 1000000);
+  h.atime = Math.floor(st.atimeMs / 1000);
+  h.atimeNsec = Math.floor((st.atimeMs - h.atime * 1000) * 1000000);
+  h.ctime = Math.floor(st.ctimeMs / 1000);
+  h.ctimeNsec = Math.floor((st.ctimeMs - h.ctime * 1000) * 1000000);
+  h.typeflag = typeflag;
+  h.linkname = linkTarget;
+  h.size = 0;
+  if (typeflag === "0" || typeflag === "\u0000") h.size = st.size;
+  if (typeflag === "3" || typeflag === "4") {
+    h.devmajor = Math.floor(st.rdev / 256) % 4096;
+    h.devminor = st.rdev % 256;
+  }
+  return h;
+}
+
+fn applyHeaderOverrides(o: Opts, h: Header, isDir: boolean): void {
+  if (o.hasOwner) {
+    if (o.ownerId >= 0) {
+      h.uid = o.ownerId;
+      if (o.ownerName !== "") h.uname = o.ownerName;
+      else h.uname = userNameFor(o.ownerId);
+    } else {
+      const id = uidForName(o.ownerName);
+      if (id >= 0) h.uid = id;
+      h.uname = o.ownerName;
+    }
+  }
+  if (o.hasGroup) {
+    if (o.groupId >= 0) {
+      h.gid = o.groupId;
+      if (o.groupName !== "") h.gname = o.groupName;
+      else h.gname = groupNameFor(o.groupId);
+    } else {
+      const id = gidForName(o.groupName);
+      if (id >= 0) h.gid = id;
+      h.gname = o.groupName;
+    }
+  }
+  if (o.hasModeOpt) {
+    let allDigits = o.modeOpt.length > 0;
+    for (let i = 0; i < o.modeOpt.length; i++) {
+      const c = o.modeOpt.charCodeAt(i);
+      if (c < 48 || c > 57) allDigits = false;
+    }
+    if (allDigits) {
+      h.mode = Number(o.modeOpt) & 4095;
+    } else {
+      const m = applyModeChanges(h.mode, o.modeOpt, isDir, o.umask);
+      if (m >= 0) h.mode = m & 4095;
+    }
+    if (h.rawMode >= 0) h.rawMode = (h.rawMode & 61440) | (h.mode & 4095);
+  }
+  if (o.hasMtime) {
+    if (o.clampMtime) {
+      if (h.mtime > o.mtimeSec) {
+        h.mtime = o.mtimeSec;
+        h.mtimeNsec = o.mtimeNsec;
+      }
+    } else {
+      h.mtime = o.mtimeSec;
+      h.mtimeNsec = o.mtimeNsec;
+    }
+  }
+}
+
+fn writeMember(w: ArchiveWriter, o: Opts, h: Header, dataPath: string): boolean {
+  const fmt = o.format;
+  const nameLen = byteLen(h.name);
+  const linkLen = byteLen(h.linkname);
+  let needPath = false;
+  let needLink = false;
+  let needGnuName = false;
+  let needGnuLink = false;
+  let prefix = "";
+  let shortName = h.name;
+  let shortLink = h.linkname;
+  if (fmt === "gnu" || fmt === "oldgnu") {
+    const maxName = fmt === "oldgnu" ? 99 : 100;
+    if (nameLen > maxName) {
+      needGnuName = true;
+      shortName = truncateBytes(h.name, 100);
+    }
+    if (linkLen > 100) {
+      needGnuLink = true;
+      shortLink = truncateBytes(h.linkname, 100);
+    }
+  } else if (fmt === "ustar" || fmt === "posix") {
+    if (fmt === "posix") {
+      if (nameLen > 100 || !isAscii(h.name)) {
+        needPath = true;
+        shortName = truncateBytes(h.name, 100);
+      }
+      if (linkLen > 100 || !isAscii(h.linkname)) {
+        needLink = true;
+        shortLink = truncateBytes(h.linkname, 100);
+      }
+    } else {
+      if (nameLen > 100) {
+        if (nameLen > 256) {
+          errMsg(o, quoteName(o, h.name) + ": file name is too long (max 256); not dumped");
+          return false;
+        }
+        const i = splitLongName(h.name, nameLen);
+        const nlen = nameLen - i - 1;
+        if (i === 0 || nlen > 100 || nlen === 0) {
+          errMsg(o, quoteName(o, h.name) + ": file name is too long (cannot be split); not dumped");
+          return false;
+        }
+        prefix = h.name.substring(0, i);
+        shortName = h.name.substring(i + 1);
+      }
+      if (linkLen > 100) {
+        errMsg(o, quoteName(o, h.linkname) + ": link name is too long; not dumped");
+        return false;
+      }
+    }
+  } else if (fmt === "v7") {
+    if (nameLen > 99) {
+      errMsg(o, quoteName(o, h.name) + ": file name is too long (max 99); not dumped");
+      return false;
+    }
+    if (linkLen > 99) {
+      errMsg(o, quoteName(o, h.linkname) + ": link name is too long; not dumped");
+      return false;
+    }
+  }
+  if (needGnuLink) writeGnuLong(w, o, h.linkname, "K");
+  if (needGnuName) writeGnuLong(w, o, h.name, "L");
+  if (fmt === "posix") {
+    const recs = buildPaxRecords(o, h, needPath, needLink);
+    if (recs !== "") writePaxHeader(w, o, h, recs);
+  }
+  const real = new Header();
+  real.name = shortName;
+  real.mode = h.mode;
+  real.uid = h.uid;
+  real.gid = h.gid;
+  real.size = h.size;
+  real.mtime = h.mtime;
+  real.typeflag = h.typeflag;
+  real.linkname = shortLink;
+  real.uname = h.uname;
+  real.gname = h.gname;
+  real.devmajor = h.devmajor;
+  real.devminor = h.devminor;
+  real.prefix = prefix;
+  real.rawMode = h.rawMode;
+  if (fmt === "v7" && real.typeflag === "0") real.typeflag = "\u0000";
+  const blk = buildHeaderBlock(o, real);
+  writeBlock(w, blk);
+  if (h.size > 0 && dataPath !== "") {
+    writeFileData(w, dataPath, h.size);
+  }
+  return true;
+}
+
+fn writeFileData(w: ArchiveWriter, path: string, size: number): void {
+  let fd = -1;
+  try {
+    fd = fs.open(path, "r");
+  } catch (e) {
+    return;
+  }
+  let remaining = size;
+  while (remaining > 0) {
+    let want = 65536;
+    if (remaining < want) want = remaining;
+    const chunk = fs.readBytes(fd, want);
+    if (chunk.length === 0) break;
+    writeRaw(w, chunk);
+    remaining -= chunk.length;
+  }
+  fs.close(fd);
+  padBlock(w);
+}
+
+fn stdlisWrite(o: Opts, s: string): void {
+  if (o.indexFile !== "") {
+    o.indexBuf += s;
+    return;
+  }
+  if (o.toStdout) {
+    o.errParts.push(s);
+    return;
+  }
+  if (o.archive === "-" && (o.mode === "create" || o.mode === "append" || o.mode === "update" || o.mode === "catenate")) {
+    o.errParts.push(s);
+    return;
+  }
+  o.outParts.push(s);
+}
+
+fn padLeft(s: string, width: number): string {
+  let out = s;
+  while (out.length < width) out = " " + out;
+  return out;
+}
+
+fn padRight(s: string, width: number): string {
+  let out = s;
+  while (out.length < width) out = out + " ";
+  return out;
+}
+
+fn printHeader(o: Opts, h: Header, blockOrdinal: number, displayName: string, hadTrailingSlash: boolean): void {
+  let prefix = "";
+  if (o.blockNumber) prefix = "block " + String(blockOrdinal) + ": ";
+  if (o.verbose <= 1) {
+    let nm = quoteName(o, displayName);
+    if (o.showTransformedNames && hadTrailingSlash && !nm.endsWith("/")) nm += "/";
+    stdlisWrite(o, prefix + nm + "\n");
+    return;
+  }
+  const modes = modeString(h.typeflag, h.mode, hadTrailingSlash);
+  let user = String(h.uid);
+  if (h.uname !== "" && h.format !== "v7" && !o.numericOwner) user = h.uname;
+  let group = String(h.gid);
+  if (h.gname !== "" && h.format !== "v7" && !o.numericOwner) group = h.gname;
+  let size = String(h.size);
+  if (h.typeflag === "3" || h.typeflag === "4") size = String(h.devmajor) + "," + String(h.devminor);
+  const pad = user.length + 1 + group.length + 1 + size.length;
+  if (pad > o.ugswidth) o.ugswidth = pad;
+  const ts = formatTarTime(h.mtime, h.mtimeNsec, o.fullTime, o.utc);
+  if (ts.length > o.datewidth) o.datewidth = ts.length;
+  let line = prefix + modes + " " + user + "/" + group + " " + padLeft(size, o.ugswidth - pad + size.length) + " " + padRight(ts, o.datewidth) + " " + quoteName(o, displayName);
+  if (h.typeflag === "2") line += " -> " + quoteName(o, h.linkname) + "\n";
+  else if (h.typeflag === "1") line += " link to " + quoteName(o, h.linkname) + "\n";
+  else if (h.typeflag === "V") line += "--Volume Header--\n";
+  else if (h.typeflag === "L" || h.typeflag === "K") line += "--Long Name--\n";
+  else line += "\n";
+  stdlisWrite(o, line);
+}
+
+class CreateState {
+  w: ArchiveWriter = new ArchiveWriter();
+  o: Opts = new Opts();
+  totalBytes: number = 0;
+  linkDevs: number[] = [];
+  linkInos: number[] = [];
+  linkNames: string[] = [];
+  archDev: number = 0;
+  archIno: number = 0;
+  hasArchStat: boolean = false;
+  blocksWritten: number = 0;
+  startMs: number = 0;
+}
+
+fn findLink(cs: CreateState, dev: number, ino: number): number {
+  for (let i = 0; i < cs.linkDevs.length; i++) {
+    if (cs.linkDevs[i] === dev && cs.linkInos[i] === ino) return i;
+  }
+  return -1;
+}
+
+fn stripTrailingSlashes(s: string): string {
+  let out = s;
+  while (out.length > 1 && out.charAt(out.length - 1) === "/") out = out.substring(0, out.length - 1);
+  return out;
+}
+
+fn dumpEntry(cs: CreateState, fullPath: string, origName: string, storedName: string, topLevel: boolean, parentDev: number): void {
+  const o = cs.o;
+  let st: any = null;
+  try {
+    if (o.dereference) st = fs.stat(fullPath);
+    else st = fs.lstat(fullPath);
+  } catch (e) {
+    if (o.ignoreFailedRead) warnMsg(o, quoteName(o, origName) + ": Warning: Cannot stat: " + errnoText(e));
+    else errMsg(o, quoteName(o, origName) + ": Cannot stat: " + errnoText(e));
+    return;
+  }
+  if (!topLevel && o.oneFileSystem && st.dev !== parentDev) {
+    warnMsg(o, quoteName(o, origName) + ": file is on a different filesystem; not dumped");
+    return;
+  }
+  if (cs.hasArchStat && st.dev === cs.archDev && st.ino === cs.archIno) {
+    warnMsg(o, quoteName(o, origName) + ": archive cannot contain itself; not dumped");
+    return;
+  }
+  if (isExcluded(o, storedName)) return;
+  let typeflag = "0";
+  let linkTarget = "";
+  let isDir = false;
+  let isSymlink = false;
+  if (st.isDirectory) {
+    typeflag = "5";
+    isDir = true;
+  } else if (st.isSymbolicLink) {
+    typeflag = "2";
+    isSymlink = true;
+    try {
+      linkTarget = fs.readlink(fullPath);
+    } catch (e) {
+      errMsg(o, quoteName(o, origName) + ": Cannot readlink: " + errnoText(e));
+      return;
+    }
+  } else if (st.isFile) typeflag = "0";
+  else if (st.isFIFO) typeflag = "6";
+  else if (st.isCharacterDevice) typeflag = "3";
+  else if (st.isBlockDevice) typeflag = "4";
+  else if (st.isSocket) {
+    warnMsg(o, quoteName(o, origName) + ": socket ignored");
+    return;
+  } else {
+    warnMsg(o, quoteName(o, origName) + ": Unknown file type; file ignored");
+    return;
+  }
+  let transformed = applyTransforms(o, storedName, false, isSymlink);
+  if (isSymlink) linkTarget = applyTransforms(o, linkTarget, false, true);
+  let headerName = transformed;
+  if (isDir && !headerName.endsWith("/")) headerName += "/";
+  if (typeflag === "0" && st.nlink > 1 && !o.hardDereference) {
+    const idx = findLink(cs, st.dev, st.ino);
+    if (idx >= 0) {
+      typeflag = "1";
+      linkTarget = cs.linkNames[idx];
+    } else {
+      cs.linkDevs.push(st.dev);
+      cs.linkInos.push(st.ino);
+      cs.linkNames.push(transformed);
+    }
+  }
+  const h = headerFromStat(o, headerName, st, linkTarget, typeflag);
+  applyHeaderOverrides(o, h, isDir);
+  if (typeflag === "1") h.size = 0;
+  if (o.verbose > 0) {
+    let disp = origName;
+    if (isDir && !disp.endsWith("/")) disp += "/";
+    if (o.showTransformedNames) disp = headerName;
+    printHeader(o, h, cs.w.blocksWritten, disp, isDir);
+  }
+  const ok = writeMember(cs.w, o, h, typeflag === "0" ? fullPath : "");
+  if (!ok) return;
+  if (typeflag === "0") cs.totalBytes += h.size;
+  if (o.removeFiles) {
+    try {
+      if (isDir) fs.rmdir(fullPath);
+      else fs.unlink(fullPath);
+    } catch (e) {
+      errMsg(o, quoteName(o, origName) + ": Cannot remove: " + errnoText(e));
+    }
+  }
+  if (isDir && !o.noRecursion) {
+    let entries: string[] = [];
+    try {
+      entries = fs.readdir(fullPath);
+    } catch (e) {
+      errMsg(o, quoteName(o, origName) + ": Cannot read: " + errnoText(e));
+      return;
+    }
+    if (o.sortOrder === "name") {
+      entries.sort();
+    } else if (o.sortOrder === "inode") {
+      const inos: number[] = [];
+      for (const ent of entries) {
+        let ino = 0;
+        try {
+          ino = fs.lstat(joinDirPath(fullPath, ent)).ino;
+        } catch (e) {
+          ino = 0;
+        }
+        inos.push(ino);
+      }
+      // insertion sort by inode
+      for (let a = 1; a < entries.length; a++) {
+        const e = entries[a];
+        const iv = inos[a];
+        let b = a - 1;
+        while (b >= 0 && inos[b] > iv) {
+          entries[b + 1] = entries[b];
+          inos[b + 1] = inos[b];
+          b -= 1;
+        }
+        entries[b + 1] = e;
+        inos[b + 1] = iv;
+      }
+    }
+    for (const ent of entries) {
+      const childFull = joinDirPath(fullPath, ent);
+      let childOrig = origName;
+      if (!childOrig.endsWith("/")) childOrig += "/";
+      childOrig += ent;
+      let childStored = storedName;
+      if (!childStored.endsWith("/")) childStored += "/";
+      childStored += ent;
+      dumpEntry(cs, childFull, childOrig, childStored, false, st.dev);
+    }
+  }
+}
+
+fn humanSize(n: number): string {
+  if (n < 1024) return String(n) + "B";
+  if (n < 1024 * 1024) return String(Math.round(n / 1024 * 10) / 10) + "KiB";
+  if (n < 1024 * 1024 * 1024) return String(Math.round(n / (1024 * 1024) * 10) / 10) + "MiB";
+  return String(Math.round(n / (1024 * 1024 * 1024) * 10) / 10) + "GiB";
+}
+
+fn printTotals(o: Opts, written: boolean, bytes: number, elapsedMs: number): void {
+  let secs = elapsedMs / 1000;
+  if (secs <= 0) secs = 0.001;
+  const rate = bytes / secs;
+  const what = written ? "written" : "read";
+  o.errParts.push("Total bytes " + what + ": " + String(bytes) + " (" + humanSize(bytes) + ", " + humanSize(rate) + "/s)\n");
+}
+
+fn createArchive(o: Opts): void {
+  const cs = new CreateState();
+  cs.o = o;
+  cs.startMs = Date.now();
+  const w = newWriter(o);
+  cs.w = w;
+  if (o.archive !== "-") {
+    try {
+      const ast = fs.stat(o.archive);
+      cs.archDev = ast.dev;
+      cs.archIno = ast.ino;
+      cs.hasArchStat = true;
+    } catch (e) {
+      cs.hasArchStat = false;
+    }
+  }
+  if (o.hasLabel && o.format !== "posix") writeLabelBlock(w, o, o.label);
+  if (o.format === "posix") writeGlobalHeader(w, o);
+  for (let i = 0; i < o.names.length; i++) {
+    const name = o.names[i];
+    const dir = o.nameDirs[i];
+    const fullPath = joinDirPath(dir, name);
+    const stored = stripTrailingSlashes(saferName(o, name, false));
+    cs.blocksWritten = w.blocksWritten;
+    dumpEntry(cs, fullPath, name, stored, true, 0);
+  }
+  finishWriter(w);
+  if (o.totals) printTotals(o, true, w.bytesWritten, Date.now() - cs.startMs);
+}
+
