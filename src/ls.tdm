@@ -1581,3 +1581,196 @@ fn printLong(o: Opts, entries: Entry[], nowMs: number): void {
   }
 }
 
+fn matchGlobStar(pat: string, s: string): boolean {
+  // glob match with * ? and [..] classes
+  let pi = 0;
+  let si = 0;
+  let star = -1;
+  let mark = 0;
+  while (si < s.length) {
+    if (pi < pat.length) {
+      const pc = pat.charAt(pi);
+      if (pc === "*") {
+        star = pi;
+        mark = si;
+        pi += 1;
+        continue;
+      }
+      if (pc === "?" || pc === s.charAt(si)) {
+        pi += 1;
+        si += 1;
+        continue;
+      }
+      if (pc === "[") {
+        const close = pat.indexOf("]", pi + 1);
+        if (close > 0) {
+          let neg = false;
+          let k = pi + 1;
+          if (k < close && (pat.charAt(k) === "!" || pat.charAt(k) === "^")) {
+            neg = true;
+            k += 1;
+          }
+          let matched = false;
+          const c = s.charAt(si);
+          while (k < close) {
+            if (k + 2 < close && pat.charAt(k + 1) === "-") {
+              if (c >= pat.charAt(k) && c <= pat.charAt(k + 2)) matched = true;
+              k += 3;
+            } else {
+              if (c === pat.charAt(k)) matched = true;
+              k += 1;
+            }
+          }
+          if (neg) matched = !matched;
+          if (matched) {
+            pi = close + 1;
+            si += 1;
+            continue;
+          }
+        }
+      }
+    }
+    if (star >= 0) {
+      pi = star + 1;
+      mark += 1;
+      si = mark;
+      continue;
+    }
+    return false;
+  }
+  while (pi < pat.length && pat.charAt(pi) === "*") pi += 1;
+  return pi === pat.length;
+}
+
+fn ignoredName(o: Opts, name: string): boolean {
+  for (const pat of o.ignorePats) {
+    if (matchGlobStar(pat, name)) return true;
+  }
+  if (!o.all && !o.almost) {
+    for (const pat of o.hidePats) {
+      if (matchGlobStar(pat, name)) return true;
+    }
+  }
+  return false;
+}
+
+fn makeEntry(o: Opts, fsPath: string, name: string): Entry | null {
+  const e = new Entry();
+  e.name = name;
+  e.path = fsPath;
+  let st: any = null;
+  try {
+    if (o.deref === "L") st = fs.stat(fsPath);
+    else st = fs.lstat(fsPath);
+  } catch (err) {
+    lsErr(o, "cannot access " + quotedForError(fsPath) + ": " + errnoText(err), false);
+    return null;
+  }
+  e.st = st;
+  e.isDir = st.isDirectory;
+  e.isLink = st.isSymbolicLink;
+  e.dirLike = st.isDirectory;
+  if (st.isSymbolicLink) {
+    try {
+      const tst = fs.stat(fsPath);
+      if (tst.isDirectory) e.dirLike = true;
+    } catch (terr) {
+      e.dirLike = false;
+    }
+  }
+  e.ext = extOf(name);
+  if (st.isSymbolicLink) {
+    try {
+      e.link = fs.readlink(fsPath);
+    } catch (err) {
+      e.link = "";
+    }
+  }
+  return e;
+}
+
+fn joinPathLs(dir: string, name: string): string {
+  if (dir === "") return name;
+  if (dir.charAt(dir.length - 1) === "/") return dir + name;
+  return dir + "/" + name;
+}
+
+fn buildDirEntries(o: Opts, fsPath: string, names: string[]): Entry[] {
+  const list: Entry[] = [];
+  const all: string[] = [];
+  if (o.all) {
+    all.push(".");
+    all.push("..");
+  }
+  for (const n of names) all.push(n);
+  for (const n of all) {
+    if (n !== "." && n !== "..") {
+      if (n.charAt(0) === "." && !o.all && !o.almost) continue;
+      if (o.ignoreBackups && n.charAt(n.length - 1) === "~") continue;
+      if (ignoredName(o, n)) continue;
+    }
+    const e = makeEntry(o, joinPathLs(fsPath, n), n);
+    if (e !== null) list.push(e);
+  }
+  sortEntries(o, list);
+  return list;
+}
+
+fn printEntries(o: Opts, entries: Entry[], nowMs: number): void {
+  if (o.format === "long") {
+    printLong(o, entries, nowMs);
+    return;
+  }
+  if (o.format === "vertical") {
+    printColumns(o, entries, false);
+    return;
+  }
+  if (o.format === "across") {
+    printColumns(o, entries, true);
+    return;
+  }
+  if (o.format === "commas") {
+    printCommas(o, entries);
+    return;
+  }
+  printSingle(o, entries);
+}
+
+fn headerName(path: string): string {
+  let p = path;
+  while (p.length > 1 && p.charAt(p.length - 1) === "/") p = p.substring(0, p.length - 1);
+  if (p === "") p = "/";
+  return p;
+}
+
+fn listDirectory(o: Opts, dispPath: string, fsPath: string, header: boolean, nowMs: number, serious: boolean): void {
+  let names: string[] = [];
+  try {
+    names = fs.readdir(fsPath);
+  } catch (err) {
+    lsErr(o, "cannot open directory " + quotedForError(fsPath) + ": " + errnoText(err), serious);
+    return;
+  }
+  if (header) {
+    if (o.printedAny) o.outParts.push("\n");
+    o.outParts.push(quoteName(o, headerName(dispPath)) + ":\n");
+  }
+  o.printedAny = true;
+  const entries = buildDirEntries(o, fsPath, names);
+  prepareNames(o, entries);
+  if (o.format === "long" || o.blocks) {
+    let total = 0;
+    for (let i = 0; i < entries.length; i++) total += entries[i].st.blocks;
+    o.outParts.push("total " + formatTotal(o, total) + "\n");
+  }
+  printEntries(o, entries, nowMs);
+  if (o.recursive) {
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (e.name === "." || e.name === "..") continue;
+      if (!e.st.isDirectory) continue;
+      listDirectory(o, joinPathLs(dispPath, e.name), e.path, true, nowMs, false);
+    }
+  }
+}
+
