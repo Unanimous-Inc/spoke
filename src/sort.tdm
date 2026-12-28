@@ -631,13 +631,24 @@ fn mergeRuns(paths: string[], keys: KeySpec[], o: Opts, useLast: boolean): strin
   return out;
 }
 
+fn isPlainSort(keys: KeySpec[]): boolean {
+  if (keys.length !== 1) return false;
+  const k = keys[0];
+  return k.startField === 0 && !k.numeric && !k.fold && !k.blanks && !k.dict && !k.ignore;
+}
+
 // Sorter is the bounded buffer: lines accumulate until the byte limit, then
 // the buffer is sorted, written to a run file and cleared. finish() merges the
-// runs k-way (or renders the single in-memory run when nothing spilled).
+// runs k-way (or renders the single in-memory run when nothing spilled). A
+// plain whole-line sort hands the run to Array#sort with no comparator, which
+// is the runtime's C merge sort over tandem_str_cmp instead of an interpreted
+// comparison per element pair.
 class Sorter {
   keys: KeySpec[];
   o: Opts;
   useLast: boolean;
+  plain: boolean;
+  reverse: boolean;
   limit: number;
   buf: string[] = [];
   bytes: number = 0;
@@ -649,6 +660,8 @@ class Sorter {
     this.keys = keys;
     this.o = o;
     this.useLast = !(o.unique || o.stable);
+    this.plain = isPlainSort(keys);
+    this.reverse = keys.length === 1 && keys[0].reverse;
     this.limit = limit;
   }
 
@@ -658,9 +671,18 @@ class Sorter {
     if (this.bytes >= this.limit) this.spill();
   }
 
+  sortRun(lines: string[]): string[] {
+    if (this.plain) {
+      lines.sort();
+      if (this.reverse) lines.reverse();
+      return lines;
+    }
+    return sortLines(lines, this.keys, this.o, this.useLast);
+  }
+
   spill(): void {
     if (this.buf.length === 0) return;
-    const sorted = sortLines(this.buf, this.keys, this.o, this.useLast);
+    const sorted = this.sortRun(this.buf);
     if (this.tmpDir === "") this.tmpDir = fs.mkdtemp("/tmp/spoke-sort-");
     const path = this.tmpDir + "/run-" + String(this.seq);
     this.seq += 1;
@@ -672,7 +694,7 @@ class Sorter {
 
   finish(): string {
     if (this.paths.length === 0) {
-      const sorted = sortLines(this.buf, this.keys, this.o, this.useLast);
+      const sorted = this.sortRun(this.buf);
       return renderSorted(sorted, this.keys, this.o);
     }
     this.spill();
