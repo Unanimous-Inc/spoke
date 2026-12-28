@@ -140,5 +140,13 @@ run_case "ls -l tree"          "tree" ls -l "$tree"
 run_case "ls -R tree"          "tree" ls -R "$tree"
 run_case "ls -lR tree"         "tree" ls -lR "$tree"
 
+cp_dir=$(mktemp -d)
+run_case "cp one file"         "big"  cp "$big" "$cp_dir/big.copy"
+run_case "cp -r tree"          "tree" cp -r "$tree" "$cp_dir/tree1"
+rm -rf "$cp_dir/tree1"
+run_case "cp -a tree"          "tree" cp -a "$tree" "$cp_dir/tree2"
+rm -rf "$cp_dir/tree2"
+rm -rf "$cp_dir"
+
 echo
 echo "load after: $(awk '{print $1}' /proc/loadavg)"
