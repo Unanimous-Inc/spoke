@@ -503,3 +503,57 @@ fn cpVerbose(o: CpOpts, src: string, dst: string): void {
   cpLastBackup = "";
 }
 
+fn cpCopyData(srcPath: string, fd: number): boolean {
+  let sfd = -1;
+  try {
+    sfd = fs.open(srcPath, "r");
+  } catch (e) {
+    return false;
+  }
+  while (true) {
+    let chunk: number[] = [];
+    try {
+      chunk = fs.readBytes(sfd, 65536);
+    } catch (e) {
+      fs.close(sfd);
+      return false;
+    }
+    if (chunk.length === 0) break;
+    try {
+      fs.write(fd, chunk);
+    } catch (e) {
+      fs.close(sfd);
+      return false;
+    }
+  }
+  fs.close(sfd);
+  return true;
+}
+
+fn cpApplyMeta(ctx: CpCtx, dstPath: string, st: any, isLink: boolean): void {
+  const o = ctx.o;
+  if (o.preserveOwnership) {
+    try {
+      if (isLink) fs.lchown(dstPath, st.uid, st.gid);
+      else fs.chown(dstPath, st.uid, st.gid);
+    } catch (e) {
+      // non-root cannot give files away; GNU reports nothing for cp -p
+    }
+  }
+  if (o.preserveMode && !isLink) {
+    try {
+      fs.chmod(dstPath, st.mode & 4095);
+    } catch (e) {
+      cpWarn(o, "failed to preserve permissions for " + cpQ(dstPath));
+    }
+  }
+  if (o.preserveTimestamps) {
+    try {
+      if (isLink) fs.lutimes(dstPath, st.atimeMs / 1000, st.mtimeMs / 1000);
+      else fs.utimes(dstPath, st.atimeMs / 1000, st.mtimeMs / 1000);
+    } catch (e) {
+      cpWarn(o, "failed to preserve times for " + cpQ(dstPath));
+    }
+  }
+}
+
