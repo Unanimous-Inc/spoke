@@ -4517,3 +4517,243 @@ fn catenateArchive(o: Opts): void {
   fs.close(fd);
 }
 
+fn reportDiff(o: Opts, h: Header, msg: string): void {
+  if (msg !== "") stdlisWrite(o, quoteName(o, h.name) + ": " + msg + "\n");
+  if (o.exitStatus === 0) o.exitStatus = 1;
+}
+
+fn compareContents(o: Opts, r: ArchiveReader, h: Header, path: string): void {
+  let fd = -1;
+  try {
+    fd = fs.open(path, "r");
+  } catch (e) {
+    errMsg(o, quoteName(o, h.name) + ": Cannot open: " + errnoText(e));
+    reportDiff(o, h, "");
+    readerSkipData(r, h.size);
+    return;
+  }
+  let remaining = h.size;
+  let differs = false;
+  while (remaining > 0) {
+    const blk = readerReadBlock(r);
+    if (blk === null) {
+      r.shortData = true;
+      break;
+    }
+    const take = remaining < 512 ? remaining : 512;
+    if (!differs) {
+      const fileBytes = fs.readBytes(fd, take);
+      if (fileBytes.length !== take) {
+        differs = true;
+      } else {
+        for (let i = 0; i < take; i++) {
+          if (fileBytes[i] !== blk[i]) {
+            differs = true;
+            break;
+          }
+        }
+      }
+    }
+    remaining -= take;
+  }
+  fs.close(fd);
+  if (differs) reportDiff(o, h, "Contents differ");
+}
+
+fn compareMember(o: Opts, r: ArchiveReader, h: Header, dir: string): void {
+  const path = memberOutputPath(o, h, dir);
+  if (path === "") {
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (o.verbose > 0) printHeader(o, h, h.blockIndex, h.origName, h.hadTrailingSlash);
+  if (h.typeflag === "2") {
+    let target = "";
+    let got = false;
+    try {
+      target = fs.readlink(path);
+      got = true;
+    } catch (e) {
+      got = false;
+    }
+    if (!got) {
+      warnMsg(o, quoteName(o, h.name) + ": Warning: Cannot readlink: No such file or directory");
+      reportDiff(o, h, "");
+      readerSkipData(r, h.size);
+      return;
+    }
+    if (target !== h.linkname) reportDiff(o, h, "Symlink differs");
+    readerSkipData(r, h.size);
+    return;
+  }
+  let st: any = null;
+  try {
+    if (o.dereference) st = fs.stat(path);
+    else st = fs.lstat(path);
+  } catch (e) {
+    const msg = errnoText(e);
+    if (msg.indexOf("No such file") >= 0) warnMsg(o, quoteName(o, h.name) + ": Warning: Cannot stat: " + msg);
+    else errMsg(o, quoteName(o, h.name) + ": Cannot stat: " + msg);
+    reportDiff(o, h, "");
+    readerSkipData(r, h.size);
+    return;
+  }
+  const tf = h.typeflag;
+  if (tf === "5") {
+    if (!st.isDirectory) reportDiff(o, h, "File type differs");
+    else if ((h.mode & 4095) !== (st.mode & 4095)) reportDiff(o, h, "Mode differs");
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (tf === "0" || tf === "7") {
+    if (!st.isFile) {
+      reportDiff(o, h, "File type differs");
+      readerSkipData(r, h.size);
+      return;
+    }
+    if ((h.mode & 4095) !== (st.mode & 4095)) reportDiff(o, h, "Mode differs");
+    if (h.uid !== st.uid) reportDiff(o, h, "Uid differs");
+    if (h.gid !== st.gid) reportDiff(o, h, "Gid differs");
+    const fm = Math.floor(st.mtimeMs / 1000);
+    if (fm !== h.mtime) reportDiff(o, h, "Mod time differs");
+    if (st.size !== h.size) {
+      reportDiff(o, h, "Size differs");
+      readerSkipData(r, h.size);
+      return;
+    }
+    compareContents(o, r, h, path);
+    return;
+  }
+  if (tf === "2") {
+    let target = "";
+    try {
+      target = fs.readlink(path);
+    } catch (e) {
+      warnMsg(o, quoteName(o, h.name) + ": Warning: Cannot readlink: " + errnoText(e));
+      reportDiff(o, h, "");
+      readerSkipData(r, h.size);
+      return;
+    }
+    if (target !== h.linkname) reportDiff(o, h, "Symlink differs");
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (tf === "1") {
+    let target = h.linkname;
+    if (!o.absoluteNames) target = stripLeadingSlashes(target);
+    if (dir !== "") target = joinDirPath(dir, target);
+    let tst: any = null;
+    try {
+      tst = fs.stat(target);
+    } catch (e) {
+      warnMsg(o, quoteName(o, h.name) + ": Warning: Cannot stat: " + errnoText(e));
+      reportDiff(o, h, "");
+      readerSkipData(r, h.size);
+      return;
+    }
+    if (tst.dev !== st.dev || tst.ino !== st.ino) reportDiff(o, h, "Not linked to " + quoteName(o, h.linkname));
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (tf === "3" || tf === "4") {
+    const wantChr = tf === "3";
+    if (wantChr && !st.isCharacterDevice) reportDiff(o, h, "File type differs");
+    else if (!wantChr && !st.isBlockDevice) reportDiff(o, h, "File type differs");
+    else {
+      const maj = Math.floor(st.rdev / 256) % 4096;
+      const min = st.rdev % 256;
+      if (maj !== h.devmajor || min !== h.devminor) reportDiff(o, h, "Device number differs");
+      if ((h.mode & 4095) !== (st.mode & 4095)) reportDiff(o, h, "Mode differs");
+    }
+    readerSkipData(r, h.size);
+    return;
+  }
+  if (tf === "6") {
+    if (!st.isFIFO) reportDiff(o, h, "File type differs");
+    else if ((h.mode & 4095) !== (st.mode & 4095)) reportDiff(o, h, "Mode differs");
+    readerSkipData(r, h.size);
+    return;
+  }
+  readerSkipData(r, h.size);
+}
+
+fn compareArchive(o: Opts): void {
+  const r = openReader(o);
+  r.prevStatus = "unread";
+  const nm = newNameMatch(o);
+  let started = !o.hasStartingFile;
+  const startMs = Date.now();
+  while (true) {
+    const h = readNextHeader(r, o);
+    if (h === null) break;
+    if (h.typeflag === "V") {
+      readerSkipData(r, h.size);
+      continue;
+    }
+    if (!started) {
+      if (!memberMatches(o, h.name, o.startingFile)) {
+        readerSkipData(r, h.size);
+        continue;
+      }
+      started = true;
+    }
+    let dir = o.extractDir;
+    if (nm.names.length > 0) {
+      const idx = matchMemberName(o, nm, h.name);
+      if (idx < 0) {
+        readerSkipData(r, h.size);
+        continue;
+      }
+      const isDirPrefix = h.name.length > nm.names[idx].length && h.name.charAt(nm.names[idx].length) === "/" && !o.noRecursion;
+      if (!isDirPrefix || nm.foundCounts[idx] === 0) nm.foundCounts[idx] += 1;
+      if (o.hasOccurrence && nm.foundCounts[idx] !== o.occurrence) {
+        readerSkipData(r, h.size);
+        continue;
+      }
+      dir = nm.dirs[idx];
+    }
+    compareMember(o, r, h, dir);
+    if (allNamesFound(o, nm, h)) break;
+  }
+  closeReader(r);
+  if (nm.names.length > 0) namesNotFound(o, nm);
+  if (o.totals) printTotals(o, false, r.bytesRead, Date.now() - startMs);
+}
+
+fn testLabel(o: Opts): void {
+  const r = openReader(o);
+  r.prevStatus = "unread";
+  const h = readNextHeader(r, o);
+  let label = r.label;
+  let hasLabel = r.labelSeen;
+  if (h !== null && h.typeflag === "V") {
+    label = h.name;
+    hasLabel = true;
+  }
+  closeReader(r);
+  const nm = newNameMatch(o);
+  if (hasLabel) {
+    if (o.verbose > 0) {
+      const vh = new Header();
+      vh.typeflag = "V";
+      vh.name = label;
+      vh.origName = label;
+      vh.mode = 0;
+      vh.mtime = 0;
+      printHeader(o, vh, 0, label, false);
+    }
+    if (nm.names.length > 0) {
+      const idx = matchMemberName(o, nm, label);
+      if (idx >= 0) nm.foundCounts[idx] += 1;
+    }
+  }
+  if (nm.names.length > 0) {
+    let any = false;
+    for (const c of nm.foundCounts) if (c > 0) any = true;
+    if (!any) {
+      if (o.verbose > 0) errMsg(o, "Archive label mismatch");
+      if (o.exitStatus === 0) o.exitStatus = 1;
+    }
+  }
+}
+
