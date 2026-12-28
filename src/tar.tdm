@@ -1,0 +1,852 @@
+// tar: GNU tar 1.35 port — create, list, extract, append, update, delete,
+// compare and catenate archives in v7, ustar, gnu and pax formats, with
+// GNU's option surface, messages and exit codes.
+
+import { Result } from "./grep.tdm";
+
+class TErr {
+  message: string = "";
+  code: number = 2;
+  kind: string = "fatal";
+  constructor(message: string, code: number) {
+    this.message = message;
+    this.code = code;
+  }
+}
+
+fn fail(msg: string): void {
+  throw new TErr(msg, 2);
+}
+
+fn usageFail(msg: string): void {
+  const e = new TErr(msg, 2);
+  e.kind = "usage";
+  throw e;
+}
+
+fn argpFail(msg: string): void {
+  throw new TErr(msg, 64);
+}
+
+fn plainFail(msg: string): void {
+  const e = new TErr(msg, 2);
+  e.kind = "plain";
+  throw e;
+}
+
+fn warnMsg(o: Opts, msg: string): void {
+  o.errParts.push(o.prog + ": " + msg + "\n");
+}
+
+fn errMsg(o: Opts, msg: string): void {
+  o.errParts.push(o.prog + ": " + msg + "\n");
+  o.exitStatus = 2;
+}
+
+class NameElt {
+  kind: string = "name";
+  value: string = "";
+  constructor(kind: string, value: string) {
+    this.kind = kind;
+    this.value = value;
+  }
+}
+
+class Opts {
+  prog: string = "tar";
+  mode: string = "";
+  archive: string = "-";
+  hasArchive: boolean = false;
+  verbose: number = 0;
+  blockingFactor: number = 20;
+  recordSize: number = 0;
+  format: string = "gnu";
+  formatSet: boolean = false;
+  compression: string = "";
+  autoCompress: boolean = false;
+  useCompressProgram: string = "";
+  ownerName: string = "";
+  ownerId: number = -1;
+  hasOwner: boolean = false;
+  groupName: string = "";
+  groupId: number = -1;
+  hasGroup: boolean = false;
+  modeOpt: string = "";
+  hasModeOpt: boolean = false;
+  mtimeRaw: string = "";
+  hasMtime: boolean = false;
+  mtimeSec: number = 0;
+  mtimeNsec: number = 0;
+  clampMtime: boolean = false;
+  numericOwner: boolean = false;
+  sortOrder: string = "none";
+  dereference: boolean = false;
+  hardDereference: boolean = false;
+  absoluteNames: boolean = false;
+  removeFiles: boolean = false;
+  ignoreFailedRead: boolean = false;
+  noRecursion: boolean = false;
+  oneFileSystem: boolean = false;
+  toStdout: boolean = false;
+  keepOldFiles: boolean = false;
+  skipOldFiles: boolean = false;
+  overwrite: boolean = false;
+  overwriteDir: boolean = true;
+  unlinkFirst: boolean = false;
+  recursiveUnlink: boolean = false;
+  keepDirectorySymlink: boolean = false;
+  keepNewerFiles: boolean = false;
+  touch: boolean = false;
+  samePermissions: boolean = false;
+  noSamePermissions: boolean = false;
+  sameOwner: boolean = false;
+  noSameOwner: boolean = false;
+  stripComponents: number = 0;
+  delayDirectoryRestore: boolean = false;
+  oneTopLevel: string = "";
+  hasOneTopLevel: boolean = false;
+  wildcards: number = -1;
+  anchored: number = -1;
+  ignoreCase: boolean = false;
+  wildcardsMatchSlash: number = -1;
+  excludes: string[] = [];
+  excludeBackups: boolean = false;
+  excludeVcs: boolean = false;
+  filesFrom: string[] = [];
+  nullTerminated: boolean = false;
+  verbatimFilesFrom: boolean = false;
+  unquote: boolean = true;
+  transforms: string[] = [];
+  showTransformedNames: boolean = false;
+  ignoreZeros: boolean = false;
+  occurrence: number = 0;
+  hasOccurrence: boolean = false;
+  totals: boolean = false;
+  checkpoint: number = 0;
+  checkpointAction: string = "";
+  fullTime: boolean = false;
+  utc: boolean = false;
+  blockNumber: boolean = false;
+  label: string = "";
+  hasLabel: boolean = false;
+  paxOptions: string[] = [];
+  startingFile: string = "";
+  hasStartingFile: boolean = false;
+  showOmittedDirs: boolean = false;
+  indexFile: string = "";
+  quotingStyle: string = "escape";
+  quoteChars: string = "";
+  noQuoteChars: string = "";
+  warning: string = "";
+  help: boolean = false;
+  usage: boolean = false;
+  version: boolean = false;
+  showDefaults: boolean = false;
+  oOption: boolean = false;
+  verify: boolean = false;
+  multiVolume: boolean = false;
+  tapeLength: number = 0;
+  infoScript: string = "";
+  volnoFile: string = "";
+  interactive: boolean = false;
+  restrict: boolean = false;
+  atimePreserve: boolean = false;
+  backup: string = "";
+  suffix: string = "";
+  newerRaw: string = "";
+  hasNewer: boolean = false;
+  newerMtimeRaw: string = "";
+  hasNewerMtime: boolean = false;
+  nameElts: NameElt[] = [];
+  dirStack: string[] = [];
+  // resolved operands: names with the directory in effect at their position
+  names: string[] = [];
+  nameDirs: string[] = [];
+  extractDir: string = "";
+  // runtime state
+  exitStatus: number = 0;
+  out: string = "";
+  err: string = "";
+  outParts: string[] = [];
+  errParts: string[] = [];
+  totalBytes: number = 0;
+  checkpointCount: number = 0;
+  // transform compiled
+  transformOps: TransformOp[] = [];
+  // pax option handling
+  paxDelete: string[] = [];
+  paxOverride: string[] = [];
+  exthdrName: string = "";
+  exthdrMtime: number = -1;
+  globexthdrName: string = "";
+  globexthdrMtime: number = -1;
+  // owner/group maps
+  ownerMap: string = "";
+  groupMap: string = "";
+  // misc
+  paxOptionSeen: boolean = false;
+  startTime: number = 0;
+  globalHeaderCount: number = 0;
+  labelPrinted: boolean = false;
+  ugswidth: number = 19;
+  datewidth: number = 16;
+  // exclude patterns compiled
+  excludePats: ExcludePat[] = [];
+  // archive state
+  archiveFd: number = -1;
+  archiveIsStdin: boolean = false;
+  archiveIsStdout: boolean = false;
+  archiveData: number[] = [];
+  archivePos: number = 0;
+  archiveLen: number = 0;
+  archiveBlock: number = 0;
+  archiveRecordBlocks: number = 0;
+  archiveEof: boolean = false;
+  archiveZeroSeen: boolean = false;
+  archiveWarned: boolean = false;
+  archiveFormatSeen: string = "";
+  archiveVolumeLabel: string = "";
+  archiveLabelChecked: boolean = false;
+  archiveBytesWritten: number = 0;
+  archiveBytesRead: number = 0;
+  tmpFiles: string[] = [];
+  // hard link tracking for create
+  linkDevs: number[] = [];
+  linkInos: number[] = [];
+  linkNames: string[] = [];
+  // delayed directory restore
+  delayedDirs: DelayedDir[] = [];
+  // member matching state for extract/list
+  matchedNames: string[] = [];
+  matchedCounts: number[] = [];
+  // extraction state
+  extractedAny: boolean = false;
+  // stats
+  filesCreated: number = 0;
+  umask: number = 0;
+  indexBuf: string = "";
+}
+
+class ExcludePat {
+  pat: string = "";
+  wildcards: boolean = true;
+  anchored: boolean = false;
+  ignoreCase: boolean = false;
+  matchSlash: boolean = true;
+  constructor(pat: string, wildcards: boolean, anchored: boolean, ignoreCase: boolean, matchSlash: boolean) {
+    this.pat = pat;
+    this.wildcards = wildcards;
+    this.anchored = anchored;
+    this.ignoreCase = ignoreCase;
+    this.matchSlash = matchSlash;
+  }
+}
+
+class TransformOp {
+  kind: string = "s";
+  from: string = "";
+  to: string = "";
+  flags: string = "";
+  constructor(kind: string, from: string, to: string, flags: string) {
+    this.kind = kind;
+    this.from = from;
+    this.to = to;
+    this.flags = flags;
+  }
+}
+
+class DelayedDir {
+  path: string = "";
+  mode: number = 0;
+  mtime: number = 0;
+  uid: number = 0;
+  gid: number = 0;
+  setOwner: boolean = false;
+  setMode: boolean = false;
+  setTime: boolean = false;
+  constructor(path: string) {
+    this.path = path;
+  }
+}
+
+class LongOpt {
+  name: string = "";
+  arg: string = "none";
+  constructor(name: string, arg: string) {
+    this.name = name;
+    this.arg = arg;
+  }
+}
+
+fn longOpts(): LongOpt[] {
+  const l: LongOpt[] = [];
+  const add = (n: string, a: string): void => {
+    l.push(new LongOpt(n, a));
+  };
+  add("list", "none");
+  add("extract", "none");
+  add("get", "none");
+  add("create", "none");
+  add("diff", "none");
+  add("compare", "none");
+  add("append", "none");
+  add("update", "none");
+  add("catenate", "none");
+  add("concatenate", "none");
+  add("delete", "none");
+  add("test-label", "none");
+  add("sparse", "none");
+  add("hole-detection", "required");
+  add("sparse-version", "required");
+  add("incremental", "none");
+  add("listed-incremental", "required");
+  add("level", "required");
+  add("ignore-failed-read", "none");
+  add("occurrence", "optional");
+  add("seek", "none");
+  add("no-seek", "none");
+  add("no-check-device", "none");
+  add("check-device", "none");
+  add("verify", "none");
+  add("remove-files", "none");
+  add("keep-old-files", "none");
+  add("skip-old-files", "none");
+  add("keep-newer-files", "none");
+  add("overwrite", "none");
+  add("unlink-first", "none");
+  add("recursive-unlink", "none");
+  add("no-overwrite-dir", "none");
+  add("overwrite-dir", "none");
+  add("keep-directory-symlink", "none");
+  add("one-top-level", "optional");
+  add("to-stdout", "none");
+  add("to-command", "required");
+  add("ignore-command-error", "none");
+  add("no-ignore-command-error", "none");
+  add("owner", "required");
+  add("group", "required");
+  add("owner-map", "required");
+  add("group-map", "required");
+  add("mtime", "required");
+  add("clamp-mtime", "none");
+  add("mode", "required");
+  add("touch", "none");
+  add("same-owner", "none");
+  add("no-same-owner", "none");
+  add("numeric-owner", "none");
+  add("preserve-permissions", "none");
+  add("same-permissions", "none");
+  add("no-same-permissions", "none");
+  add("preserve-order", "none");
+  add("same-order", "none");
+  add("delay-directory-restore", "none");
+  add("no-delay-directory-restore", "none");
+  add("sort", "required");
+  add("xattrs", "none");
+  add("no-xattrs", "none");
+  add("xattrs-include", "required");
+  add("xattrs-exclude", "required");
+  add("selinux", "none");
+  add("no-selinux", "none");
+  add("acls", "none");
+  add("no-acls", "none");
+  add("file", "required");
+  add("force-local", "none");
+  add("rmt-command", "required");
+  add("rsh-command", "required");
+  add("multi-volume", "none");
+  add("tape-length", "required");
+  add("info-script", "required");
+  add("new-volume-script", "required");
+  add("volno-file", "required");
+  add("blocking-factor", "required");
+  add("record-size", "required");
+  add("ignore-zeros", "none");
+  add("read-full-records", "none");
+  add("format", "required");
+  add("old-archive", "none");
+  add("portability", "none");
+  add("posix", "none");
+  add("pax-option", "required");
+  add("label", "required");
+  add("auto-compress", "none");
+  add("no-auto-compress", "none");
+  add("use-compress-program", "required");
+  add("bzip2", "none");
+  add("gzip", "none");
+  add("gunzip", "none");
+  add("ungzip", "none");
+  add("compress", "none");
+  add("uncompress", "none");
+  add("lzip", "none");
+  add("lzma", "none");
+  add("lzop", "none");
+  add("xz", "none");
+  add("zstd", "none");
+  add("one-file-system", "none");
+  add("absolute-names", "none");
+  add("dereference", "none");
+  add("hard-dereference", "none");
+  add("starting-file", "required");
+  add("newer", "required");
+  add("after-date", "required");
+  add("newer-mtime", "required");
+  add("backup", "optional");
+  add("suffix", "required");
+  add("strip-components", "required");
+  add("transform", "required");
+  add("xform", "required");
+  add("checkpoint", "optional");
+  add("checkpoint-action", "required");
+  add("check-links", "none");
+  add("totals", "optional");
+  add("utc", "none");
+  add("full-time", "none");
+  add("index-file", "required");
+  add("block-number", "none");
+  add("show-defaults", "none");
+  add("show-snapshot-field-ranges", "none");
+  add("show-omitted-dirs", "none");
+  add("show-transformed-names", "none");
+  add("show-stored-names", "none");
+  add("quoting-style", "required");
+  add("quote-chars", "required");
+  add("no-quote-chars", "required");
+  add("interactive", "none");
+  add("confirmation", "none");
+  add("verbose", "none");
+  add("warning", "required");
+  add("restrict", "none");
+  add("add-file", "required");
+  add("directory", "required");
+  add("files-from", "required");
+  add("null", "none");
+  add("no-null", "none");
+  add("unquote", "none");
+  add("no-unquote", "none");
+  add("verbatim-files-from", "none");
+  add("no-verbatim-files-from", "none");
+  add("exclude", "required");
+  add("exclude-from", "required");
+  add("exclude-caches", "none");
+  add("exclude-caches-under", "none");
+  add("exclude-caches-all", "none");
+  add("exclude-tag", "required");
+  add("exclude-ignore", "required");
+  add("exclude-ignore-recursive", "required");
+  add("exclude-tag-under", "required");
+  add("exclude-tag-all", "required");
+  add("exclude-vcs", "none");
+  add("exclude-vcs-ignores", "none");
+  add("exclude-backups", "none");
+  add("recursion", "none");
+  add("no-recursion", "none");
+  add("anchored", "none");
+  add("no-anchored", "none");
+  add("ignore-case", "none");
+  add("no-ignore-case", "none");
+  add("wildcards", "none");
+  add("no-wildcards", "none");
+  add("wildcards-match-slash", "none");
+  add("no-wildcards-match-slash", "none");
+  add("help", "none");
+  add("usage", "none");
+  add("version", "none");
+  return l;
+}
+
+fn shortTakesArg(c: string): boolean {
+  return c === "b" || c === "C" || c === "f" || c === "F" || c === "g" || c === "H" || c === "I" || c === "K" || c === "L" || c === "N" || c === "T" || c === "V" || c === "X";
+}
+
+fn isShortOption(c: string): boolean {
+  return "01234567AabBcCdDeEfFgGhHiIjJkKlLmMnNoOpPrRsStTuUvVwWxXzZ".indexOf(c) >= 0;
+}
+
+fn setMode(o: Opts, mode: string): void {
+  if (o.mode !== "" && o.mode !== mode) {
+    usageFail("You may not specify more than one '-Acdtrux', '--delete' or  '--test-label' option");
+  }
+  o.mode = mode;
+}
+
+fn setFormat(o: Opts, f: string): void {
+  let v = f;
+  if (f === "posix" || f === "pax") v = "posix";
+  else if (f === "gnu" || f === "oldgnu" || f === "ustar" || f === "v7") v = f;
+  else usageFail(f + ": Invalid archive format");
+  o.format = v;
+  o.formatSet = true;
+}
+
+fn setCompression(o: Opts, prog: string): void {
+  if (o.compression !== "" && o.compression !== prog) {
+    usageFail("Conflicting compression options");
+  }
+  o.compression = prog;
+}
+
+fn parseUint(s: string, what: string): number {
+  if (s.length === 0) fail(s + ": Invalid " + what);
+  let v = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 48 || c > 57) fail(s + ": Invalid " + what);
+    v = v * 10 + (c - 48);
+  }
+  return v;
+}
+
+fn parseSizeArg(s: string, what: string): number {
+  if (s.length === 0) fail(s + ": Invalid " + what);
+  let mult = 1;
+  let body = s;
+  const last = s.charAt(s.length - 1);
+  if (last === "b") { mult = 512; body = s.substring(0, s.length - 1); }
+  else if (last === "B") { mult = 1024; body = s.substring(0, s.length - 1); }
+  else if (last === "K" || last === "k") { mult = 1024; body = s.substring(0, s.length - 1); }
+  else if (last === "M" || last === "m") { mult = 1048576; body = s.substring(0, s.length - 1); }
+  else if (last === "G" || last === "g") { mult = 1073741824; body = s.substring(0, s.length - 1); }
+  return parseUint(body, what) * mult;
+}
+
+fn applyLong(o: Opts, name: string, val: string, hasVal: boolean): void {
+  if (name === "list") setMode(o, "list");
+  else if (name === "extract" || name === "get") setMode(o, "extract");
+  else if (name === "create") setMode(o, "create");
+  else if (name === "diff" || name === "compare") setMode(o, "diff");
+  else if (name === "append") setMode(o, "append");
+  else if (name === "update") setMode(o, "update");
+  else if (name === "catenate" || name === "concatenate") setMode(o, "catenate");
+  else if (name === "delete") setMode(o, "delete");
+  else if (name === "test-label") setMode(o, "test-label");
+  else if (name === "file") { o.archive = val; o.hasArchive = true; }
+  else if (name === "verbose") o.verbose += 1;
+  else if (name === "blocking-factor") {
+    const n = parseUint(val, "blocking factor");
+    if (n === 0) fail("Invalid blocking factor");
+    o.blockingFactor = n;
+  } else if (name === "record-size") {
+    const n = parseSizeArg(val, "record size");
+    if (n % 512 !== 0) usageFail("Record size must be a multiple of 512.");
+    o.recordSize = n;
+  } else if (name === "format") setFormat(o, val);
+  else if (name === "old-archive" || name === "portability") setFormat(o, "v7");
+  else if (name === "posix") setFormat(o, "posix");
+  else if (name === "pax-option") { o.paxOptions.push(val); o.paxOptionSeen = true; }
+  else if (name === "label") { o.label = val; o.hasLabel = true; }
+  else if (name === "gzip" || name === "gunzip" || name === "ungzip") setCompression(o, "gzip");
+  else if (name === "bzip2") setCompression(o, "bzip2");
+  else if (name === "xz") setCompression(o, "xz");
+  else if (name === "compress" || name === "uncompress") setCompression(o, "compress");
+  else if (name === "lzip") setCompression(o, "lzip");
+  else if (name === "lzma") setCompression(o, "lzma");
+  else if (name === "lzop") setCompression(o, "lzop");
+  else if (name === "zstd") setCompression(o, "zstd");
+  else if (name === "auto-compress") o.autoCompress = true;
+  else if (name === "no-auto-compress") o.autoCompress = false;
+  else if (name === "use-compress-program") { o.useCompressProgram = val; setCompression(o, val); }
+  else if (name === "owner") parseOwnerArg(o, val, true);
+  else if (name === "group") parseOwnerArg(o, val, false);
+  else if (name === "mode") { o.modeOpt = val; o.hasModeOpt = true; }
+  else if (name === "mtime") { o.mtimeRaw = val; o.hasMtime = true; }
+  else if (name === "clamp-mtime") o.clampMtime = true;
+  else if (name === "numeric-owner") o.numericOwner = true;
+  else if (name === "sort") {
+    if (val !== "none" && val !== "name" && val !== "inode") {
+      plainFail("invalid argument '" + val + "' for '--sort'\nValid arguments are:\n  - 'none'\n  - 'name'\n  - 'inode'");
+    }
+    o.sortOrder = val;
+  } else if (name === "dereference") o.dereference = true;
+  else if (name === "hard-dereference") o.hardDereference = true;
+  else if (name === "absolute-names") o.absoluteNames = true;
+  else if (name === "remove-files") o.removeFiles = true;
+  else if (name === "ignore-failed-read") o.ignoreFailedRead = true;
+  else if (name === "no-recursion") o.noRecursion = true;
+  else if (name === "recursion") o.noRecursion = false;
+  else if (name === "one-file-system") o.oneFileSystem = true;
+  else if (name === "to-stdout") o.toStdout = true;
+  else if (name === "keep-old-files") o.keepOldFiles = true;
+  else if (name === "skip-old-files") o.skipOldFiles = true;
+  else if (name === "overwrite") o.overwrite = true;
+  else if (name === "overwrite-dir") o.overwriteDir = true;
+  else if (name === "no-overwrite-dir") o.overwriteDir = false;
+  else if (name === "unlink-first") o.unlinkFirst = true;
+  else if (name === "recursive-unlink") o.recursiveUnlink = true;
+  else if (name === "keep-directory-symlink") o.keepDirectorySymlink = true;
+  else if (name === "keep-newer-files") o.keepNewerFiles = true;
+  else if (name === "touch") o.touch = true;
+  else if (name === "preserve-permissions" || name === "same-permissions") o.samePermissions = true;
+  else if (name === "no-same-permissions") o.noSamePermissions = true;
+  else if (name === "same-owner") o.sameOwner = true;
+  else if (name === "no-same-owner") o.noSameOwner = true;
+  else if (name === "strip-components") o.stripComponents = parseUint(val, "number of components to strip");
+  else if (name === "delay-directory-restore") o.delayDirectoryRestore = true;
+  else if (name === "no-delay-directory-restore") o.delayDirectoryRestore = false;
+  else if (name === "one-top-level") { o.hasOneTopLevel = true; o.oneTopLevel = hasVal ? val : ""; }
+  else if (name === "wildcards") o.wildcards = 1;
+  else if (name === "no-wildcards") o.wildcards = 0;
+  else if (name === "anchored") o.anchored = 1;
+  else if (name === "no-anchored") o.anchored = 0;
+  else if (name === "ignore-case") o.ignoreCase = true;
+  else if (name === "no-ignore-case") o.ignoreCase = false;
+  else if (name === "wildcards-match-slash") o.wildcardsMatchSlash = 1;
+  else if (name === "no-wildcards-match-slash") o.wildcardsMatchSlash = 0;
+  else if (name === "exclude") o.excludes.push(val);
+  else if (name === "exclude-from") o.filesFrom.push("X:" + val);
+  else if (name === "exclude-backups") o.excludeBackups = true;
+  else if (name === "exclude-vcs") o.excludeVcs = true;
+  else if (name === "exclude-caches" || name === "exclude-caches-under" || name === "exclude-caches-all" || name === "exclude-tag" || name === "exclude-tag-under" || name === "exclude-tag-all" || name === "exclude-ignore" || name === "exclude-ignore-recursive" || name === "exclude-vcs-ignores") {
+    // accepted, not implemented
+  } else if (name === "files-from") o.nameElts.push(new NameElt("files-from", val));
+  else if (name === "directory") o.nameElts.push(new NameElt("dir", val));
+  else if (name === "add-file") o.nameElts.push(new NameElt("name", val));
+  else if (name === "null") { o.nullTerminated = true; o.verbatimFilesFrom = true; }
+  else if (name === "no-null") { o.nullTerminated = false; o.verbatimFilesFrom = false; }
+  else if (name === "unquote") o.unquote = true;
+  else if (name === "no-unquote") o.unquote = false;
+  else if (name === "verbatim-files-from") o.verbatimFilesFrom = true;
+  else if (name === "no-verbatim-files-from") o.verbatimFilesFrom = false;
+  else if (name === "transform" || name === "xform") o.transforms.push(val);
+  else if (name === "show-transformed-names" || name === "show-stored-names") o.showTransformedNames = true;
+  else if (name === "ignore-zeros") o.ignoreZeros = true;
+  else if (name === "occurrence") {
+    o.hasOccurrence = true;
+    o.occurrence = hasVal ? parseUint(val, "number") : 1;
+  } else if (name === "totals") o.totals = true;
+  else if (name === "checkpoint") o.checkpoint = hasVal ? parseUint(val, "number") : 10;
+  else if (name === "checkpoint-action") o.checkpointAction = val;
+  else if (name === "full-time") o.fullTime = true;
+  else if (name === "utc") o.utc = true;
+  else if (name === "block-number") o.blockNumber = true;
+  else if (name === "starting-file") { o.startingFile = val; o.hasStartingFile = true; }
+  else if (name === "show-omitted-dirs") o.showOmittedDirs = true;
+  else if (name === "index-file") o.indexFile = val;
+  else if (name === "quoting-style") o.quotingStyle = val;
+  else if (name === "quote-chars") o.quoteChars = val;
+  else if (name === "no-quote-chars") o.noQuoteChars = val;
+  else if (name === "warning") o.warning = val;
+  else if (name === "verify") o.verify = true;
+  else if (name === "multi-volume") o.multiVolume = true;
+  else if (name === "tape-length") o.tapeLength = parseSizeArg(val, "tape length");
+  else if (name === "info-script" || name === "new-volume-script") o.infoScript = val;
+  else if (name === "volno-file") o.volnoFile = val;
+  else if (name === "interactive" || name === "confirmation") o.interactive = true;
+  else if (name === "restrict") o.restrict = true;
+  else if (name === "atime-preserve") o.atimePreserve = true;
+  else if (name === "backup") o.backup = hasVal ? val : "existing";
+  else if (name === "suffix") o.suffix = val;
+  else if (name === "newer" || name === "after-date") { o.newerRaw = val; o.hasNewer = true; }
+  else if (name === "newer-mtime") { o.newerMtimeRaw = val; o.hasNewerMtime = true; }
+  else if (name === "force-local" || name === "rmt-command" || name === "rsh-command" || name === "seek" || name === "no-seek" || name === "read-full-records" || name === "check-device" || name === "no-check-device" || name === "sparse" || name === "hole-detection" || name === "sparse-version" || name === "incremental" || name === "listed-incremental" || name === "level" || name === "preserve-order" || name === "same-order" || name === "xattrs" || name === "no-xattrs" || name === "xattrs-include" || name === "xattrs-exclude" || name === "selinux" || name === "no-selinux" || name === "acls" || name === "no-acls" || name === "check-links" || name === "ignore-command-error" || name === "no-ignore-command-error" || name === "to-command" || name === "owner-map" || name === "group-map" || name === "show-snapshot-field-ranges") {
+    // accepted no-ops
+  } else if (name === "help") o.help = true;
+  else if (name === "usage") o.usage = true;
+  else if (name === "version") o.version = true;
+  else if (name === "show-defaults") o.showDefaults = true;
+  else usageFail("unrecognized option '--" + name + "'");
+}
+
+fn parseOwnerArg(o: Opts, val: string, isOwner: boolean): void {
+  const colon = val.indexOf(":");
+  let name = "";
+  let id = -1;
+  if (colon >= 0) {
+    name = val.substring(0, colon);
+    const num = val.substring(colon + 1);
+    if (num.length > 0) {
+      let ok = true;
+      for (let i = 0; i < num.length; i++) {
+        const c = num.charCodeAt(i);
+        if (c < 48 || c > 57) ok = false;
+      }
+      if (!ok) fail(num.replace(":", "\\:") + ": Invalid owner or group ID");
+      id = parseUint(num, "owner or group ID");
+    }
+  } else {
+    let alldig = val.length > 0;
+    for (let i = 0; i < val.length; i++) {
+      const c = val.charCodeAt(i);
+      if (c < 48 || c > 57) alldig = false;
+    }
+    if (alldig) id = parseUint(val, "owner or group ID");
+    else name = val;
+  }
+  if (isOwner) {
+    o.hasOwner = true;
+    o.ownerName = name;
+    o.ownerId = id;
+  } else {
+    o.hasGroup = true;
+    o.groupName = name;
+    o.groupId = id;
+  }
+}
+
+fn applyShort(o: Opts, c: string, val: string, hasVal: boolean): void {
+  if (c === "A") setMode(o, "catenate");
+  else if (c === "c") setMode(o, "create");
+  else if (c === "d") setMode(o, "diff");
+  else if (c === "r") setMode(o, "append");
+  else if (c === "t") setMode(o, "list");
+  else if (c === "u") setMode(o, "update");
+  else if (c === "x") setMode(o, "extract");
+  else if (c === "f") { o.archive = val; o.hasArchive = true; }
+  else if (c === "v") o.verbose += 1;
+  else if (c === "z") setCompression(o, "gzip");
+  else if (c === "j") setCompression(o, "bzip2");
+  else if (c === "J") setCompression(o, "xz");
+  else if (c === "Z") setCompression(o, "compress");
+  else if (c === "a") o.autoCompress = true;
+  else if (c === "I") { o.useCompressProgram = val; setCompression(o, val); }
+  else if (c === "b") {
+    const n = parseUint(val, "blocking factor");
+    if (n === 0) fail("Invalid blocking factor");
+    o.blockingFactor = n;
+  } else if (c === "B") { /* read-full-records: no-op */ }
+  else if (c === "i") o.ignoreZeros = true;
+  else if (c === "n") { /* seek: no-op */ }
+  else if (c === "O") o.toStdout = true;
+  else if (c === "k") o.keepOldFiles = true;
+  else if (c === "U") o.unlinkFirst = true;
+  else if (c === "m") o.touch = true;
+  else if (c === "p") o.samePermissions = true;
+  else if (c === "s") { /* preserve-order: no-op */ }
+  else if (c === "h") o.dereference = true;
+  else if (c === "P") o.absoluteNames = true;
+  else if (c === "H") setFormat(o, val);
+  else if (c === "V") { o.label = val; o.hasLabel = true; }
+  else if (c === "C") o.nameElts.push(new NameElt("dir", val));
+  else if (c === "T") o.nameElts.push(new NameElt("files-from", val));
+  else if (c === "X") o.filesFrom.push("X:" + val);
+  else if (c === "K") { o.startingFile = val; o.hasStartingFile = true; }
+  else if (c === "N") { o.newerRaw = val; o.hasNewer = true; }
+  else if (c === "R") o.blockNumber = true;
+  else if (c === "S") { /* sparse: no-op */ }
+  else if (c === "W") o.verify = true;
+  else if (c === "w") o.interactive = true;
+  else if (c === "l") { /* check-links: no-op */ }
+  else if (c === "o") o.oOption = true;
+  else if (c === "M") o.multiVolume = true;
+  else if (c === "L") o.tapeLength = parseSizeArg(val, "tape length");
+  else if (c === "F") o.infoScript = val;
+  else if (c === "g" || c === "G") { /* incremental: no-op */ }
+  else if (c === "?") o.help = true;
+  else argpFail("invalid option -- '" + c + "'");
+}
+
+class Parsed {
+  opts: Opts = new Opts();
+  operands: string[] = [];
+}
+
+fn parseArgs(argv: string[]): Parsed {
+  const p = new Parsed();
+  const o = p.opts;
+  const args: string[] = [];
+  let i = 0;
+  if (argv.length > 0 && argv[0].length > 0 && argv[0].charAt(0) !== "-") {
+    const cluster = argv[0];
+    i = 1;
+    for (let k = 0; k < cluster.length; k++) {
+      const c = cluster.charAt(k);
+      if (!isShortOption(c)) argpFail("invalid option -- '" + c + "'");
+      args.push("-" + c);
+      if (shortTakesArg(c)) {
+        if (i >= argv.length) argpFail("Old option '" + c + "' requires an argument.");
+        args.push(argv[i]);
+        i += 1;
+      }
+    }
+  }
+  while (i < argv.length) {
+    args.push(argv[i]);
+    i += 1;
+  }
+  const longs = longOpts();
+  let onlyOperands = false;
+  let idx = 0;
+  while (idx < args.length) {
+    const a = args[idx];
+    idx += 1;
+    if (onlyOperands) {
+      o.nameElts.push(new NameElt("name", a));
+      continue;
+    }
+    if (a === "--") {
+      onlyOperands = true;
+      continue;
+    }
+    if (a.length >= 2 && a.charAt(0) === "-" && a.charAt(1) === "-") {
+      let body = a.substring(2);
+      let val = "";
+      let hasVal = false;
+      const eq = body.indexOf("=");
+      if (eq >= 0) {
+        val = body.substring(eq + 1);
+        hasVal = true;
+        body = body.substring(0, eq);
+      }
+      let found: LongOpt | null = null;
+      for (const lo of longs) {
+        if (lo.name === body) {
+          found = lo;
+          break;
+        }
+      }
+      if (found === null) {
+        // unique prefix match
+        let count = 0;
+        let match: LongOpt | null = null;
+        for (const lo of longs) {
+          if (lo.name.startsWith(body)) {
+            count += 1;
+            match = lo;
+          }
+        }
+        if (count === 1) found = match;
+      }
+      if (found === null) argpFail("unrecognized option '--" + body + "'");
+      const lo = found;
+      if (lo.arg === "none") {
+        if (hasVal) argpFail("option '--" + lo.name + "' doesn't allow an argument");
+        applyLong(o, lo.name, "", false);
+      } else if (lo.arg === "required") {
+        if (!hasVal) {
+          if (idx >= args.length) argpFail("option '--" + lo.name + "' requires an argument");
+          val = args[idx];
+          idx += 1;
+        }
+        applyLong(o, lo.name, val, true);
+      } else {
+        applyLong(o, lo.name, val, hasVal);
+      }
+      continue;
+    }
+    if (a.length >= 2 && a.charAt(0) === "-") {
+      let k = 1;
+      while (k < a.length) {
+        const c = a.charAt(k);
+        if (!isShortOption(c)) argpFail("invalid option -- '" + c + "'");
+        if (shortTakesArg(c)) {
+          let val = "";
+          if (k + 1 < a.length) {
+            val = a.substring(k + 1);
+          } else {
+            if (idx >= args.length) argpFail("option requires an argument -- '" + c + "'");
+            val = args[idx];
+            idx += 1;
+          }
+          applyShort(o, c, val, true);
+          break;
+        }
+        applyShort(o, c, "", false);
+        k += 1;
+      }
+      continue;
+    }
+    o.nameElts.push(new NameElt("name", a));
+  }
+  return p;
+}
+
