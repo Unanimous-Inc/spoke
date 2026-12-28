@@ -1,0 +1,352 @@
+// The differential suite for cp: every case runs the real GNU cp 9.12 and
+// spoke's cp on two identical copies of the same fixture tree and requires
+// identical stdout, stderr, exit status and resulting trees.
+//
+//   tandem run tests/compat-cp.tdm
+
+import { runCp } from "../src/cp.tdm";
+
+class Case {
+  name: string;
+  args: string[];
+  stdin: string = "";
+  constructor(name: string, args: string[]) {
+    this.name = name;
+    this.args = args;
+  }
+  withStdin(s: string): Case {
+    this.stdin = s;
+    return this;
+  }
+}
+
+fn cases(): Case[] {
+  const cs: Case[] = [];
+  const add = (name: string, args: string[]): Case => {
+    const c = new Case(name, args);
+    cs.push(c);
+    return c;
+  };
+  add("copy file new name", ["a.txt", "copy1.txt"]);
+  add("copy into dir", ["a.txt", "dir"]);
+  add("copy onto existing", ["a.txt", "b.txt"]);
+  add("copy dir no r", ["dir", "dir2"]);
+  add("copy dir r", ["-r", "dir", "dir2"]);
+  add("copy dir into existing", ["-r", "dir", "empty"]);
+  add("copy symlink default", ["link", "linkcopy"]);
+  add("copy symlink no deref", ["-d", "link", "linkcopy"]);
+  add("copy symlink deref L", ["-L", "link", "linkcopy"]);
+  add("copy symlink deref P", ["-P", "link", "linkcopy"]);
+  add("copy symlink dir default", ["-r", "linkdir", "linkdircopy"]);
+  add("copy symlink dir deref L", ["-L", "-r", "linkdir", "linkdircopy"]);
+  add("archive tree", ["-a", "tree", "treecopy"]);
+  add("preserve file", ["-p", "a.txt", "pcopy"]);
+  add("verbose file", ["-v", "a.txt", "vcopy"]);
+  add("verbose into dir", ["-v", "a.txt", "dir"]);
+  add("verbose recursive", ["-rv", "vdir", "vdir2"]);
+  add("no clobber", ["-n", "a.txt", "b.txt"]);
+  add("update older source", ["-u", "old.txt", "b.txt"]);
+  add("update newer source", ["-u", "a.txt", "older.txt"]);
+  add("backup simple", ["-b", "a.txt", "b.txt"]);
+  add("backup suffix", ["-b", "-S", ".bak", "a.txt", "b.txt"]);
+  add("backup numbered", ["--backup=numbered", "a.txt", "b.txt"]);
+  add("backup existing none", ["--backup=existing", "a.txt", "fresh.txt"]);
+  add("interactive yes", ["-i", "a.txt", "b.txt"]).withStdin("y\n");
+  add("interactive no", ["-i", "a.txt", "b.txt"]).withStdin("n\n");
+  add("interactive new file", ["-i", "a.txt", "fresh.txt"]).withStdin("y\n");
+  add("target dir", ["-t", "empty", "a.txt", "b.txt"]);
+  add("target dir verbose", ["-t", "empty", "-v", "a.txt"]);
+  add("target dir existing", ["-t", "dir", "a.txt"]);
+  add("no target dir file", ["-T", "a.txt", "tn"]);
+  add("no target dir dir dest", ["-T", "a.txt", "empty"]);
+  add("no target dir dir source", ["-T", "-r", "dir", "td2"]);
+  add("parents", ["--parents", "dir/sub/deep", "empty"]);
+  add("hard link", ["-l", "a.txt", "hl1"]);
+  add("hard link existing", ["-l", "a.txt", "b.txt"]);
+  add("symbolic link", ["-s", "a.txt", "sl1"]);
+  add("symbolic link existing", ["-s", "a.txt", "b.txt"]);
+  add("same file", ["a.txt", "a.txt"]);
+  add("missing source", ["nope.txt", "x"]);
+  add("two sources to file", ["a.txt", "b.txt", "a.txt"]);
+  add("two sources to missing", ["a.txt", "b.txt", "nodir/x"]);
+  add("two sources to dir", ["a.txt", "b.txt", "empty"]);
+  add("remove destination", ["--remove-destination", "a.txt", "harddest"]);
+  add("force readonly dest", ["-f", "a.txt", "ro.txt"]);
+  add("copy readonly source", ["ro.txt", "ro_copy"]);
+  add("preserve readonly source", ["-p", "ro.txt", "ro_copy"]);
+  add("attributes only", ["--attributes-only", "a.txt", "ao1"]);
+  add("trailing slash source", ["-r", "dir/", "dir2"]);
+  add("strip trailing slashes", ["--strip-trailing-slashes", "-r", "dir/", "dir2"]);
+  add("copy onto symlink dest", ["a.txt", "link"]);
+  add("dir onto existing file", ["-r", "dir", "a.txt"]);
+  add("recursive into itself", ["-r", "dir", "dir2/deep"]);
+  add("empty dir", ["-r", "empty", "empty2"]);
+  add("readonly subdir tree", ["-r", "rotree", "rotree2"]);
+  add("archive readonly tree", ["-a", "rotree", "rotree2"]);
+  add("preserve mode only", ["--preserve=mode", "a.txt", "pm"]);
+  add("preserve times only", ["--preserve=timestamps", "a.txt", "pt"]);
+  add("no preserve", ["-p", "--no-preserve=mode", "a.txt", "npm"]);
+  add("one file system", ["-x", "-r", "dir", "dirx"]);
+  add("recursive verbose and prune", ["-r", "tree", "tree2"]);
+  add("dangling link deref", ["-L", "dangling", "danglecopy"]);
+  add("dangling link kept", ["-d", "dangling", "danglecopy"]);
+  add("dir with r trailing into", ["-r", "dir", "empty/"]);
+  add("copy file to dot", ["a.txt", "."]);
+  add("multiple r sources", ["-r", "dir", "tree", "empty"]);
+  add("follow cl symlink H", ["-H", "-r", "linkdir", "ld2"]);
+  add("deref recursive L", ["-L", "-r", "tree", "treeL"]);
+  add("no deref recursive P", ["-P", "-r", "tree", "treeP"]);
+  add("deref with -d", ["-rd", "dir", "dir2"]);
+  add("preserve links", ["--preserve=links", "a.txt", "harddest", "empty"]);
+  add("preserve dir tree", ["-rp", "tree", "tree2"]);
+  add("verbose backup", ["-bv", "a.txt", "b.txt"]);
+  add("no clobber new", ["-n", "a.txt", "new1"]);
+  add("update new dest", ["-u", "a.txt", "new2"]);
+  add("update none", ["--update=none", "a.txt", "b.txt"]);
+  add("update all", ["--update=all", "a.txt", "older.txt"]);
+  add("target dir and no target", ["-t", "empty", "-T", "a.txt"]);
+  add("symbolic link into dir", ["-s", "a.txt", "dir"]);
+  add("copy into unwritable dir", ["a.txt", "nowrite/x"]);
+  add("create in unwritable dir verbose", ["-v", "a.txt", "nowrite/y"]);
+  add("recursive copy into unwritable", ["-r", "dir", "nowrite"]);
+  add("bogus long option", ["--bogus", "a.txt", "x"]);
+  add("bogus short option", ["-Q", "a.txt", "x"]);
+  add("no operands", []);
+  add("one operand", ["a.txt"]);
+  add("context accepted", ["-Z", "a.txt", "zcopy"]);
+  add("attributes only with p", ["--attributes-only", "-p", "a.txt", "aop"]);
+  add("force new dest", ["-f", "a.txt", "fnew"]);
+  add("preserve mode ownership", ["--preserve=mode,ownership", "a.txt", "pmo"]);
+  add("recursive one file system", ["-rx", "tree", "treex"]);
+  add("copy absolute path", ["/etc/hostname", "hostcopy"]);
+  add("archive with verbose", ["-av", "tree", "treea"]);
+  add("copy dir into existing with r", ["-r", "dir", "tree"]);
+  add("copy dot file", [".hidden", "hiddencopy"]);
+  add("copy dot dir", ["-r", ".dotdir", "dotcopy"]);
+  return cs;
+}
+
+fn w(path: string, content: string): void {
+  fs.writeFile(path, content);
+}
+
+fn buildFixture(base: string): void {
+  fs.mkdir(base + "/dir/sub", { recursive: true });
+  fs.mkdir(base + "/empty", { recursive: true });
+  fs.mkdir(base + "/tree/b", { recursive: true });
+  fs.mkdir(base + "/rotree/inner", { recursive: true });
+  fs.mkdir(base + "/vdir/sub", { recursive: true });
+  fs.mkdir(base + "/nowrite", { recursive: true });
+  fs.mkdir(base + "/.dotdir", { recursive: true });
+  w(base + "/a.txt", "aaa\n");
+  w(base + "/b.txt", "bb\n");
+  w(base + "/old.txt", "old\n");
+  w(base + "/older.txt", "older\n");
+  w(base + "/ro.txt", "readonly\n");
+  w(base + "/dir/f1", "f1\n");
+  w(base + "/dir/f2", "f2\n");
+  w(base + "/dir/sub/deep", "deep\n");
+  w(base + "/tree/t1", "t1\n");
+  w(base + "/tree/b/t2", "t2\n");
+  w(base + "/rotree/inner/r1", "r1\n");
+  w(base + "/vdir/top.txt", "top\n");
+  w(base + "/vdir/sub/insub", "sub\n");
+  w(base + "/nowrite/keep", "keep\n");
+  w(base + "/.hidden", "hidden\n");
+  w(base + "/.dotdir/df", "dot\n");
+  fs.symlink("a.txt", base + "/link");
+  fs.symlink("dir", base + "/linkdir");
+  fs.symlink("nowhere", base + "/dangling");
+  fs.link(base + "/a.txt", base + "/harddest");
+  const old = 1583298367;
+  const older = 1500000000;
+  const recent = Math.floor(Date.now() / 1000) - 60;
+  fs.utimes(base + "/a.txt", old, old);
+  fs.utimes(base + "/b.txt", recent, recent);
+  fs.utimes(base + "/old.txt", older, older);
+  fs.utimes(base + "/older.txt", old, old);
+  fs.utimes(base + "/ro.txt", old, old);
+  fs.utimes(base + "/dir/f1", old, old);
+  fs.utimes(base + "/dir/f2", older, older);
+  fs.utimes(base + "/dir/sub/deep", old, old);
+  fs.utimes(base + "/dir/sub", old, old);
+  fs.utimes(base + "/dir", old, old);
+  fs.utimes(base + "/empty", older, older);
+  fs.utimes(base + "/tree/t1", old, old);
+  fs.utimes(base + "/tree/b/t2", old, old);
+  fs.utimes(base + "/tree/b", old, old);
+  fs.utimes(base + "/tree", old, old);
+  fs.utimes(base + "/rotree/inner/r1", old, old);
+  fs.utimes(base + "/rotree/inner", old, old);
+  fs.utimes(base + "/rotree", old, old);
+  fs.utimes(base + "/vdir/top.txt", old, old);
+  fs.utimes(base + "/vdir/sub/insub", old, old);
+  fs.utimes(base + "/vdir/sub", old, old);
+  fs.utimes(base + "/vdir", old, old);
+  fs.utimes(base + "/nowrite/keep", old, old);
+  fs.utimes(base + "/nowrite", old, old);
+  fs.chmod(base + "/nowrite", 365);
+  fs.utimes(base + "/.hidden", old, old);
+  fs.utimes(base + "/.dotdir/df", old, old);
+  fs.utimes(base + "/.dotdir", old, old);
+  fs.chmod(base + "/rotree/inner", 365);
+  fs.chmod(base + "/rotree", 365);
+  fs.chmod(base + "/ro.txt", 292);
+  fs.lutimes(base + "/link", old, old);
+  fs.lutimes(base + "/linkdir", old, old);
+  fs.lutimes(base + "/dangling", old, old);
+  fs.utimes(base + "/harddest", old, old);
+  fs.utimes(base, old, old);
+}
+
+class Snap {
+  lines: string[] = [];
+}
+
+fn snapWalk(s: Snap, root: string, rel: string, nowSec: number, inodes: string[], nodePaths: string[]): void {
+  const full = rel === "" ? root : root + "/" + rel;
+  let names: string[] = [];
+  try {
+    names = fs.readdir(full);
+  } catch (e) {
+    s.lines.push(rel + "|ERR");
+    return;
+  }
+  names.sort();
+  for (const name of names) {
+    const childRel = rel === "" ? name : rel + "/" + name;
+    const childFull = root + "/" + childRel;
+    const st = fs.lstat(childFull);
+    let kind = "f";
+    if (st.isDirectory) kind = "d";
+    else if (st.isSymbolicLink) kind = "l";
+    else if (st.isFIFO) kind = "p";
+    let detail = "";
+    if (kind === "l") {
+      detail = fs.readlink(childFull);
+    } else if (kind === "f") {
+      detail = fs.readFile(childFull);
+    }
+    let mtime = Math.floor(st.mtimeMs / 1000);
+    let mtimeStr = String(mtime);
+    if (Math.abs(nowSec - mtime) < 300) mtimeStr = "recent";
+    let link = "";
+    if (kind === "f" && st.nlink > 1) {
+      const key = String(st.dev) + ":" + String(st.ino);
+      let idx = -1;
+      for (let i = 0; i < inodes.length; i++) if (inodes[i] === key) idx = i;
+      if (idx < 0) {
+        idx = inodes.length;
+        inodes.push(key);
+        nodePaths.push(childRel);
+      }
+      link = "hl" + String(idx) + ":" + nodePaths[idx];
+    }
+    const mode = (st.mode & 4095).toString(8);
+    s.lines.push(childRel + "|" + kind + "|" + mode + "|" + String(st.size) + "|" + mtimeStr + "|" + link + "|" + JSON.stringify(detail.substring(0, 200)));
+    if (kind === "d") snapWalk(s, root, childRel, nowSec, inodes, nodePaths);
+  }
+}
+
+fn snapshot(root: string): string {
+  const s = new Snap();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const inodes: string[] = [];
+  const nodePaths: string[] = [];
+  snapWalk(s, root, "", nowSec, inodes, nodePaths);
+  return s.lines.join("\n");
+}
+
+fn forceRm(path: string): void {
+  let st: any = null;
+  try {
+    st = fs.lstat(path);
+  } catch (e) {
+    return;
+  }
+  if (st.isDirectory) {
+    try {
+      fs.chmod(path, 493);
+    } catch (e) {
+      // ignore
+    }
+    let names: string[] = [];
+    try {
+      names = fs.readdir(path);
+    } catch (e) {
+      names = [];
+    }
+    for (const n of names) forceRm(path + "/" + n);
+  }
+}
+
+fn main(): number {
+  const base = fs.mkdtemp("/tmp/spoke-cp-");
+  const gnuDir = base + "/gnu";
+  const spokeDir = base + "/spoke";
+  fs.mkdir(gnuDir, { recursive: true });
+  fs.mkdir(spokeDir, { recursive: true });
+  buildFixture(gnuDir);
+  buildFixture(spokeDir);
+  const env: any = { LC_ALL: "C", LANG: "C", PATH: "/usr/bin:/bin" };
+  let passed = 0;
+  let failed = 0;
+  for (const c of cases()) {
+    const shArgs: string[] = ["-c", "exec -a cp /usr/bin/cp \"$@\"", "cp-wrap"];
+    for (const a of c.args) shArgs.push(a);
+    const gnu = os.spawnSync("/bin/bash", shArgs, { cwd: gnuDir, env: env, input: c.stdin, maxBuffer: 0 });
+    const gnuOut: string = gnu.stdout;
+    const gnuErr: string = gnu.stderr;
+    const gnuCode: number = gnu.status === null ? 99 : gnu.status;
+    os.chdir(spokeDir);
+    const ours = runCp(c.args, () => c.stdin, "cp");
+    os.chdir("/");
+    const gnuSnap = snapshot(gnuDir);
+    const spokeSnap = snapshot(spokeDir);
+    if (gnuOut === ours.out && gnuErr === ours.err && gnuCode === ours.code && gnuSnap === spokeSnap) {
+      passed += 1;
+    } else {
+      failed += 1;
+      println("FAIL " + c.name + "  args: " + c.args.join(" "));
+      if (gnuOut !== ours.out) {
+        println("  out gnu  : " + JSON.stringify(gnuOut.substring(0, 300)));
+        println("  out spoke: " + JSON.stringify(ours.out.substring(0, 300)));
+      }
+      if (gnuErr !== ours.err) {
+        println("  err gnu  : " + JSON.stringify(gnuErr.substring(0, 300)));
+        println("  err spoke: " + JSON.stringify(ours.err.substring(0, 300)));
+      }
+      if (gnuCode !== ours.code) {
+        println("  code gnu " + String(gnuCode) + " spoke " + String(ours.code));
+      }
+      if (gnuSnap !== spokeSnap) {
+        const gl = gnuSnap.split("\n");
+        const sl = spokeSnap.split("\n");
+        let shown = 0;
+        for (let i = 0; i < gl.length || i < sl.length; i++) {
+          const g = i < gl.length ? gl[i] : "<missing>";
+          const s = i < sl.length ? sl[i] : "<missing>";
+          if (g !== s && shown < 6) {
+            println("  tree gnu  : " + g.substring(0, 160));
+            println("  tree spoke: " + s.substring(0, 160));
+            shown += 1;
+          }
+        }
+      }
+    }
+    // restore both trees for the next case
+    forceRm(gnuDir);
+    forceRm(spokeDir);
+    fs.rm(gnuDir, { recursive: true, force: true });
+    fs.rm(spokeDir, { recursive: true, force: true });
+    fs.mkdir(gnuDir, { recursive: true });
+    fs.mkdir(spokeDir, { recursive: true });
+    buildFixture(gnuDir);
+    buildFixture(spokeDir);
+  }
+  forceRm(base);
+  fs.rm(base, { recursive: true, force: true });
+  println("compat-cp: " + String(passed) + " passed, " + String(failed) + " failed");
+  return failed === 0 ? 0 : 1;
+}
+process.exit(main());
