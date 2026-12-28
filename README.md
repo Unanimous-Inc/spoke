@@ -302,6 +302,17 @@ the interpreter. An earlier version hashed every line character by character
 and took 17.1 s for `diff big changed`; the map path and the chunked
 prefix/suffix comparison cut that by eight times. Re-measure on a quiet box.
 
+`uniq` was the next command over the bar and is fixed. On the 104,857,872-byte
+corpus it took 7525 ms median wall / 5349 ms user CPU (3 runs, load 5.6 rising
+to 20), and `uniq -c` 12,859 ms / 10,648 ms user: the code split the whole file
+into a line array and built a fresh key substring twice per line. It now
+streams offsets over the input, allocates the line once, takes the line as its
+own key when no key option is set, formats the count prefix by digit width,
+appends each emitted line straight into the output, and renders `-D` groups
+from the input range without holding them. At `c3de3dc` the same runs give
+1277 ms / 996 ms user for `uniq` and 1527 ms / 1414 ms user for `uniq -c`
+(3 runs, load 4.3): both under the bar.
+
 ## Known differences
 
 - `--no-ignore` is the default flipped: spoke skips `.git`, `node_modules` and
