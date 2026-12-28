@@ -101,3 +101,147 @@ class CpOpts {
   version: boolean = false;
 }
 
+fn cpSetBackup(o: CpOpts, val: string, hasVal: boolean): void {
+  if (!hasVal || val === "") {
+    o.backup = "existing";
+    return;
+  }
+  if (val === "none" || val === "off") o.backup = "none";
+  else if (val === "simple" || val === "never") o.backup = "simple";
+  else if (val === "numbered" || val === "t") o.backup = "numbered";
+  else if (val === "existing" || val === "nil") o.backup = "existing";
+  else usageFail("invalid argument '" + val + "' for '--backup'");
+}
+
+fn cpPreserveList(o: CpOpts, val: string): void {
+  const items = val.split(",");
+  for (const raw of items) {
+    const it = raw.trim();
+    if (it === "mode") o.preserveMode = true;
+    else if (it === "ownership") o.preserveOwnership = true;
+    else if (it === "timestamps") o.preserveTimestamps = true;
+    else if (it === "links") o.preserveLinks = true;
+    else if (it === "context") o.preserveContext = true;
+    else if (it === "xattr") {
+      // accepted, nothing to copy
+    } else if (it === "all") {
+      o.preserveMode = true;
+      o.preserveOwnership = true;
+      o.preserveTimestamps = true;
+      o.preserveLinks = true;
+      o.preserveContext = true;
+    } else usageFail("invalid argument '" + it + "' for '--preserve'");
+  }
+}
+
+fn cpNoPreserveList(o: CpOpts, val: string): void {
+  const items = val.split(",");
+  for (const raw of items) {
+    const it = raw.trim();
+    if (it === "mode") o.preserveMode = false;
+    else if (it === "ownership") o.preserveOwnership = false;
+    else if (it === "timestamps") o.preserveTimestamps = false;
+    else if (it === "links") o.preserveLinks = false;
+    else if (it === "context") o.preserveContext = false;
+    else if (it === "xattr") {
+      // accepted
+    } else if (it === "all") {
+      o.preserveMode = false;
+      o.preserveOwnership = false;
+      o.preserveTimestamps = false;
+      o.preserveLinks = false;
+      o.preserveContext = false;
+    } else usageFail("invalid argument '" + it + "' for '--no-preserve'");
+  }
+}
+
+fn cpSetUpdate(o: CpOpts, val: string): void {
+  let v = "older";
+  if (val === "all") v = "all";
+  else if (val === "none") v = "none";
+  else if (val === "none-fail") v = "none-fail";
+  else if (val === "older") v = "older";
+  else usageFail("invalid argument '" + val + "' for '--update'");
+  o.update = v;
+  o.updateSet = true;
+}
+
+fn cpApplyLong(o: CpOpts, name: string, val: string, hasVal: boolean): void {
+  if (name === "archive") {
+    o.archive = true;
+    o.recursive = true;
+    o.noDeref = true;
+    o.preserveMode = true;
+    o.preserveOwnership = true;
+    o.preserveTimestamps = true;
+    o.preserveLinks = true;
+    o.preserveContext = true;
+    return;
+  }
+  if (name === "attributes-only") { o.attributesOnly = true; return; }
+  if (name === "backup") { cpSetBackup(o, val, hasVal); return; }
+  if (name === "force") { o.force = true; return; }
+  if (name === "interactive") { o.interactive = true; return; }
+  if (name === "link") { o.hardLink = true; return; }
+  if (name === "dereference") { o.deref = "L"; return; }
+  if (name === "no-clobber") { o.noClobber = true; return; }
+  if (name === "no-dereference") { o.noDeref = true; o.deref = "P"; return; }
+  if (name === "preserve") { cpPreserveList(o, hasVal ? val : "mode,ownership,timestamps"); return; }
+  if (name === "no-preserve") { cpNoPreserveList(o, val); return; }
+  if (name === "parents") { o.parents = true; return; }
+  if (name === "recursive") { o.recursive = true; return; }
+  if (name === "reflink") { o.reflink = hasVal ? val : "always"; return; }
+  if (name === "remove-destination") { o.removeDest = true; return; }
+  if (name === "sparse") { o.sparse = val; return; }
+  if (name === "strip-trailing-slashes") { o.stripTrailing = true; return; }
+  if (name === "symbolic-link") { o.symbolicLink = true; return; }
+  if (name === "suffix") { o.suffix = val; o.suffixSet = true; return; }
+  if (name === "target-directory") { o.targetDir = val; o.hasTargetDir = true; return; }
+  if (name === "no-target-directory") { o.noTargetDir = true; return; }
+  if (name === "update") { cpSetUpdate(o, hasVal ? val : "older"); return; }
+  if (name === "verbose") { o.verbose = true; return; }
+  if (name === "one-file-system") { o.oneFileSystem = true; return; }
+  if (name === "context") { return; }
+  if (name === "help") { o.help = true; return; }
+  if (name === "version") { o.version = true; return; }
+  usageFail("unrecognized option '--" + name + "'");
+}
+
+fn cpShortTakesArg(c: string): boolean {
+  return c === "S" || c === "t";
+}
+
+fn cpApplyShort(o: CpOpts, c: string, val: string, hasVal: boolean): void {
+  if (c === "a") {
+    o.archive = true;
+    o.recursive = true;
+    o.noDeref = true;
+    o.preserveMode = true;
+    o.preserveOwnership = true;
+    o.preserveTimestamps = true;
+    o.preserveLinks = true;
+    o.preserveContext = true;
+    return;
+  }
+  if (c === "b") { cpSetBackup(o, "", false); return; }
+  if (c === "d") { o.noDeref = true; o.deref = "P"; o.preserveLinks = true; return; }
+  if (c === "f") { o.force = true; return; }
+  if (c === "H") { o.deref = "H"; return; }
+  if (c === "i") { o.interactive = true; return; }
+  if (c === "l") { o.hardLink = true; return; }
+  if (c === "L") { o.deref = "L"; return; }
+  if (c === "n") { o.noClobber = true; return; }
+  if (c === "P") { o.noDeref = true; o.deref = "P"; return; }
+  if (c === "p") { o.preserveMode = true; o.preserveOwnership = true; o.preserveTimestamps = true; return; }
+  if (c === "R" || c === "r") { o.recursive = true; return; }
+  if (c === "s") { o.symbolicLink = true; return; }
+  if (c === "S") { o.suffix = val; o.suffixSet = true; return; }
+  if (c === "t") { o.targetDir = val; o.hasTargetDir = true; return; }
+  if (c === "T") { o.noTargetDir = true; return; }
+  if (c === "u") { cpSetUpdate(o, "older"); return; }
+  if (c === "v") { o.verbose = true; return; }
+  if (c === "x") { o.oneFileSystem = true; return; }
+  if (c === "Z") { return; }
+  usageFail("invalid option -- '" + c + "'");
+}
+
