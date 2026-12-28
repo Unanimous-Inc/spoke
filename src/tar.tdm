@@ -2528,3 +2528,130 @@ fn closeReader(r: ArchiveReader): void {
   }
 }
 
+let tarPasswdText: string = "";
+let tarGroupText: string = "";
+let tarPasswdLoaded: boolean = false;
+let tarGroupLoaded: boolean = false;
+let tarWarnedAbsolute: boolean = false;
+let tarWarnedHardLink: boolean = false;
+
+fn userNameFor(uid: number): string {
+  if (!tarPasswdLoaded) {
+    tarPasswdLoaded = true;
+    try {
+      tarPasswdText = fs.readFile("/etc/passwd");
+    } catch (e) {
+      tarPasswdText = "";
+    }
+  }
+  for (const line of tarPasswdText.split("\n")) {
+    const parts = line.split(":");
+    if (parts.length >= 3 && Number(parts[2]) === uid) return parts[0];
+  }
+  return "";
+}
+
+fn groupNameFor(gid: number): string {
+  if (!tarGroupLoaded) {
+    tarGroupLoaded = true;
+    try {
+      tarGroupText = fs.readFile("/etc/group");
+    } catch (e) {
+      tarGroupText = "";
+    }
+  }
+  for (const line of tarGroupText.split("\n")) {
+    const parts = line.split(":");
+    if (parts.length >= 3 && Number(parts[2]) === gid) return parts[0];
+  }
+  return "";
+}
+
+fn uidForName(name: string): number {
+  if (!tarPasswdLoaded) {
+    tarPasswdLoaded = true;
+    try {
+      tarPasswdText = fs.readFile("/etc/passwd");
+    } catch (e) {
+      tarPasswdText = "";
+    }
+  }
+  for (const line of tarPasswdText.split("\n")) {
+    const parts = line.split(":");
+    if (parts.length >= 3 && parts[0] === name) return Number(parts[2]);
+  }
+  return -1;
+}
+
+fn gidForName(name: string): number {
+  if (!tarGroupLoaded) {
+    tarGroupLoaded = true;
+    try {
+      tarGroupText = fs.readFile("/etc/group");
+    } catch (e) {
+      tarGroupText = "";
+    }
+  }
+  for (const line of tarGroupText.split("\n")) {
+    const parts = line.split(":");
+    if (parts.length >= 3 && parts[0] === name) return Number(parts[2]);
+  }
+  return -1;
+}
+
+fn byteLen(s: string): number {
+  return strBytes(s).length;
+}
+
+fn isAscii(s: string): boolean {
+  for (const ch of s) {
+    if (ch.codePointAt(0) >= 128) return false;
+  }
+  return true;
+}
+
+fn truncateBytes(s: string, maxBytes: number): string {
+  const bytes = strBytes(s);
+  if (bytes.length <= maxBytes) return s;
+  return bytesToStr(bytes, 0, maxBytes);
+}
+
+fn stripLeadingSlashes(name: string): string {
+  let i = 0;
+  while (i < name.length && name.charAt(i) === "/") i += 1;
+  return name.substring(i);
+}
+
+fn saferName(o: Opts, name: string, isLinkTarget: boolean): string {
+  if (o.absoluteNames) return name;
+  let out = name;
+  let changed = false;
+  while (out.startsWith("/")) {
+    out = out.substring(1);
+    changed = true;
+  }
+  while (out.startsWith("../")) {
+    out = out.substring(3);
+    changed = true;
+  }
+  if (out === "..") {
+    out = ".";
+    changed = true;
+  }
+  if (changed) {
+    if (isLinkTarget) {
+      if (!tarWarnedHardLink) {
+        tarWarnedHardLink = true;
+        o.errParts.push(o.prog + ": Removing leading `/' from hard link targets\n");
+      }
+    } else {
+      if (!tarWarnedAbsolute) {
+        tarWarnedAbsolute = true;
+        o.errParts.push(o.prog + ": Removing leading `/' from member names\n");
+      }
+    }
+  }
+  return out;
+}
+
+class RxAtom {
