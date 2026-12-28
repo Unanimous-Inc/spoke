@@ -600,3 +600,162 @@ fn cpCopySymlink(ctx: CpCtx, srcPath: string, dstPath: string, srcLst: any): voi
   cpVerbose(o, srcPath, dstPath);
 }
 
+fn cpCopyFile(ctx: CpCtx, srcPath: string, dstPath: string, st: any): void {
+  const o = ctx.o;
+  if (o.symbolicLink) {
+    if (srcPath.charAt(0) !== "/" && dstPath.indexOf("/") >= 0) {
+      cpFail(o, dstPath + ": can make relative symbolic links only in current directory");
+      return;
+    }
+    if (cpLstat(dstPath) !== null) {
+      cpFail(o, "cannot create symbolic link " + cpQ(dstPath) + " to " + cpQ(srcPath) + ": File exists");
+      return;
+    }
+    try {
+      fs.symlink(srcPath, dstPath);
+    } catch (e) {
+      cpFail(o, "cannot create symbolic link " + cpQ(dstPath) + " to " + cpQ(srcPath) + ": " + cpErrnoText(e));
+      return;
+    }
+    cpVerbose(o, srcPath, dstPath);
+    return;
+  }
+  if (o.hardLink) {
+    if (cpLstat(dstPath) !== null) {
+      cpFail(o, "cannot create hard link " + cpQ(dstPath) + " to " + cpQ(srcPath) + ": File exists");
+      return;
+    }
+    try {
+      fs.link(srcPath, dstPath);
+    } catch (e) {
+      cpFail(o, "cannot create hard link " + cpQ(dstPath) + " to " + cpQ(srcPath) + ": " + cpErrnoText(e));
+      return;
+    }
+    cpVerbose(o, srcPath, dstPath);
+    return;
+  }
+  let dstSt = cpLstat(dstPath);
+  if (dstSt !== null && dstSt.dev === st.dev && dstSt.ino === st.ino) {
+    if (o.removeDest) {
+      try {
+        fs.unlink(dstPath);
+        dstSt = null;
+      } catch (e) {
+        cpFail(o, "cannot remove " + cpQ(dstPath) + ": " + cpErrnoText(e));
+        return;
+      }
+    } else {
+      cpFail(o, cpQ(srcPath) + " and " + cpQ(dstPath) + " are the same file");
+      return;
+    }
+  }
+  if (dstSt !== null && dstSt.isSymbolicLink) {
+    const followed = cpStatPath(dstPath);
+    if (followed !== null && followed.dev === st.dev && followed.ino === st.ino) {
+      cpFail(o, cpQ(srcPath) + " and " + cpQ(dstPath) + " are the same file");
+      return;
+    }
+  }
+  if (dstSt !== null) {
+    if (o.noClobber) {
+      if (o.update === "none-fail") o.exitStatus = 1;
+      return;
+    }
+    if (o.updateSet && o.update === "none") return;
+    if (o.updateSet && o.update === "older") {
+      if (st.mtimeMs <= dstSt.mtimeMs) return;
+    }
+    if (dstSt.isDirectory) {
+      cpFail(o, "cannot overwrite directory " + cpQ(dstPath) + " with non-directory " + cpQ(srcPath));
+      return;
+    }
+    if (o.interactive) {
+      if (!cpPrompt(ctx, dstPath)) {
+        o.exitStatus = 1;
+        return;
+      }
+    }
+    if (o.backup !== "none") {
+      if (!cpMakeBackup(ctx, dstPath)) return;
+    } else if (o.removeDest) {
+      try {
+        fs.unlink(dstPath);
+      } catch (e) {
+        cpFail(o, "cannot remove " + cpQ(dstPath) + ": " + cpErrnoText(e));
+        return;
+      }
+    }
+  }
+  if (o.preserveLinks) {
+    const key = String(st.dev) + ":" + String(st.ino);
+    let found = "";
+    for (let i = 0; i < ctx.linkKeys.length; i++) {
+      if (ctx.linkKeys[i] === key) found = ctx.linkPaths[i];
+    }
+    if (found !== "") {
+      const pre = cpLstat(dstPath);
+      if (pre !== null) {
+        if (o.backup !== "none") {
+          if (!cpMakeBackup(ctx, dstPath)) return;
+        } else {
+          try {
+            fs.unlink(dstPath);
+          } catch (e) {
+            cpFail(o, "cannot remove " + cpQ(dstPath) + ": " + cpErrnoText(e));
+            return;
+          }
+        }
+      }
+      try {
+        fs.link(found, dstPath);
+      } catch (e) {
+        cpFail(o, "cannot create hard link " + cpQ(dstPath) + " to " + cpQ(found) + ": " + cpErrnoText(e));
+        return;
+      }
+      cpVerbose(o, srcPath, dstPath);
+      return;
+    }
+    ctx.linkKeys.push(key);
+    ctx.linkPaths.push(dstPath);
+  }
+  const newMode = st.mode & 511;
+  cpVerbose(o, srcPath, dstPath);
+  let fd = -1;
+  try {
+    fd = fs.open(dstPath, "w", newMode);
+  } catch (e) {
+    if (o.force) {
+      try {
+        fs.unlink(dstPath);
+      } catch (e2) {
+        // fall through to the error below
+      }
+      try {
+        fd = fs.open(dstPath, "w", newMode);
+      } catch (e3) {
+        cpFail(o, "cannot create regular file " + cpQ(dstPath) + ": " + cpErrnoText(e3));
+        return;
+      }
+    } else {
+      cpFail(o, "cannot create regular file " + cpQ(dstPath) + ": " + cpErrnoText(e));
+      return;
+    }
+  }
+  if (!o.attributesOnly) {
+    const ok = cpCopyData(srcPath, fd);
+    if (!ok) {
+      fs.close(fd);
+      cpFail(o, "error reading " + cpQ(srcPath) + ": " + "Input/output error");
+      return;
+    }
+  } else {
+    try {
+      fs.ftruncate(fd, 0);
+    } catch (e) {
+      // ignore
+    }
+  }
+  fs.close(fd);
+  cpApplyMeta(ctx, dstPath, st, false);
+}
+
