@@ -439,3 +439,408 @@ fn parseArgs(argv: string[]): Opts {
   }
   return o;
 }
+
+let lsPasswdIds: number[] = [];
+let lsPasswdNames: string[] = [];
+let lsGroupIds: number[] = [];
+let lsGroupNames: string[] = [];
+let lsPasswdLoaded: boolean = false;
+let lsGroupLoaded: boolean = false;
+
+fn lsLoadIds(path: string, ids: number[], names: string[]): void {
+  let text = "";
+  try {
+    text = fs.readFile(path);
+  } catch (e) {
+    text = "";
+  }
+  for (const line of text.split("\n")) {
+    const parts = line.split(":");
+    if (parts.length >= 3) {
+      ids.push(Number(parts[2]));
+      names.push(parts[0]);
+    }
+  }
+}
+
+fn lsLookupId(ids: number[], names: string[], id: number): string {
+  for (let i = 0; i < ids.length; i++) {
+    if (ids[i] === id) return names[i];
+  }
+  return "";
+}
+
+fn lsUserName(uid: number): string {
+  if (!lsPasswdLoaded) {
+    lsPasswdLoaded = true;
+    lsLoadIds("/etc/passwd", lsPasswdIds, lsPasswdNames);
+  }
+  return lsLookupId(lsPasswdIds, lsPasswdNames, uid);
+}
+
+fn lsGroupName(gid: number): string {
+  if (!lsGroupLoaded) {
+    lsGroupLoaded = true;
+    lsLoadIds("/etc/group", lsGroupIds, lsGroupNames);
+  }
+  return lsLookupId(lsGroupIds, lsGroupNames, gid);
+}
+
+fn errnoText(e: any): string {
+  let msg = "";
+  try {
+    msg = String(e);
+  } catch (e2) {
+    msg = "I/O error";
+  }
+  if (msg.indexOf("ENOENT") >= 0) return "No such file or directory";
+  if (msg.indexOf("EACCES") >= 0) return "Permission denied";
+  if (msg.indexOf("ENOTDIR") >= 0) return "Not a directory";
+  if (msg.indexOf("ELOOP") >= 0) return "Too many levels of symbolic links";
+  if (msg.indexOf("ENAMETOOLONG") >= 0) return "File name too long";
+  if (msg.indexOf("EIO") >= 0) return "Input/output error";
+  return msg;
+}
+
+fn pad2ls(n: number): string {
+  return n < 10 ? "0" + String(n) : String(n);
+}
+
+fn padLeftLs(s: string, width: number): string {
+  let out = s;
+  while (out.length < width) out = " " + out;
+  return out;
+}
+
+fn padRightLs(s: string, width: number): string {
+  let out = s;
+  while (out.length < width) out = out + " ";
+  return out;
+}
+
+fn lsModeString(st: any): string {
+  let t = "-";
+  if (st.isDirectory) t = "d";
+  else if (st.isSymbolicLink) t = "l";
+  else if (st.isFIFO) t = "p";
+  else if (st.isSocket) t = "s";
+  else if (st.isBlockDevice) t = "b";
+  else if (st.isCharacterDevice) t = "c";
+  const m = st.mode;
+  let s = t;
+  s += (m & 256) !== 0 ? "r" : "-";
+  s += (m & 128) !== 0 ? "w" : "-";
+  if ((m & 2048) !== 0) s += (m & 64) !== 0 ? "s" : "S";
+  else s += (m & 64) !== 0 ? "x" : "-";
+  s += (m & 32) !== 0 ? "r" : "-";
+  s += (m & 16) !== 0 ? "w" : "-";
+  if ((m & 1024) !== 0) s += (m & 8) !== 0 ? "s" : "S";
+  else s += (m & 8) !== 0 ? "x" : "-";
+  s += (m & 4) !== 0 ? "r" : "-";
+  s += (m & 2) !== 0 ? "w" : "-";
+  if ((m & 512) !== 0) s += (m & 1) !== 0 ? "t" : "T";
+  else s += (m & 1) !== 0 ? "x" : "-";
+  return s;
+}
+
+fn indicatorFor(o: Opts, st: any): string {
+  if (o.classify === "slash") return st.isDirectory ? "/" : "";
+  if (o.classify === "file-type") {
+    if (st.isDirectory) return "/";
+    if (st.isSymbolicLink) return "@";
+    if (st.isFIFO) return "|";
+    if (st.isSocket) return "=";
+    return "";
+  }
+  if (o.classify === "classify") {
+    if (st.isDirectory) return "/";
+    if (st.isSymbolicLink) return "@";
+    if (st.isFIFO) return "|";
+    if (st.isSocket) return "=";
+    if (st.isFile && (st.mode & 73) !== 0) return "*";
+    return "";
+  }
+  return "";
+}
+
+fn utf8OfCode(code: number): number[] {
+  const out: number[] = [];
+  if (code < 128) {
+    out.push(code);
+  } else if (code < 2048) {
+    out.push(192 | (code >> 6));
+    out.push(128 | (code & 63));
+  } else if (code < 65536) {
+    out.push(224 | (code >> 12));
+    out.push(128 | ((code >> 6) & 63));
+    out.push(128 | (code & 63));
+  } else {
+    out.push(240 | (code >> 18));
+    out.push(128 | ((code >> 12) & 63));
+    out.push(128 | ((code >> 6) & 63));
+    out.push(128 | (code & 63));
+  }
+  return out;
+}
+
+fn octal3ls(b: number): string {
+  const o1 = Math.floor(b / 64);
+  const o2 = Math.floor((b % 64) / 8);
+  const o3 = b % 8;
+  return "\\" + String(o1) + String(o2) + String(o3);
+}
+
+fn cEscapeChar(code: number, quote: string): string {
+  if (code === 7) return "\\a";
+  if (code === 8) return "\\b";
+  if (code === 12) return "\\f";
+  if (code === 10) return "\\n";
+  if (code === 13) return "\\r";
+  if (code === 9) return "\\t";
+  if (code === 11) return "\\v";
+  if (code === 92) return "\\\\";
+  if (code === 34 && quote === "c") return "\\\"";
+  return "";
+}
+
+fn shellQuoteUnsuitable(ch: string, atStart: boolean): boolean {
+  if (ch === " " || ch === "\t" || ch === "\n") return true;
+  const specials = "!\"$&'()*;<>?[\\]^`{|}=" ;
+  let i = 0;
+  while (i < specials.length) {
+    if (specials.charAt(i) === ch) return true;
+    i += 1;
+  }
+  if (atStart && (ch === "#" || ch === "~")) return true;
+  const code = ch.charCodeAt(0);
+  if (code < 32 || code === 127) return true;
+  return false;
+}
+
+fn shellNeedsQuote(s: string): boolean {
+  if (s === "") return true;
+  const ch = s.charAt(0);
+  if (ch === "~" || ch === "#") return true;
+  for (let i = 0; i < s.length; i++) {
+    if (shellQuoteUnsuitable(s.charAt(i), i === 0)) return true;
+  }
+  return false;
+}
+
+fn sanitizeNewlines(s: string, zero: boolean): string {
+  if (zero) return s;
+  if (s.indexOf("\n") < 0) return s;
+  const parts: string[] = [];
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charAt(i);
+    if (c === "\n") parts.push("?");
+    else parts.push(c);
+  }
+  return parts.join("");
+}
+
+fn utf8LenOfCode(code: number): number {
+  if (code < 128) return 1;
+  if (code < 2048) return 2;
+  if (code < 65536) return 3;
+  return 4;
+}
+
+fn quoteLiteralName(o: Opts, s: string): string {
+  if (o.showControl) return s;
+  if (o.hideControl) {
+    const parts: string[] = [];
+    let i = 0;
+    while (i < s.length) {
+      let code = s.charCodeAt(i);
+      let step = 1;
+      if (code >= 55296 && code <= 56319 && i + 1 < s.length) {
+        code = s.codePointAt(i);
+        step = 2;
+      }
+      if (code < 32 || code === 127 || code >= 128) {
+        let k = 0;
+        const n = code >= 128 ? utf8LenOfCode(code) : 1;
+        while (k < n) {
+          parts.push("?");
+          k += 1;
+        }
+      } else parts.push(s.substring(i, i + step));
+      i += step;
+    }
+    return parts.join("");
+  }
+  return sanitizeNewlines(s, o.zero);
+}
+
+fn quoteCName(s: string, alwaysQuote: boolean): string {
+  const parts: string[] = [];
+  let needed = alwaysQuote;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 32 || code === 127 || code === 34 || code === 92) needed = true;
+  }
+  if (!needed) return s;
+  parts.push("\"");
+  let i = 0;
+  while (i < s.length) {
+    let code = s.charCodeAt(i);
+    let step = 1;
+    if (code >= 55296 && code <= 56319 && i + 1 < s.length) {
+      code = s.codePointAt(i);
+      step = 2;
+    }
+    const esc = cEscapeChar(code, "c");
+    if (esc !== "") {
+      parts.push(esc);
+    } else if (code >= 32 && code < 127) {
+      parts.push(s.substring(i, i + step));
+    } else {
+      for (const b of utf8OfCode(code)) parts.push(octal3ls(b));
+    }
+    i += step;
+  }
+  parts.push("\"");
+  return parts.join("");
+}
+
+fn quoteEscapeName(s: string, escapeSpace: boolean): string {
+  const parts: string[] = [];
+  let i = 0;
+  while (i < s.length) {
+    let code = s.charCodeAt(i);
+    let step = 1;
+    if (code >= 55296 && code <= 56319 && i + 1 < s.length) {
+      code = s.codePointAt(i);
+      step = 2;
+    }
+    const esc = cEscapeChar(code, "escape");
+    if (esc !== "") {
+      parts.push(esc);
+    } else if (code === 32 && escapeSpace) {
+      parts.push("\\ ");
+    } else if (code >= 32 && code < 127) {
+      parts.push(s.substring(i, i + step));
+    } else {
+      for (const b of utf8OfCode(code)) parts.push(octal3ls(b));
+    }
+    i += step;
+  }
+  return parts.join("");
+}
+
+fn shellSingleQuote(s: string): string {
+  return "'" + s + "'";
+}
+
+fn shellQuoteName(s: string, always: boolean, escapeControls: boolean): string {
+  if (!always && !shellNeedsQuote(s)) {
+    if (!escapeControls) return s;
+    let hasCtrl = false;
+    for (let i = 0; i < s.length; i++) {
+      const code = s.charCodeAt(i);
+      if (code < 32 || code === 127 || code >= 128) hasCtrl = true;
+    }
+    if (!hasCtrl) return s;
+  }
+  let hasSingle = false;
+  let hasDoubleSpecial = false;
+  let hasCtrl = false;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code === 39) hasSingle = true;
+    if (code === 34 || code === 36 || code === 92 || code === 96) hasDoubleSpecial = true;
+    if (code < 32 || code === 127 || code >= 128) hasCtrl = true;
+  }
+  if (!escapeControls) hasCtrl = false;
+  const parts: string[] = [];
+  if (!hasCtrl) {
+    if (!hasSingle) return shellSingleQuote(s);
+    if (!hasDoubleSpecial) return "\"" + s + "\"";
+  }
+  if (hasSingle && !hasDoubleSpecial) {
+    return "\"" + s + "\"";
+  }
+  if (!hasSingle) {
+    let i = 0;
+    let run = 0;
+    let open = true;
+    let acc = "'";
+    while (i < s.length) {
+      const code = s.charCodeAt(i);
+      if (code >= 32 && code < 127) {
+        i += 1;
+        continue;
+      }
+      acc += s.substring(run, i);
+      acc += "'";
+      const esc = cEscapeChar(code, "escape");
+      if (esc !== "") acc += "$'" + esc + "'";
+      else {
+        let escb = "";
+        for (const b of utf8OfCode(code)) escb += octal3ls(b);
+        acc += "$'" + escb + "'";
+      }
+      acc += "'";
+      i += 1;
+      run = i;
+    }
+    acc += s.substring(run);
+    acc += "'";
+    return acc;
+  }
+  if (!hasDoubleSpecial && !hasCtrl) return "\"" + s + "\"";
+  if (!hasDoubleSpecial) {
+    return "\"" + s + "\"";
+  }
+  if (!hasCtrl) {
+    let body = "";
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charAt(i);
+      if (c === "\"" || c === "\\" || c === "$" || c === "`") body += "\\" + c;
+      else body += c;
+    }
+    return "\"" + body + "\"";
+  }
+  return "'" + s.replace("'", "") + "'";
+}
+
+fn quoteLocaleName(s: string): string {
+  return "'" + quoteEscapeLocale(s) + "'";
+}
+
+fn quoteEscapeLocale(s: string): string {
+  const parts: string[] = [];
+  let i = 0;
+  while (i < s.length) {
+    let code = s.charCodeAt(i);
+    let step = 1;
+    if (code >= 55296 && code <= 56319 && i + 1 < s.length) {
+      code = s.codePointAt(i);
+      step = 2;
+    }
+    if (code === 39) parts.push("\\'");
+    else {
+      const esc = cEscapeChar(code, "escape");
+      if (esc !== "") parts.push(esc);
+      else if (code >= 32 && code < 127) parts.push(s.substring(i, i + step));
+      else for (const b of utf8OfCode(code)) parts.push(octal3ls(b));
+    }
+    i += step;
+  }
+  return parts.join("");
+}
+
+fn quoteName(o: Opts, s: string): string {
+  const q = o.quoting;
+  if (q === "literal") return quoteLiteralName(o, s);
+  if (q === "shell") return sanitizeNewlines(shellQuoteName(s, false, false), o.zero);
+  if (q === "shell-always") return sanitizeNewlines(shellQuoteName(s, true, false), o.zero);
+  if (q === "shell-escape") return shellQuoteName(s, false, true);
+  if (q === "shell-escape-always") return shellQuoteName(s, true, true);
+  if (q === "c") return quoteCName(s, true);
+  if (q === "escape") return quoteEscapeName(s, true);
+  if (q === "locale") return quoteLocaleName(s);
+  return quoteLiteralName(o, s);
+}
+
