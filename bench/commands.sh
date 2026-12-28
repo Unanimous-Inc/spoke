@@ -101,6 +101,16 @@ run_case "awk NF sum"          "big"  awk '{n+=NF} END{print n}' "$big"
 run_case "grep -rc class"      "tree" grep -rc class "$tree"
 run_case "grep -rl class"      "tree" grep -rl class "$tree"
 run_case "grep -rn class"      "tree" grep -rn class "$tree"
+run_stdin_case "tr a-z A-Z"    "big"  "$big"  tr a-z A-Z
+run_stdin_case "tee /dev/null" "big"  "$big"  tee /dev/null
+run_case "uniq"                "big"  uniq "$big"
+run_case "uniq -c"             "big"  uniq -c "$big"
+run_case "sort"                "big"  sort "$big"
+run_case "find -type f"        "tree" find "$tree" -type f
+xargs_input=$(mktemp)
+head -n 20000 "$big" > "$xargs_input"
+run_stdin_case "xargs echo"    "20k lines" "$xargs_input" xargs echo
+rm -f "$xargs_input"
 
 # diff needs a second file: a copy of the corpus with two lines changed.
 diff_copy=$(mktemp)
