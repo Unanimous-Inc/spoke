@@ -115,12 +115,19 @@ fn isBlank(c: string): boolean {
   return c === " " || c === "\t";
 }
 
+fn isBlankCode(c: number): boolean {
+  return c === 32 || c === 9;
+}
+
 fn keyOf(line: string, o: Opts): string {
+  if (o.skipFields === 0 && o.skipChars === 0 && o.checkChars < 0 && !o.ignoreCase) {
+    return line;
+  }
   let pos = 0;
   let f = 0;
   while (f < o.skipFields && pos < line.length) {
-    while (pos < line.length && isBlank(line.substring(pos, pos + 1))) pos += 1;
-    while (pos < line.length && !isBlank(line.substring(pos, pos + 1))) pos += 1;
+    while (pos < line.length && isBlankCode(line.charCodeAt(pos))) pos += 1;
+    while (pos < line.length && !isBlankCode(line.charCodeAt(pos))) pos += 1;
     f += 1;
   }
   pos += o.skipChars;
