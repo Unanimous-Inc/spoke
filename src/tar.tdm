@@ -2348,3 +2348,183 @@ fn finishWriter(w: ArchiveWriter): void {
 }
 
 class ArchiveReader {
+  fd: number = -1;
+  buf: number[] = [];
+  pos: number = 0;
+  eof: boolean = false;
+  blockIndex: number = 0;
+  recordBytes: number = 10240;
+  bytesRead: number = 0;
+  o: Opts = new Opts();
+  shortData: boolean = false;
+  sawZero: boolean = false;
+  label: string = "";
+  labelSeen: boolean = false;
+  firstBlock: number[] = [];
+  haveFirst: boolean = false;
+  compressed: boolean = false;
+  tmpPath: string = "";
+  prevStatus: string = "unread";
+  globalPax: Header | null = null;
+  memberStart: number = 0;
+  zeroOffset: number = -1;
+  labelChecked: boolean = false;
+}
+
+fn openReader(o: Opts): ArchiveReader {
+  const r = new ArchiveReader();
+  r.o = o;
+  r.recordBytes = o.blockingFactor * 512;
+  let path = o.archive;
+  if (path === "-") {
+    const tmpIn = makeTempFile(o, "/tmp/spoke-tar-in-");
+    const fd = fs.open(tmpIn, "w", 420);
+    while (true) {
+      const chunk = fs.readBytes(0, 65536);
+      if (chunk.length === 0) break;
+      fs.write(fd, chunk);
+    }
+    fs.close(fd);
+    path = tmpIn;
+    let comp = o.compression;
+    if (comp === "" && o.useCompressProgram === "") {
+      comp = detectCompression(path);
+      if (comp !== "") {
+        fail("Archive is compressed. Use " + compressOptionFor(comp) + " option");
+      }
+    }
+    if (comp !== "" || o.useCompressProgram !== "") {
+      const outTmp = makeTempFile(o, "/tmp/spoke-tar-dec-");
+      runFilter(o, decompressCommand(o, comp), path, outTmp);
+      r.fd = fs.open(outTmp, "r");
+      r.compressed = true;
+      r.tmpPath = outTmp;
+    } else {
+      r.fd = fs.open(path, "r");
+    }
+    checkArchiveShort(o, r);
+    return r;
+  }
+  let isDir = false;
+  try {
+    const st = fs.stat(path);
+    isDir = st.isDirectory;
+  } catch (e) {
+    fail(path + ": Cannot open: " + errnoText(e));
+  }
+  if (isDir) {
+    o.errParts.push(o.prog + ": " + path + ": Cannot read: Is a directory\n");
+    fail("At beginning of tape, quitting now");
+  }
+  let comp = o.compression;
+  if (comp === "" && o.useCompressProgram === "") comp = detectCompression(path);
+  if (comp !== "") {
+    const outTmp = makeTempFile(o, "/tmp/spoke-tar-dec-");
+    runFilter(o, decompressCommand(o, comp), path, outTmp);
+    r.fd = fs.open(outTmp, "r");
+    r.compressed = true;
+    r.tmpPath = outTmp;
+  } else {
+    r.fd = fs.open(path, "r");
+  }
+  checkArchiveShort(o, r);
+  return r;
+}
+
+fn checkArchiveShort(o: Opts, r: ArchiveReader): void {
+  try {
+    const st = fs.fstat(r.fd);
+    if (st.size < 512) errMsg(o, "This does not look like a tar archive");
+  } catch (e) {
+    // ignore
+  }
+}
+
+fn readerEnsure(r: ArchiveReader, want: number): boolean {
+  while (r.buf.length - r.pos < want && !r.eof) {
+    const chunk = fs.readBytes(r.fd, 262144);
+    if (chunk.length === 0) {
+      r.eof = true;
+      break;
+    }
+    r.buf = r.buf.concat(chunk);
+    r.bytesRead += chunk.length;
+  }
+  return r.buf.length - r.pos >= want;
+}
+
+fn readerCompact(r: ArchiveReader): void {
+  if (r.pos >= 262144) {
+    r.buf = r.buf.slice(r.pos);
+    r.pos = 0;
+  }
+}
+
+fn readerReadBlock(r: ArchiveReader): number[] | null {
+  if (!readerEnsure(r, 512)) return null;
+  const blk: number[] = r.buf.slice(r.pos, r.pos + 512);
+  r.pos += 512;
+  r.blockIndex += 1;
+  readerCompact(r);
+  return blk;
+}
+
+fn readerSkipData(r: ArchiveReader, size: number): void {
+  let blocks = Math.floor((size + 511) / 512);
+  while (blocks > 0) {
+    if (!readerEnsure(r, 512)) {
+      r.shortData = true;
+      return;
+    }
+    let have = Math.floor((r.buf.length - r.pos) / 512);
+    if (have > blocks) have = blocks;
+    r.pos += have * 512;
+    r.blockIndex += have;
+    blocks -= have;
+    readerCompact(r);
+  }
+}
+
+fn readerReadDataBytes(r: ArchiveReader, size: number): number[] {
+  const out: number[] = [];
+  let remaining = size;
+  while (remaining > 0) {
+    const blk = readerReadBlock(r);
+    if (blk === null) {
+      r.shortData = true;
+      break;
+    }
+    const take = remaining < 512 ? remaining : 512;
+    for (let i = 0; i < take; i++) out.push(blk[i]);
+    remaining -= take;
+  }
+  return out;
+}
+
+fn readerCopyDataToFd(r: ArchiveReader, size: number, fd: number): void {
+  let remaining = size;
+  while (remaining > 0) {
+    if (!readerEnsure(r, 512)) {
+      r.shortData = true;
+      break;
+    }
+    const take = remaining < 512 ? remaining : 512;
+    fs.write(fd, r.buf.slice(r.pos, r.pos + take));
+    r.pos += 512;
+    r.blockIndex += 1;
+    remaining -= take;
+    readerCompact(r);
+  }
+}
+
+fn closeReader(r: ArchiveReader): void {
+  if (r.fd >= 0) {
+    try {
+      fs.close(r.fd);
+    } catch (e) {
+      // ignore
+    }
+    r.fd = -1;
+  }
+}
+
