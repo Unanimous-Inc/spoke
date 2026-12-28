@@ -17,6 +17,7 @@ import { runOd } from "./od.tdm";
 import { runAwk } from "./awk.tdm";
 import { runDiff } from "./diff.tdm";
 import { runTar } from "./tar.tdm";
+import { runLs } from "./ls.tdm";
 
 fn basename(p: string): string {
   const i = p.lastIndexOf("/");
@@ -69,7 +70,8 @@ const applets: Applet[] = [
   new Applet("od", "dump files in octal and other formats"),
   new Applet("awk", "pattern scanning and processing language"),
   new Applet("diff", "compare files line by line"),
-  new Applet("tar", "store or extract files in an archive"), ];
+  new Applet("tar", "store or extract files in an archive"),
+  new Applet("ls", "list directory contents"), ];
 
 fn findApplet(name: string): Applet | null {
   for (const a of applets) if (a.name === name) return a;
@@ -93,6 +95,7 @@ fn runApplet(name: string, args: string[], stdin: () => string): Result {
   if (name === "awk") return runAwk(args, readStdin, name);
   if (name === "diff") return runDiff(args, readStdin, name);
   if (name === "tar") return runTar(args, readStdin, name);
+  if (name === "ls") return runLs(args, readStdin, name);
   const r = new Result();
   r.err = name + ": no such applet\n";
   r.code = 127;
