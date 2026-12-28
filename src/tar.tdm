@@ -2145,3 +2145,206 @@ fn decodeHeader(o: Opts, block: number[], blockIndex: number): Header {
   return h;
 }
 
+fn shellQuote(s: string): string {
+  let out = "'";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charAt(i);
+    if (c === "'") out += "'\\''";
+    else out += c;
+  }
+  return out + "'";
+}
+
+fn makeTempFile(o: Opts, prefix: string): string {
+  const r = fs.mkstemp(prefix);
+  fs.close(r.fd);
+  o.tmpFiles.push(r.path);
+  return r.path;
+}
+
+fn cleanupTemps(o: Opts): void {
+  for (const p of o.tmpFiles) {
+    try {
+      fs.unlink(p);
+    } catch (e) {
+      // ignore
+    }
+  }
+  o.tmpFiles = [];
+}
+
+fn compressCommandFor(prog: string, forRead: boolean): string {
+  if (forRead) return prog + " -d";
+  if (prog === "gzip") return "gzip -n";
+  return prog;
+}
+
+fn compressCommand(o: Opts, forRead: boolean): string {
+  if (o.useCompressProgram !== "") {
+    return forRead ? o.useCompressProgram + " -d" : o.useCompressProgram;
+  }
+  return compressCommandFor(o.compression, forRead);
+}
+
+fn decompressCommand(o: Opts, detected: string): string {
+  if (o.useCompressProgram !== "") return o.useCompressProgram + " -d";
+  if (o.compression !== "") return compressCommandFor(o.compression, true);
+  return compressCommandFor(detected, true);
+}
+
+fn compressOptionFor(comp: string): string {
+  if (comp === "gzip") return "-z";
+  if (comp === "bzip2") return "-j";
+  if (comp === "xz") return "-J";
+  if (comp === "compress") return "-Z";
+  if (comp === "lzip") return "--lzip";
+  if (comp === "lzma") return "--lzma";
+  if (comp === "lzop") return "--lzop";
+  if (comp === "zstd") return "--zstd";
+  return "-z";
+}
+
+fn detectCompression(path: string): string {
+  let head: number[] = [];
+  try {
+    const fd = fs.open(path, "r");
+    head = fs.readBytes(fd, 8);
+    fs.close(fd);
+  } catch (e) {
+    return "";
+  }
+  if (head.length >= 2 && head[0] === 31 && head[1] === 139) return "gzip";
+  if (head.length >= 3 && head[0] === 66 && head[1] === 90 && head[2] === 104) return "bzip2";
+  if (head.length >= 2 && head[0] === 31 && head[1] === 157) return "compress";
+  if (head.length >= 4 && head[0] === 76 && head[1] === 90 && head[2] === 73 && head[3] === 80) return "lzip";
+  if (head.length >= 6 && head[0] === 253 && head[1] === 55 && head[2] === 122 && head[3] === 88 && head[4] === 90 && head[5] === 0) return "xz";
+  if (head.length >= 4 && head[0] === 40 && head[1] === 181 && head[2] === 47 && head[3] === 253) return "zstd";
+  if (head.length >= 4 && head[0] === 137 && head[1] === 76 && head[2] === 90 && head[3] === 79) return "lzop";
+  if (head.length >= 5 && head[0] === 255 && head[1] === 76 && head[2] === 90 && head[3] === 77 && head[4] === 65) return "lzma";
+  if (head.length >= 3 && head[0] === 93 && head[1] === 0 && head[2] === 0) return "lzma";
+  return "";
+}
+
+fn runFilter(o: Opts, cmd: string, inPath: string, outPath: string): void {
+  const full = cmd + " < " + shellQuote(inPath) + " > " + shellQuote(outPath);
+  const r = os.spawnSync("/bin/sh", ["-c", full], { maxBuffer: 0 });
+  if (r.stderr !== "") o.errParts.push(r.stderr);
+  if (r.error !== "" && r.error !== undefined && r.error !== null) {
+    fail("Cannot exec " + cmd + ": " + String(r.error));
+  }
+  if (r.status !== 0) {
+    if (r.status < 0) fail("Child died with signal " + String(-r.status));
+    fail("Child returned status " + String(r.status));
+  }
+}
+
+class ArchiveWriter {
+  fd: number = -1;
+  isStdout: boolean = false;
+  buf: number[] = [];
+  out: number[] = [];
+  recordBytes: number = 10240;
+  bytesWritten: number = 0;
+  blocksWritten: number = 0;
+  tmpPath: string = "";
+  destPath: string = "";
+  o: Opts = new Opts();
+  compressProg: string = "";
+  compressed: boolean = false;
+  closed: boolean = false;
+}
+
+fn newWriter(o: Opts): ArchiveWriter {
+  const w = new ArchiveWriter();
+  w.o = o;
+  w.recordBytes = o.blockingFactor * 512;
+  if (o.compression === "" && o.useCompressProgram === "") {
+    if (o.archive === "-") {
+      w.fd = 1;
+      w.isStdout = true;
+    } else {
+      try {
+        w.fd = fs.open(o.archive, "w", 438);
+      } catch (e) {
+        fail(o.archive + ": Cannot open: " + errnoText(e));
+      }
+    }
+  } else {
+    w.compressed = true;
+    w.tmpPath = makeTempFile(o, "/tmp/spoke-tar-out-");
+    w.fd = fs.open(w.tmpPath, "w", 420);
+    w.destPath = o.archive;
+    w.compressProg = compressCommand(o, false);
+  }
+  return w;
+}
+
+fn flushWriter(w: ArchiveWriter): void {
+  if (w.out.length === 0) return;
+  fs.write(w.fd, w.out);
+  w.bytesWritten += w.out.length;
+  w.out = [];
+  w.o.checkpointCount += 1;
+  if (w.o.checkpoint > 0 && w.o.checkpointCount % w.o.checkpoint === 0) {
+    w.o.errParts.push(w.o.prog + ": Write checkpoint " + String(w.o.checkpointCount) + "\n");
+  }
+}
+
+fn writeBlock(w: ArchiveWriter, block: number[]): void {
+  for (const b of block) w.out.push(b);
+  w.blocksWritten += 1;
+  if (w.out.length >= w.recordBytes) flushWriter(w);
+}
+
+fn writeRaw(w: ArchiveWriter, bytes: number[]): void {
+  let i = 0;
+  while (i < bytes.length) {
+    const need = 512 - w.buf.length;
+    let take = bytes.length - i;
+    if (take > need) take = need;
+    for (let k = 0; k < take; k++) w.buf.push(bytes[i + k]);
+    i += take;
+    if (w.buf.length === 512) {
+      writeBlock(w, w.buf);
+      w.buf = [];
+    }
+  }
+}
+
+fn padBlock(w: ArchiveWriter): void {
+  if (w.buf.length === 0) return;
+  while (w.buf.length < 512) w.buf.push(0);
+  writeBlock(w, w.buf);
+  w.buf = [];
+}
+
+fn zeroBlock(): number[] {
+  const z: number[] = [];
+  for (let i = 0; i < 512; i++) z.push(0);
+  return z;
+}
+
+fn finishWriter(w: ArchiveWriter): void {
+  if (w.closed) return;
+  w.closed = true;
+  padBlock(w);
+  writeBlock(w, zeroBlock());
+  writeBlock(w, zeroBlock());
+  while (w.out.length > 0 && w.out.length < w.recordBytes) w.out.push(0);
+  flushWriter(w);
+  if (w.compressed) {
+    fs.close(w.fd);
+    if (w.destPath === "-") {
+      const outTmp = makeTempFile(w.o, "/tmp/spoke-tar-cmp-");
+      runFilter(w.o, w.compressProg, w.tmpPath, outTmp);
+      const bytes = fs.readFileBytes(outTmp);
+      fs.write(1, bytes);
+    } else {
+      runFilter(w.o, w.compressProg, w.tmpPath, w.destPath);
+    }
+  } else if (!w.isStdout) {
+    fs.close(w.fd);
+  }
+}
+
+class ArchiveReader {
