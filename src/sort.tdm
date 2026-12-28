@@ -699,7 +699,12 @@ class Sorter {
     if (this.tmpDir === "") this.tmpDir = fs.mkdtemp("/tmp/spoke-sort-");
     const path = this.tmpDir + "/run-" + String(this.seq);
     this.seq += 1;
-    fs.writeFile(path, joinLines(sorted));
+    try {
+      fs.writeFile(path, joinLines(sorted));
+    } catch (e) {
+      this.cleanup();
+      throw e;
+    }
     this.paths.push(path);
     this.buf = [];
     this.bytes = 0;
