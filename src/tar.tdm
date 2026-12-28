@@ -4757,3 +4757,185 @@ fn testLabel(o: Opts): void {
   }
 }
 
+fn tarUsageText(): string {
+  return "Usage: tar [OPTION...] [FILE]...\n";
+}
+
+fn tarHelpText(): string {
+  let s = "Usage: tar [OPTION...] [FILE]...\n";
+  s += "GNU tar compatible archiver: store or extract files in an archive.\n\n";
+  s += "Main operation mode:\n";
+  s += "  -A, --catenate, --concatenate   append tar files to an archive\n";
+  s += "  -c, --create               create a new archive\n";
+  s += "  -d, --diff, --compare      find differences between archive and file system\n";
+  s += "      --delete               delete from the archive\n";
+  s += "  -r, --append               append files to the end of an archive\n";
+  s += "  -t, --list                 list the contents of an archive\n";
+  s += "      --test-label           test the archive volume label and exit\n";
+  s += "  -u, --update               only append files newer than copy in archive\n";
+  s += "  -x, --extract, --get       extract files from an archive\n\n";
+  s += "Device selection and switching:\n";
+  s += "  -f, --file=ARCHIVE         use archive file or device ARCHIVE\n";
+  s += "  -C, --directory=DIR        change to directory DIR\n";
+  s += "  -T, --files-from=FILE      get names to extract or create from FILE\n";
+  s += "  -X, --exclude-from=FILE    exclude patterns listed in FILE\n\n";
+  s += "Archive format selection:\n";
+  s += "  -H, --format=FORMAT        create archive of the given format\n";
+  s += "  -V, --label=TEXT           create archive with volume name TEXT\n";
+  s += "      --pax-option=keyword[[:]=value][,keyword[[:]=value]]...\n";
+  s += "                             control pax keywords\n\n";
+  s += "Compression options:\n";
+  s += "  -a, --auto-compress        use archive suffix to determine the compression program\n";
+  s += "  -I, --use-compress-program=PROG   filter through PROG (must accept -d)\n";
+  s += "  -j, --bzip2                filter the archive through bzip2\n";
+  s += "  -J, --xz                   filter the archive through xz\n";
+  s += "  -z, --gzip, --gunzip, --ungzip   filter the archive through gzip\n";
+  s += "  -Z, --compress, --uncompress   filter the archive through compress\n\n";
+  s += "Local file name selection:\n";
+  s += "      --exclude=PATTERN      exclude files, given as a PATTERN\n";
+  s += "      --exclude-backups      exclude backup and lock files\n";
+  s += "      --exclude-vcs          exclude version control system directories\n";
+  s += "      --null                 -T reads null-terminated names; disables -C\n";
+  s += "      --no-recursion         avoid descending automatically in directories\n";
+  s += "  -h, --dereference          follow symlinks; archive and dump the files they point to\n";
+  s += "  -P, --absolute-names       don't strip leading '/'s from file names\n";
+  s += "      --wildcards            use wildcards (default for exclusion)\n";
+  s += "      --no-wildcards         verbatim string matching\n";
+  s += "      --anchored             patterns match file name start\n";
+  s += "      --no-anchored          patterns match after any '/' (default for exclusion)\n";
+  s += "      --ignore-case          ignore case\n\n";
+  s += "File name transformations:\n";
+  s += "      --strip-components=NUMBER   strip NUMBER leading components from file names on extraction\n";
+  s += "      --transform=EXPRESSION, --xform=EXPRESSION\n";
+  s += "                             use sed replace EXPRESSION to transform file names\n";
+  s += "      --show-transformed-names   show file names after transformation\n\n";
+  s += "Overwrite control:\n";
+  s += "  -k, --keep-old-files       don't replace existing files when extracting\n";
+  s += "      --keep-newer-files     don't replace existing files that are newer than their archive copies\n";
+  s += "      --overwrite            overwrite existing files when extracting\n";
+  s += "      --skip-old-files       don't replace existing files when extracting, silently skip over them\n";
+  s += "  -U, --unlink-first         remove each file prior to extracting over it\n";
+  s += "  -O, --to-stdout            extract files to standard output\n";
+  s += "  -m, --touch                don't extract file modified time\n";
+  s += "  -p, --preserve-permissions, --same-permissions   extract information about file permissions\n";
+  s += "      --no-same-owner        extract files as yourself (default for ordinary users)\n";
+  s += "      --numeric-owner        always use numbers for user/group names\n\n";
+  s += "Handling of file attributes:\n";
+  s += "      --mode=CHANGES         force (symbolic) mode CHANGES for added files\n";
+  s += "      --mtime=DATE-OR-FILE   set mtime for added files from DATE-OR-FILE\n";
+  s += "      --clamp-mtime          only set time when the file is more recent than what was given with --mtime\n";
+  s += "      --owner=NAME:ID        force NAME and numeric ID as owner for added files\n";
+  s += "      --group=NAME:ID        force NAME and numeric ID as group for added files\n";
+  s += "      --sort=ORDER           directory sorting order: none (default), name or inode\n\n";
+  s += "Informative output:\n";
+  s += "  -v, --verbose              verbosely list files processed\n";
+  s += "      --checkpoint[=NUMBER]  display progress messages every NUMBERth record (default 10)\n";
+  s += "      --full-time            print file time to its full resolution\n";
+  s += "      --index-file=FILE      send verbose output to FILE\n";
+  s += "  -R, --block-number         show block number within archive with each message\n";
+  s += "      --totals               print total bytes after processing the archive\n";
+  s += "      --utc                  print file modification times in UTC\n";
+  s += "      --quoting-style=STYLE  set name quoting style\n";
+  s += "      --help                 give this help list\n";
+  s += "      --usage                give a short usage message\n";
+  s += "      --version              print program version\n";
+  return s;
+}
+
+fn tarShowDefaults(): string {
+  return "--format=gnu -f- -b20 --quoting-style=escape\n";
+}
+
+fn tarErrorResult(res: Result, prog: string, e: any, errParts: string[]): Result {
+  const msg = String(e.message);
+  const code = e.code;
+  const kind = e.kind;
+  let prefix = "";
+  for (const p of errParts) prefix += p;
+  if (code === 64) {
+    res.err = prefix + prog + ": " + msg + "\nTry '" + prog + " --help' or '" + prog + " --usage' for more information.\n";
+    res.code = 64;
+  } else if (code === 2 && kind === "usage") {
+    res.err = prefix + prog + ": " + msg + "\nTry '" + prog + " --help' or '" + prog + " --usage' for more information.\n";
+    res.code = 2;
+  } else if (code === 2 && kind === "plain") {
+    res.err = prefix + prog + ": " + msg + "\n";
+    res.code = 2;
+  } else {
+    res.err = prefix + prog + ": " + msg + "\n" + prog + ": Error is not recoverable: exiting now\n";
+    res.code = 2;
+  }
+  return res;
+}
+
+export fn runTar(argv: string[], read: () => string, prog: string): Result {
+  const res = new Result();
+  let o = new Opts();
+  o.prog = prog;
+  o.startTime = Math.floor(Date.now() / 1000);
+  let um = 0;
+  try {
+    um = os.umask(0);
+    os.umask(um);
+  } catch (e) {
+    um = 18;
+  }
+  o.umask = um;
+  try {
+    const p = parseArgs(argv);
+    o = p.opts;
+    o.prog = prog;
+    o.startTime = Math.floor(Date.now() / 1000);
+    o.umask = um;
+  } catch (e) {
+    return tarErrorResult(res, prog, e, []);
+  }
+  if (o.help) {
+    res.out = tarHelpText();
+    return res;
+  }
+  if (o.usage) {
+    res.out = tarUsageText();
+    return res;
+  }
+  if (o.version) {
+    res.out = prog + " (spoke) 0.1.0\n";
+    return res;
+  }
+  if (o.showDefaults) {
+    res.out = tarShowDefaults();
+    return res;
+  }
+  try {
+    finalizeOpts(o);
+    if (o.mode === "list") o.verbose += 1;
+    if (o.mode === "test-label" && o.names.length === 0) o.verbose += 1;
+    if (o.mode === "create") createArchive(o);
+    else if (o.mode === "list") listArchive(o);
+    else if (o.mode === "extract") extractArchive(o);
+    else if (o.mode === "diff") compareArchive(o);
+    else if (o.mode === "append") appendUpdateArchive(o, false);
+    else if (o.mode === "update") appendUpdateArchive(o, true);
+    else if (o.mode === "delete") deleteFromArchive(o);
+    else if (o.mode === "catenate") catenateArchive(o);
+    else if (o.mode === "test-label") testLabel(o);
+  } catch (e) {
+    cleanupTemps(o);
+    return tarErrorResult(res, prog, e, o.errParts);
+  }
+  if (o.indexFile !== "") {
+    try {
+      fs.writeFile(o.indexFile, o.indexBuf);
+    } catch (e) {
+      errMsg(o, o.indexFile + ": Cannot open: " + errnoText(e));
+    }
+  }
+  res.out = o.outParts.join("");
+  res.err = o.errParts.join("");
+  if (o.exitStatus === 2) {
+    res.err += prog + ": Exiting with failure status due to previous errors\n";
+  }
+  res.code = o.exitStatus;
+  cleanupTemps(o);
+  return res;
+}
